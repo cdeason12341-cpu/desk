@@ -4,7 +4,7 @@
   "use strict";
   const POLL_S = 30, LIVE_POLL_S = 15, SALT = "grok-bot-desk/v1/salt", ITER = 200000;
   const AGENTS = ["scanner", "auditor", "analyst", "executor", "risk"];
-  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_b.json", "strat_b_live.json", "strat_feed.json", ...AGENTS.map(a => `agents/${a}.json`)];
+  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_b.json", "strat_b_live.json", "strat_feed.json", "strat_b2.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = new TextEncoder();
@@ -168,7 +168,7 @@
   const L = { boot: null, seq: {}, heavyAt: 0, builtAtMs: 0, okAt: 0, failAt: 0, src: null, bearer: null, bearerFor: null };
   window.__deskLive = L;
   // small files every poll; the big, constantly changing ones only for the view on screen (+ all of them every 2 min)
-  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_b.json", "strat_feed.json"];
+  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_b.json", "strat_feed.json", "strat_b2.json"];
   const HEAVY_ALL = ["feed.json", "scanner.json", "strat_b_live.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const VIEW_HEAVY = { alive: ["feed.json"], scores: ["feed.json"], scanner: ["scanner.json"], bwatch: ["strat_b_live.json"],
     agents: AGENTS.map(a => `agents/${a}.json`), coin: ["feed.json", "agents/analyst.json"], audit: ["feed.json", "agents/analyst.json"] };
@@ -264,7 +264,7 @@
   // Owner 2026-11-17 5:59 PM CT: paper views hidden (data kept); old paper routes land on the LIVE views.
   // Owner 2026-11-17 6:20 PM CT (DECISION 72): Wallet / Strat A / Strat B tabs, each strategy with its own feed. Home folds into Wallet.
   const ALIAS = { home: "wallet", live: "bwatch", stratblive: "bwatch", paper: "strata", apaper: "strata", bpaper: "stratb" };
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stratb: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stratb: 1, stratb2: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -330,6 +330,7 @@
     else if (st) { b.classList.remove("hidden"); b.textContent = st.mode; b.classList.toggle("live", st.mode === "LIVE"); }
     else b.classList.add("hidden");
     document.querySelectorAll(".tabs a[data-tab=strata] .tabbadge").forEach(el => { el.textContent = aOn ? "LIVE" : aPaper ? "PAPER" : "OFF"; el.classList.toggle("off", !aOn && !aPaper); });
+    { const b2 = F("strat_b2.json"); document.querySelectorAll(".tabs a[data-tab=stratb2] .tabbadge").forEach(el => { const on2 = b2 && b2.enabled !== false; el.textContent = on2 ? (b2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     document.querySelectorAll(".tabs a[data-tab=stratb] .tabbadge").forEach(el => { el.textContent = bOn ? (bProfile() === "gta" ? "GTA" : "LIVE") : "OFF"; el.classList.toggle("off", !bOn); });
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -731,6 +732,27 @@
     let h = pushBanner() + stratBTabs();
     if (!b) return h + emptyBox("Strategy B hasn't published yet", "It shows up after the desk's next publish.");
     return h + bResearchBody(b) + bLiveBody(b);
+  }
+  // DECISION 100: Strat B2.0, the 4H swing strategy on BTC / ETH / SOL. PAPER only, never real money.
+  function stratB2() {
+    const g = gate(); if (g) return g;
+    const b = F("strat_b2.json");
+    let h = pushBanner();
+    if (!b) return h + emptyBox("Strat B2.0 hasn't published yet", "It shows up after the desk's next publish.");
+    const ts = v => v ? tm(v) : "—";
+    h += `<h1>Strat B2.0 · 4H swing <span class="badge" style="margin-left:6px">${esc(b.mode || "PAPER")}</span></h1>
+      <div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">${b.enabled ? "Paper test, no real money" : "Off"}</div>
+      <div class="sub">Spot longs on ${esc((b.assets || []).join(", "))} (BTC as cbBTC, ETH as Wormhole WETH). Trend + pullback to the 21 EMA, RSI(14) back above 42, volume 1.2x, funding and sentiment checks, no entries ±2h around FOMC / CPI / jobs reports. Risk ${esc(String(b.riskPct))}% per trade, max ${esc(money(b.maxTradeUsd))}, stop 1.5x ATR, half off at 2R then trail on the 21 EMA. Halts 24h after a 4.5% drop in 24h.</div>
+      <div class="sub" style="margin-top:6px">Last 4H check ${ts(b.lastBarClose)} · next ${ts(b.nextEval)}${b.nextEvent ? ` · next event ${esc(b.nextEvent.name)} ${ts(b.nextEvent.at)}` : ""}${b.haltedUntil ? ` · <b class="red">halted until ${ts(b.haltedUntil)}</b>` : ""}${b.paused ? " · regime PAUSE" : ""}</div></div>`;
+    h += `<div class="card list"><div class="row" style="cursor:default"><div class="grow"><div class="t">Paper results</div><div class="s">${b.closedAll} closed · ${b.wins}W/${b.losses}L${b.winRatePct != null ? " · " + b.winRatePct + "% wins" : ""}</div></div><div class="r"><div class="${b.pnlAllUsd >= 0 ? "green" : "red"}">${money(b.pnlAllUsd)}</div><div class="s">paper</div></div></div></div>`;
+    const last = b.last || {};
+    h += `<h1>Latest 4H evaluation</h1>` + (Object.keys(last).length ? `<div class="card list">${Object.entries(last).map(([a, e]) => `<details class="row" style="display:block"><summary style="display:flex;justify-content:space-between;cursor:pointer"><span class="t">${esc(a)} · ${esc(e.decision)}</span><span class="s">${esc(e.regime || "")} · ${e.close != null ? esc(Number(e.close).toLocaleString()) : ""}</span></summary><pre style="white-space:pre-wrap;font-size:11px;margin:8px 0 0">${esc(e.text)}</pre></details>`).join("")}</div>` : emptyBox("No evaluation yet", "The first one runs right after the next 4H candle closes."));
+    const pos = o => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(o.asset)} · ${esc(money(o.sizeUsd))}</div><div class="s">entry ${esc(Number(o.entry).toLocaleString())} · stop ${esc(Number(o.stop).toLocaleString())} · TP1 ${esc(Number(o.tp1).toLocaleString())}${o.tp1Done ? " · TP1 hit" : ""}${o.exits && o.exits.length ? " · " + esc(o.exits.join(", ")) : ""}</div></div><div class="r"><div class="${o.pnlUsd >= 0 ? "green" : "red"}">${money(o.pnlUsd)}</div><div class="s">${ts(o.closedAt || o.openedAt)}</div></div></div>`;
+    h += `<h1>B2.0 paper positions</h1>` + ((b.open || []).length ? `<div class="card list">${b.open.map(pos).join("")}</div>` : emptyBox("No paper position open", "B2.0 buys only when every check passes on a 4H close."));
+    h += `<h1>B2.0 paper trades</h1>` + ((b.closed || []).length ? `<div class="card list">${b.closed.map(pos).join("")}</div>` : emptyBox("No paper trades closed yet", "Swing trades last days; judge after many trades."));
+    if (b.backtest) { const x = b.backtest; h += `<div class="sub" style="margin:8px 4px">Backtest ${esc(x.from)} to ${esc(x.to)}: ${x.trades} trades, ${x.winRatePct}% wins, ${x.pnlPct}% on a ${esc(money(x.equity0))} reference, max drawdown ${x.maxDrawdownPct}%. Past results, paper only.</div>`; }
+    h += `<div class="sub" style="margin:8px 4px">Data: ${esc(Object.values(b.sources || {}).join(" · "))}. This app is read-only.</div>`;
+    return h;
   }
   // DECISION 91: research-profile paper trades, clearly marked PAPER, with the $34 and $500 book replays. Never real money.
   function bResearchBody(b) {
@@ -1209,7 +1231,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : (r.name === "bfeed" || r.name === "bwatch") ? stratBLive() : r.name === "stratb" ? stratB()
+      : (r.name === "bfeed" || r.name === "bwatch") ? stratBLive() : r.name === "stratb" ? stratB() : r.name === "stratb2" ? stratB2()
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();
