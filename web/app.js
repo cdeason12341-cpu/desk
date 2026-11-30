@@ -39,7 +39,7 @@
   // private ntfy.sh topic (a hash of the token, never the token). Nothing here can trade: Approve/Skip open Telegram.
   const PUSH_SALT = "grok-bot-desk/v1/push:", NTFY = "https://ntfy.sh/";
   const PCATS = [["trades", "Trades", "GMGN live buys and sells with P&L"], ["approvals", "Approvals", "Big market-cap buys waiting for you, with Approve / Skip"],
-    ["alerts", "Alerts", "Stop or sell failures, out of SOL, desk problems"], ["pipeline", "Pipeline", "A coin passing Scanner → Auditor → Analyst (one notification per coin, updated in place)"],
+    ["alerts", "Alerts", "Stop or sell failures, out of SOL, desk problems"], ["pipeline", "Pipeline", "A coin passing Scanner → Auditor → Analyst (one notification per coin, updated in place), plus Strat A2.0's bought / skipped step per coin"],
     ["stratb", "Strat A2.0", "A2.0 buys and sells, labelled LIVE (real money) or PAPER"], ["paper", "FOMO paper test", "Paper test buys and sells"], ["copy", "Copied trades", "🔁 Copied buys and sells of the wallet A copies, plus one quiet note per coin it skips"]];
   const PDEF = { trades: true, approvals: true, alerts: true, pipeline: true, stratb: true, paper: false, copy: true };
   const P = { busy: false, msg: "", sub: null, hash: null, checked: false };
@@ -775,6 +775,19 @@
     return h + bBreakoutBody(b) + bResearchBody(b) + bLiveBody(b);
   }
   // DECISION 105: Strat A2.0, the tuned version of Strategy A in B's old slot. PAPER only, never real money.
+  // DECISION 107: A2.0's scanner steps per coin tonight (desk Scanner → Auditor → Analyst, then A2.0's own filters, then the result)
+  function a2Pipeline(a) {
+    const rows = a.pipeline || [];
+    const mark = ok => ok === true ? `<span class="pf ok">PASS</span>` : ok === false ? `<span class="pf bad">FAIL</span>` : `<span class="pf">—</span>`;
+    const one = p => `<details class="row" style="display:block"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:8px">
+        <span class="grow"><span class="t">${esc(p.name || p.symbol || short(p.mint))}</span><span class="s" style="display:block">${tmCT(p.at)} · ${p.result === "bought" ? `bought · ${esc(p.mode)}` : "skipped: " + esc(p.reason || "")}</span></span>
+        <span class="pill ${p.result === "bought" ? "green" : "red"}">${p.result === "bought" ? "BOUGHT" : "SKIPPED"}</span></summary>
+        <div style="margin-top:6px">${(p.steps || []).map(x => `<div class="rowx" style="padding:3px 0"><div class="grow sub">${esc(x.k)}${x.v ? " · " + esc(x.v) : ""}${x.at ? " · " + tmCT(x.at) : ""}</div>${mark(x.ok)}</div>`).join("")}
+        <a class="sub" href="#/coin/${encodeURIComponent(p.mint)}">Open coin ›</a></div></details>`;
+    return `<h1>A2.0 scanner steps tonight</h1>` + (rows.length
+      ? `<div class="card"><div class="sub" style="white-space:normal">Every coin that passed the desk's Scanner, Auditor and Analyst, then A2.0's own checks (m5 drop, liquidity, market cap, already traded or held). Tap a coin for each step. Times in CT.</div></div><div class="card list">${rows.map(one).join("")}</div>`
+      : emptyBox("No coins reached A2.0 tonight", "Coins show here once they pass the desk's Scanner, Auditor and Analyst."));
+  }
   function stratA2() {
     const g = gate(); if (g) return g;
     const a = F("strat_a2.json");
@@ -793,8 +806,9 @@
         <div class="sub" style="white-space:normal;margin-top:8px">${L.sharePct != null ? L.sharePct + "% of the wallet" : ""} · up to ${money(Math.min(L.tradeUsd, L.capUsd))} per trade · GMGN server stop −${esc(String((a.exits || "").match(/-(\d+)% floor/)?.[1] || "40"))}% as a backstop · ${esc(L.note || "")}</div></div>`;
       h += `<h1>A2.0 LIVE positions</h1>` + ((L.open || []).length ? `<div class="card list">${L.open.map(lrow).join("")}</div>` : emptyBox("No LIVE position open", "A2.0 buys real coins A's scanner passes that also clear its m5 and liquidity checks."));
       h += `<h1>A2.0 LIVE trades</h1>` + ((L.closed || []).length ? `<div class="card list">${L.closed.map(lrow).join("")}</div>` : emptyBox("No LIVE trades closed yet", "Closed P&L comes from the chain, fees included."));
-      h += `<h1>A2.0 paper history</h1>`;
     }
+    h += a2Pipeline(a);
+    if (L && (isLive || (L.open || []).length || (L.all || {}).trades)) h += `<h1>A2.0 paper history</h1>`;
     h += `<div class="card paper"><div class="rowx"><div class="sub">Strat A2.0 (PAPER) · tuned quick trades</div><span class="badge">PAPER</span></div>
       <div class="k2">Tonight (since 8 AM CT)</div>
       <div class="pnlrow"><div class="big ${(t.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(t.pnlUsd || 0)}</div><div class="pnltotal">Total ${money(all.pnlUsd || 0)}</div></div>
