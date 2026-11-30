@@ -310,6 +310,12 @@
     if (Math.abs(n - Math.round(n)) < 1e-9) return "$" + Math.round(n).toLocaleString();
     return money(n);
   }
+  // DECISION 111: A2.0's tiered LIVE ticket, e.g. "$100, else $75, else $50, else what free SOL covers down to $10"
+  function a2TierText(L) {
+    const t = (L && L.tiers) || [];
+    if (!t.length) return L && L.capUsd != null ? "up to " + money(L.capUsd) + " per trade" : "";
+    return "ticket " + t.map(x => usdShort(x) || money(x)).join(", else ") + (L.minTradeUsd != null ? ", else what free SOL covers down to " + (usdShort(L.minTradeUsd) || money(L.minTradeUsd)) : "");
+  }
   function sizeLadder(g) {
     if (!g) return "";
     if (g.sizeLabel) return g.sizeLabel;
@@ -650,12 +656,22 @@
     const usd = gm.usd != null ? money(gm.usd) : "USD —";
     const bOn = bIsLive(b);
     const size = sizeLadder(gm);
-    const walletTitle = gm.mode === "LIVE" ? "Strat A (LIVE)" : "Main wallet";
+    const a2L0 = F("strat_a2.json")?.live;
+    const aPaperA2 = gm.mode !== "LIVE" && gm.a2Mode === "LIVE";       // DECISION 111: A on PAPER, A2.0 has the wallet
+    const walletTitle = gm.mode === "LIVE" ? "Strat A (LIVE)" : aPaperA2 ? "Strat A2.0 (LIVE) · Strat A is PAPER" : "Main wallet";
     h += `<div class="card real"><div class="rowx"><div class="sub">${walletTitle}</div><div class="pills" style="margin:0"><span class="badge live">LIVE</span>${gm.halted ? `<span class="badge">HALTED</span>` : ""}</div></div>
       <div class="big">${solAmt(gm.sol)}</div>
       <div class="sub">${usd}${gm.solUsd ? " · 1 SOL = " + money(gm.solUsd) : ""} · ${esc(gm.walletShort || short(gm.wallet))}${gm.updatedAt ? " · updated " + tm(gm.updatedAt) : ""}</div>
-      <div class="pills"><span class="pill">${gm.reserveSol} SOL kept for fees</span>${size ? `<span class="pill">${esc(size)}</span>` : ""}</div></div>`;
-    if (bg.A && bg.A2 && gm.a2Mode === "LIVE") {   // DECISION 106: A / A2.0 live split
+      <div class="pills"><span class="pill">${gm.reserveSol} SOL kept for fees</span>${aPaperA2 ? (a2L0 ? `<span class="pill">A2.0 ${esc(a2TierText(a2L0))}</span>` : "") : size ? `<span class="pill">${esc(size)}</span>` : ""}</div></div>`;
+    if (aPaperA2 && bg.A2) {                       // DECISION 111: one LIVE strategy, the whole wallet
+      const x = bg.A2;
+      h += `<h1>Strat A2.0 · ${x.sharePct}% of wallet</h1><div class="card">
+        <div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div>
+        <div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free to buy</div>
+        <div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0}/${x.maxOpen ?? 4} open</div>
+        <div class="sub" style="white-space:normal">${esc(a2TierText(a2L0))} (each buy must fit the free SOL after fees and the ${gm.reserveSol} SOL reserve)</div>
+        <div class="sub" style="margin-top:6px;white-space:normal">No loss limit on A2.0. Strat A is on PAPER: it trades a paper bankroll and never spends this wallet.</div></div>`;
+    } else if (bg.A && bg.A2 && gm.a2Mode === "LIVE") {   // DECISION 106: A / A2.0 live split
       const sp = gm.split || {};
       const bar = `<div class="splitbar"><i style="width:${Math.max(0, Math.min(100, bg.A.sharePct))}%"></i></div>`;
       const col = (lab, x, tk, extra) => `<div><div class="sub">${lab}</div><div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div><div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free</div><div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0} open</div><div class="sub">max ticket ${tk != null ? money(tk) : "—"}</div>${extra || ""}</div>`;
@@ -813,7 +829,7 @@
         <div class="pnlrow"><div class="big ${(lt.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(lt.pnlUsd || 0)}</div><div class="pnltotal">Total ${money(la.pnlUsd || 0)}</div></div>
         <div class="sub">${lt.trades || 0} closed · ${lt.wins || 0}W ${lt.losses || 0}L${lt.winRatePct == null ? "" : " · " + lt.winRatePct + "% win rate"}</div>
         <div class="sub">All time real: ${la.trades || 0} trades · ${la.winRatePct == null ? "—" : la.winRatePct + "% wins"}${(L.open || []).length ? " · open " + money(L.openPnlUsd || 0) + " (est.)" : ""}</div>
-        <div class="sub" style="white-space:normal;margin-top:8px">${L.sharePct != null ? L.sharePct + "% of the wallet" : ""} · up to ${money(Math.min(L.tradeUsd, L.capUsd))} per trade · GMGN server stop −${esc(String((a.exits || "").match(/-(\d+)% floor/)?.[1] || "40"))}% as a backstop · ${esc(L.note || "")}</div></div>`;
+        <div class="sub" style="white-space:normal;margin-top:8px">${L.sharePct != null ? L.sharePct + "% of the wallet" : ""} · ${esc(a2TierText(L))} · GMGN server stop −${esc(String((a.exits || "").match(/-(\d+)% floor/)?.[1] || "40"))}% as a backstop · ${esc(L.note || "")}</div></div>`;
       h += `<h1>A2.0 LIVE positions</h1>` + ((L.open || []).length ? `<div class="card list">${L.open.map(lrow).join("")}</div>` : emptyBox("No LIVE position open", "A2.0 buys real coins A's scanner passes that also clear its m5 and liquidity checks."));
       h += `<h1>A2.0 LIVE trades</h1>` + ((L.closed || []).length ? `<div class="card list">${L.closed.map(lrow).join("")}</div>` : emptyBox("No LIVE trades closed yet", "Closed P&L comes from the chain, fees included."));
     }
