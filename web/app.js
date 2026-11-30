@@ -330,6 +330,7 @@
     else if (st) { b.classList.remove("hidden"); b.textContent = st.mode; b.classList.toggle("live", st.mode === "LIVE"); }
     else b.classList.add("hidden");
     document.querySelectorAll(".tabs a[data-tab=strata] .tabbadge").forEach(el => { el.textContent = aOn ? "LIVE" : aPaper ? "PAPER" : "OFF"; el.classList.toggle("off", !aOn && !aPaper); });
+    document.querySelectorAll(".tabs a[data-tab=stratb2]").forEach(el => el.classList.toggle("hidden", !b2Shown()));   // t604u
     { const b2 = F("strat_b2.json"); document.querySelectorAll(".tabs a[data-tab=stratb2] .tabbadge").forEach(el => { const on2 = b2 && b2.enabled !== false; el.textContent = on2 ? (b2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
@@ -514,6 +515,12 @@
   }
   // DECISION 72: profit since the owner's reset (strat_feed.json pnl.A / pnl.B), history kept below it
   function sinceText(p) { return p && p.sinceLabel ? `since ${p.sinceLabel}` : "all time"; }
+  // t603u: after a display reset the small total is "since reset", and the real all-time figure stays beside it
+  const totLabel = p => p && p.since ? "Since reset" : "Total";
+  function allTimeLine(p) {
+    if (!p || !p.since || p.allTimeUsd == null) return "";
+    return `<div class="sub" style="white-space:normal">Reset ${esc(p.sinceLabel || "")} (display only) · real all-time ${money(p.allTimeUsd)} · ${p.allTimeClosed ?? 0} trades · ${p.allTimeWins ?? 0}W ${p.allTimeLosses ?? 0}L</div>`;
+  }
   // DECISION 83: the big number is tonight's LIVE profit (8 AM CT night). Total since the
   // owner's pnl_since reset sits in small print beside it.
   function profitCard(label, p, mode, badge, budget, who, size, opts) {
@@ -524,8 +531,8 @@
     const active = String(mode || "").startsWith("LIVE") || paper;
     return `<div class="card ${paper ? "paper" : "real"}"><div class="rowx"><div class="sub">${label}${active ? "" : " · not active"}</div>${badge}</div>
       <div class="k2">Tonight</div>
-      <div class="pnlrow"><div class="big ${t >= 0 ? "green" : "red"}">${money(t)}</div><div class="pnltotal">Total ${money(tot)}</div></div>
-      <div class="sub">${closed} closed · ${wins}W ${losses}L${wr == null ? "" : " · " + wr + "% win rate"}</div>
+      <div class="pnlrow"><div class="big ${t >= 0 ? "green" : "red"}">${money(t)}</div><div class="pnltotal">${totLabel(p)} ${money(tot)}</div></div>
+      <div class="sub">${closed} closed · ${wins}W ${losses}L${wr == null ? "" : " · " + wr + "% win rate"}</div>${allTimeLine(p)}
       ${paper ? (opts && opts.pills || "") : shareLine(budget, who, size)}</div>`;
   }
   const afterSince = (since, t) => !since || (t && new Date(t) >= new Date(since));
@@ -597,8 +604,8 @@
       ? `<div class="sub" style="margin-top:6px">PAPER · not real money</div>`
       : `<div class="sub" style="margin-top:6px">${bu?.sharePct ?? "?"}% share · <b class="green">${bu?.budgetUsd != null ? money(bu.budgetUsd) : "—"}</b> free</div>`;
     return `<a class="card tap scard" href="${href}"><div class="rowx"><div class="t1">${title}</div>${badge}</div>
-      <div class="pnlrow"><div class="${t >= 0 ? "green" : "red"} sv">${money(t)}</div><div class="pnltotal">Total ${money(tot)}</div></div>
-      <div class="sub">tonight · ${p?.closedTonight ?? 0} closed</div>
+      <div class="pnlrow"><div class="${t >= 0 ? "green" : "red"} sv">${money(t)}</div><div class="pnltotal">${totLabel(p)} ${money(tot)}</div></div>
+      <div class="sub">tonight · ${p?.closedTonight ?? 0} closed</div>${p && p.since && p.allTimeUsd != null ? `<div class="sub">real all-time ${money(p.allTimeUsd)}</div>` : ""}
       ${foot}
       <div class="sub">${openN ?? 0} open · ${p?.wins ?? 0}W ${p?.losses ?? 0}L ›</div></a>`;
   }
@@ -671,12 +678,13 @@
     const a2 = F("strat_a2.json"), b2 = F("strat_b2.json");
     h += `<h1>Strategies</h1><div class="grid2">` + stratCard("#/strata", `Strat A (${aIsPaper() ? "PAPER" : gm.mode === "LIVE" ? "LIVE" : "OFF"})`, aBadge(gm.mode), aPnl, bg.A, aOpen, aIsPaper())
       + a2Card(a2, bg.A2) + `</div>`;
-    if (b2) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
+    if (b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
     const hint = aIsPaper() ? "Strat A is paper trading — its profit is not real money and does not change this wallet." + (a2L ? " Strat A2.0 trades real money." : " Strat A2.0 and B2.0 are paper only.")
       : a2L ? "Strat A and Strat A2.0 trade real money from this wallet, each with its own share. B2.0 is a paper test: its numbers are not real money."
       : "Only Strat A trades real money from this wallet. Strat A2.0 and B2.0 are paper tests: their numbers are not real money.";
-    return h + `<div class="hint">${hint} This app is read-only.</div>`;
+    const hint2 = b2Shown() ? hint : hint.replace(" and B2.0 are paper only.", " is paper only.").replace(" B2.0 is a paper test: its numbers are not real money.", "").replace("Strat A2.0 and B2.0 are paper tests: their numbers are", "Strat A2.0 is a paper test: its numbers are");
+    return h + `<div class="hint">${hint2} This app is read-only.</div>`;
   }
   function stratA() {
     const g = gate(); if (g) return g;
@@ -1343,12 +1351,14 @@
   }
 
   // ---------- render
+  // t604u: B2.0 off the app while strat_b2.app_visible is false (it keeps running on PAPER in the background)
+  function b2Shown() { return gmgnState()?.b2Visible !== false; }
   function render() {
     chrome();
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "stra2" ? stratA2() : r.name === "stratb2" ? stratB2()
+      : r.name === "stra2" ? stratA2() : r.name === "stratb2" ? (b2Shown() ? stratB2() : wallet())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();
