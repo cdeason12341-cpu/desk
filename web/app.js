@@ -217,6 +217,8 @@
     }
     let failed = false;
     const want = live || (warm && S.files["state.json"]) ? [] : CORE.slice();
+    // t601u: a light file the droplet did not send (older server) is read once from Pages instead of staying empty
+    if (live) for (const f of LIGHT) if (!S.files[f] && !S.missing.has(f) && !(poll._pg || (poll._pg = new Set())).has(f)) { poll._pg.add(f); want.push(f); }
     if (coin) for (const f of [`coin/${coin}.json`, `audit/${coin}.json`]) if (!live || !S.files[f]) want.push(f);
     await Promise.all(want.map(f => fetchFile(f).catch(e => { if (e.net && !live) failed = true; })));
     if (!live && !failed) L.src = "pages";
