@@ -316,6 +316,13 @@
     if (!t.length) return L && L.capUsd != null ? "up to " + money(L.capUsd) + " per trade" : "";
     return "ticket " + t.map(x => usdShort(x) || money(x)).join(", else ") + (L.minTradeUsd != null ? ", else what free SOL covers down to " + (usdShort(L.minTradeUsd) || money(L.minTradeUsd)) : "");
   }
+  // DECISION 113: A2.0's daily real-money loss kill
+  function a2KillText(L) {
+    const k = L && L.lossKill;
+    if (!k || !(k.limitUsd > 0)) return "No loss limit on A2.0";
+    if (k.tripped) return `A2.0 shut off for the day: lost ${money(-(k.tripped.net || 0))} of its ${money(k.limitUsd)} daily limit · open trades keep their exits · resets 8 AM CT`;
+    return `Daily loss limit: A2.0 stops new buys at −${money(k.limitUsd)} · counted ${money(k.netUsd || 0)} since ${k.since ? tmCT(k.since) : "8 AM CT"} · resets 8 AM CT`;
+  }
   function sizeLadder(g) {
     if (!g) return "";
     if (g.sizeLabel) return g.sizeLabel;
@@ -670,13 +677,13 @@
         <div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free to buy</div>
         <div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0}/${x.maxOpen ?? 4} open</div>
         <div class="sub" style="white-space:normal">${esc(a2TierText(a2L0))} (each buy must fit the free SOL after fees and the ${gm.reserveSol} SOL reserve)</div>
-        <div class="sub" style="margin-top:6px;white-space:normal">No loss limit on A2.0. Strat A is on PAPER: it trades a paper bankroll and never spends this wallet.</div></div>`;
+        <div class="sub" style="margin-top:6px;white-space:normal">${esc(a2KillText(a2L0))}. Strat A is on PAPER: it trades a paper bankroll and never spends this wallet.</div></div>`;
     } else if (bg.A && bg.A2 && gm.a2Mode === "LIVE") {   // DECISION 106: A / A2.0 live split
       const sp = gm.split || {};
       const bar = `<div class="splitbar"><i style="width:${Math.max(0, Math.min(100, bg.A.sharePct))}%"></i></div>`;
       const col = (lab, x, tk, extra) => `<div><div class="sub">${lab}</div><div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div><div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free</div><div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0} open</div><div class="sub">max ticket ${tk != null ? money(tk) : "—"}</div>${extra || ""}</div>`;
       h += `<h1>Split · Strat A ${bg.A.sharePct}% · Strat A2.0 ${bg.A2.sharePct}%</h1><div class="card">${bar}
-        <div class="grid2 split2">${col("Strat A" + (sp.aStopped ? " · stopped for the day" : ""), bg.A, sp.aMaxTicketUsd, aKillLine(gm))}${col("Strat A2.0", bg.A2, sp.a2MaxTicketUsd, `<div class="sub" style="margin-top:6px">No loss limit on A2.0</div>`)}</div>
+        <div class="grid2 split2">${col("Strat A" + (sp.aStopped ? " · stopped for the day" : ""), bg.A, sp.aMaxTicketUsd, aKillLine(gm))}${col("Strat A2.0", bg.A2, sp.a2MaxTicketUsd, `<div class="sub" style="margin-top:6px">${esc(a2KillText(F("strat_a2.json")?.live))}</div>`)}</div>
         <div class="sub" style="margin-top:6px;white-space:normal">${esc(sp.note || "")}. When A hits its daily loss limit, A2.0 gets the whole wallet until the 8 AM CT reset, then it goes back to 50/50. One coin is only ever held by one of them.</div></div>`;
     } else if (bg.A && bOn && bg.B && (bg.B.sharePct || 0) > 0) {
       const bar = `<div class="splitbar"><i style="width:${Math.max(0, Math.min(100, bg.A.sharePct))}%"></i></div>`;
@@ -830,6 +837,7 @@
         <div class="sub">${lt.trades || 0} closed · ${lt.wins || 0}W ${lt.losses || 0}L${lt.winRatePct == null ? "" : " · " + lt.winRatePct + "% win rate"}</div>
         <div class="sub">All time real: ${la.trades || 0} trades · ${la.winRatePct == null ? "—" : la.winRatePct + "% wins"}${(L.open || []).length ? " · open " + money(L.openPnlUsd || 0) + " (est.)" : ""}</div>
         <div class="sub" style="white-space:normal;margin-top:8px">${L.sharePct != null ? L.sharePct + "% of the wallet" : ""} · ${esc(a2TierText(L))} · GMGN server stop −${esc(String((a.exits || "").match(/-(\d+)% floor/)?.[1] || "40"))}% as a backstop · ${esc(L.note || "")}</div></div>`;
+      if (L.lossKill && L.lossKill.limitUsd > 0) h += `<div class="card${L.lossKill.tripped ? "" : " real"}" style="margin:0 0 12px"><div class="sub ${L.lossKill.tripped ? "red" : ""}" style="white-space:normal">${esc(a2KillText(L))}</div></div>`;   // DECISION 113
       h += `<h1>A2.0 LIVE positions</h1>` + ((L.open || []).length ? `<div class="card list">${L.open.map(lrow).join("")}</div>` : emptyBox("No LIVE position open", "A2.0 buys real coins A's scanner passes that also clear its m5 and liquidity checks."));
       h += `<h1>A2.0 LIVE trades</h1>` + ((L.closed || []).length ? `<div class="card list">${L.closed.map(lrow).join("")}</div>` : emptyBox("No LIVE trades closed yet", "Closed P&L comes from the chain, fees included."));
     }
@@ -842,7 +850,7 @@
       <div class="sub">All time: ${all.trades || 0} trades · ${all.winRatePct == null ? "—" : all.winRatePct + "% wins"} · max drawdown ${money(all.maxDrawdownUsd || 0)}${(a.open || []).length ? " · open " + money(a.openPnlUsd || 0) : ""}</div>
       <div class="sub" style="white-space:normal;margin-top:8px">PAPER — not real money, and not the wallet. ${money(a.tradeUsd)} per paper trade, up to ${a.maxOpen} open.</div></div>`;
     h += `<div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">How A2.0 trades</div>
-      <div class="sub">Buys: ${esc(a.entry)}.</div><div class="sub">Sells: ${esc(a.exits)}.</div><div class="sub">Paper costs: ${esc(a.costs)}.</div>${isLive ? `<div class="sub">LIVE: real GMGN orders from A2.0's share of the wallet; the desk sells on these rules, with a GMGN server-side stop as backstop. A2.0 has no daily loss limit.</div>` : ""}</div>`;
+      <div class="sub">Buys: ${esc(a.entry)}.</div><div class="sub">Sells: ${esc(a.exits)}.</div><div class="sub">Paper costs: ${esc(a.costs)}.</div>${isLive ? `<div class="sub">LIVE: real GMGN orders from A2.0's share of the wallet; the desk sells on these rules, with a GMGN server-side stop as backstop. ${esc(a2KillText(a.live))}.</div>` : ""}</div>`;
     const pos = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || "")} · ${esc(money(o.sizeUsd))} <span class="badge">PAPER</span></div><div class="s">${o.closedAt ? esc(o.exit || "") + " · held " + o.holdMin + " min · " + tmCT(o.closedAt) : "open " + o.holdMin + " min · m5 " + (o.m5 != null ? (o.m5 >= 0 ? "+" : "") + Number(o.m5).toFixed(1) + "%" : "—") + " · " + tmCT(o.openedAt)}</div></div><div class="r">${o.closedAt ? `<div class="${(o.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(o.pnlUsd)}</div><div class="s">${pct(o.pct)}</div>` : `<div class="${(o.openPnlUsd || 0) >= 0 ? "green" : "red"}">${o.openPnlUsd != null ? money(o.openPnlUsd) : "—"}</div><div class="s">open</div>`}</div></a>`;
     h += `<h1>A2.0 paper positions</h1>` + ((a.open || []).length ? `<div class="card list">${a.open.map(pos).join("")}</div>` : emptyBox("No paper position open", "A2.0 buys coins A's scanner passes that also clear its m5 and liquidity checks."));
     h += `<h1>A2.0 paper trades</h1>` + ((a.closed || []).length ? `<div class="card list">${a.closed.map(pos).join("")}</div>` : emptyBox("No paper trades closed yet", "Judge after many trades, with fees."));
