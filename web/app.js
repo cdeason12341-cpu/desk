@@ -319,6 +319,16 @@
     return "ticket " + t.map(x => usdShort(x) || money(x)).join(", else ") + (L.minTradeUsd != null ? ", else what free SOL covers down to " + (usdShort(L.minTradeUsd) || money(L.minTradeUsd)) : "")
       + (sd && sd.lossUsd > 0 ? ` · drops to ${money(sd.ticketUsd)} if down ${money(sd.lossUsd)} (counted ${money(sd.netUsd || 0)})` : "");
   }
+  // DECISION 121: A2.0 adaptive bounce-aware stop budget
+  function a2SmartStopText(L) {
+    const sm = L && L.smartStop;
+    if (!sm) return "";
+    if (sm.text) return sm.text;
+    if (!sm.enabled) return "smart stop off";
+    const used = Math.round(sm.usedUsd || 0);
+    const bud = sm.budgetUsd || 100;
+    return `smart stop on, $${used} of $${bud} used`;
+  }
   // DECISION 113: A2.0's daily real-money loss kill
   function a2KillText(L) {
     const k = L && L.lossKill;
@@ -836,14 +846,15 @@
     const L = a.live, isLive = a.mode === "LIVE";
     if (L && (isLive || (L.open || []).length || (L.all || {}).trades)) {   // DECISION 106: real money, kept apart from paper history
       const lt = L.tonight || {}, la = L.all || {};
-      const lrow = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || "")} · ${esc(money(o.sizeUsd))} <span class="badge live">LIVE</span></div><div class="s">${o.closedAt ? esc(o.exit || "") + " · held " + o.holdMin + " min · " + tmCT(o.closedAt) : esc(o.status) + " " + o.holdMin + " min · " + tmCT(o.openedAt)}</div>${o.gmgnStop ? `<div class="s${/failed/.test(o.gmgnStop) ? " red" : ""}">${esc(o.gmgnStop)}</div>` : ""}${o.partialTp ? `<div class="s${/failed/.test(o.partialTp) ? " red" : ""}">${esc(o.partialTp)}</div>` : ""}</div><div class="r">${o.closedAt ? `<div class="${(o.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(o.pnlUsd)}</div><div class="s">${pct(o.pct)}</div>` : `<div class="${(o.openPnlUsd || 0) >= 0 ? "green" : "red"}">${o.openPnlUsd != null ? money(o.openPnlUsd) : "—"}</div><div class="s">open (est.)</div>`}</div></a>`;
+      const lrow = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || "")} · ${esc(money(o.sizeUsd))} <span class="badge live">LIVE</span></div><div class="s">${o.closedAt ? esc(o.exit || "") + " · held " + o.holdMin + " min · " + tmCT(o.closedAt) : esc(o.status) + " " + o.holdMin + " min · " + tmCT(o.openedAt)}</div>${o.gmgnStop ? `<div class="s${/failed/.test(o.gmgnStop) ? " red" : ""}">${esc(o.gmgnStop)}</div>` : ""}${o.partialTp ? `<div class="s${/failed/.test(o.partialTp) ? " red" : ""}">${esc(o.partialTp)}</div>` : ""}${o.smartStop ? `<div class="s">${esc(o.smartStop)}</div>` : ""}</div><div class="r">${o.closedAt ? `<div class="${(o.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(o.pnlUsd)}</div><div class="s">${pct(o.pct)}</div>` : `<div class="${(o.openPnlUsd || 0) >= 0 ? "green" : "red"}">${o.openPnlUsd != null ? money(o.openPnlUsd) : "—"}</div><div class="s">open (est.)</div>`}</div></a>`;
       h += `<div class="card real"><div class="rowx"><div class="sub">Strat A2.0 (${isLive ? "LIVE" : "OFF"}) · real money</div><span class="badge ${isLive ? "live" : ""}">${isLive ? "LIVE" : esc(a.mode)}</span></div>
         <div class="k2">Tonight (since 8 AM CT)</div>
         <div class="pnlrow"><div class="big ${(lt.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(lt.pnlUsd || 0)}</div><div class="pnltotal">Total ${money(la.pnlUsd || 0)}</div></div>
         <div class="sub">${lt.trades || 0} closed · ${lt.wins || 0}W ${lt.losses || 0}L${lt.winRatePct == null ? "" : " · " + lt.winRatePct + "% win rate"}</div>
         <div class="sub">All time real: ${la.trades || 0} trades · ${la.winRatePct == null ? "—" : la.winRatePct + "% wins"}${(L.open || []).length ? " · open " + money(L.openPnlUsd || 0) + " (est.)" : ""}</div>
         <div class="sub" style="white-space:normal;margin-top:8px">${L.sharePct != null ? L.sharePct + "% of the wallet" : ""} · ${esc(a2TierText(L))} · GMGN server stop −${esc(String((a.exits || "").match(/-(\d+)% floor/)?.[1] || "40"))}% as a backstop · ${esc(L.note || "")}</div></div>`;
-      if (L.lossKill && L.lossKill.limitUsd > 0) h += `<div class="card${L.lossKill.tripped ? "" : " real"}" style="margin:0 0 12px"><div class="sub ${L.lossKill.tripped ? "red" : ""}" style="white-space:normal">${esc(a2KillText(L))}</div><div class="sub ${L.stepDown?.active ? "red" : ""}" style="white-space:normal">${esc(a2TierText(L))}</div></div>`;   // DECISION 113 / 116
+      if (L.lossKill && L.lossKill.limitUsd > 0) h += `<div class="card${L.lossKill.tripped ? "" : " real"}" style="margin:0 0 12px"><div class="sub ${L.lossKill.tripped ? "red" : ""}" style="white-space:normal">${esc(a2KillText(L))}</div><div class="sub ${L.stepDown?.active ? "red" : ""}" style="white-space:normal">${esc(a2TierText(L))}</div>${L.smartStop ? `<div class="sub" style="white-space:normal">${esc(a2SmartStopText(L))}</div>` : ""}</div>`;   // DECISION 113 / 116 / 121
+      else if (L.smartStop) h += `<div class="card real" style="margin:0 0 12px"><div class="sub" style="white-space:normal">${esc(a2SmartStopText(L))}</div></div>`;
       h += `<h1>A2.0 LIVE positions</h1>` + ((L.open || []).length ? `<div class="card list">${L.open.map(lrow).join("")}</div>` : emptyBox("No LIVE position open", "A2.0 buys real coins A's scanner passes that also clear its m5 and liquidity checks."));
       h += `<h1>A2.0 LIVE trades</h1>` + ((L.closed || []).length ? `<div class="card list">${L.closed.map(lrow).join("")}</div>` : emptyBox("No LIVE trades closed yet", "Closed P&L comes from the chain, fees included."));
     }
