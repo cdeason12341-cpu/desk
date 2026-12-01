@@ -535,7 +535,7 @@
   const totLabel = p => p && p.since ? "Since reset" : "Total";
   function allTimeLine(p) {
     if (!p || !p.since || p.allTimeUsd == null) return "";
-    return `<div class="sub" style="white-space:normal">Reset ${esc(p.sinceLabel || "")} (display only) · real all-time ${money(p.allTimeUsd)} · ${p.allTimeClosed ?? 0} trades · ${p.allTimeWins ?? 0}W ${p.allTimeLosses ?? 0}L</div>`;
+    return `<div class="sub" style="white-space:normal">Reset ${esc(p.sinceLabel || "")} (display only) · ${p.mode === "PAPER" ? "paper" : "real"} all-time ${money(p.allTimeUsd)} · ${p.allTimeClosed ?? 0} trades · ${p.allTimeWins ?? 0}W ${p.allTimeLosses ?? 0}L</div>`;
   }
   // DECISION 83: the big number is tonight's LIVE profit (8 AM CT night). Total since the
   // owner's pnl_since reset sits in small print beside it.
@@ -602,8 +602,10 @@
   function aPaperBody(gm, tr, full) {
     const paper = tr?.paper;
     const p = F("strat_feed.json")?.pnl?.A_paper;
-    let h = profitCard("Strategy A · PAPER · not real money", p, "PAPER", aBadge("PAPER"), null, "A", null, { paper: true, pills: aPaperPills(gm) });
-    h += aCopyStatus(gm);
+    const s1 = paper?.s1;                            // DECISION 118: A's PAPER track is S1 no-chase 60s
+    let h = profitCard(s1 ? `Strat A · ${esc(s1.strategy)} · not real money` : "Strategy A · PAPER · not real money", p, "PAPER", aBadge("PAPER"), null, "A", null, { paper: true, pills: s1 ? "" : aPaperPills(gm) });
+    if (s1) h += `<div class="card"><div class="t">Strategy: <b>${esc(s1.strategy)}</b>${s1.on ? "" : " · off"}</div><div class="sub" style="white-space:normal;margin-top:6px">Entry: ${esc(s1.entry)}<br>Exits: ${esc(s1.exits)}<br>Size: ${esc(s1.sizing)} · today ${money(s1.dayNetUsd)} · next ${s1.sizeUsd != null ? money(s1.sizeUsd) : "—"}${s1.stopped ? " · " + esc(s1.stopped) : ""}<br>May buy coins Strat A2.0 holds (paper shadow); never blocks A2.0. PAPER · not real money, not the wallet.</div></div>`;
+    else h += aCopyStatus(gm);
     const open = paper ? aGmgnPaperRows(paper.open) : (gm?.open || []).filter(q => q.mode === "PAPER");
     h += `<h1>A PAPER positions</h1>` + (open.length ? `<div class="card list">${open.map(paper ? tradeRow : gmgnPosRow).join("")}</div>`
       : emptyBox("No A PAPER positions open", "A is paper trading. Buys are simulated and do not touch the wallet."));
@@ -612,6 +614,7 @@
     const now = closed.filter(r => afterSince(since, r.closedAt)), before = closed.filter(r => !afterSince(since, r.closedAt));
     h += `<h1>A PAPER trades ${esc(sinceText(p))}</h1>` + (now.length ? `<div class="card list">${(full ? now : now.slice(0, 10)).map(tradeRow).join("")}</div>` : emptyBox("No A PAPER trades closed yet", "Paper closes show up here and count toward the PAPER profit above. Not real money."));
     if (full) h += earlierBlock(before, tradeRow);
+    if (s1) h += a2Pipeline(s1, "A scanner steps tonight", "Every coin that passed the desk's Scanner, Auditor and Analyst, then S1's checks (liquidity, market cap, bundles, then the price 60 s later must not be above the pass price). Tap a coin for each step. Times in CT.", "No coins reached Strat A tonight");
     return h;
   }
   function stratCard(href, title, badge, p, bu, openN, paperNote) {
@@ -621,7 +624,7 @@
       : `<div class="sub" style="margin-top:6px">${bu?.sharePct ?? "?"}% share · <b class="green">${bu?.budgetUsd != null ? money(bu.budgetUsd) : "—"}</b> free</div>`;
     return `<a class="card tap scard" href="${href}"><div class="rowx"><div class="t1">${title}</div>${badge}</div>
       <div class="pnlrow"><div class="${t >= 0 ? "green" : "red"} sv">${money(t)}</div><div class="pnltotal">${totLabel(p)} ${money(tot)}</div></div>
-      <div class="sub">tonight · ${p?.closedTonight ?? 0} closed</div>${p && p.since && p.allTimeUsd != null ? `<div class="sub">real all-time ${money(p.allTimeUsd)}</div>` : ""}
+      <div class="sub">tonight · ${p?.closedTonight ?? 0} closed</div>${p && p.since && p.allTimeUsd != null ? `<div class="sub">${p.mode === "PAPER" ? "paper" : "real"} all-time ${money(p.allTimeUsd)}</div>` : ""}
       ${foot}
       <div class="sub">${openN ?? 0} open · ${p?.wins ?? 0}W ${p?.losses ?? 0}L ›</div></a>`;
   }
@@ -812,17 +815,17 @@
   }
   // DECISION 105: Strat A2.0, the tuned version of Strategy A in B's old slot. PAPER only, never real money.
   // DECISION 107: A2.0's scanner steps per coin tonight (desk Scanner → Auditor → Analyst, then A2.0's own filters, then the result)
-  function a2Pipeline(a) {
+  function a2Pipeline(a, title, blurb, none) {
     const rows = a.pipeline || [];
     const mark = ok => ok === true ? `<span class="pf ok">PASS</span>` : ok === false ? `<span class="pf bad">FAIL</span>` : `<span class="pf">—</span>`;
     const one = p => `<details class="row" style="display:block"><summary style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;gap:8px">
         <span class="grow"><span class="t">${esc(p.name || p.symbol || short(p.mint))}</span><span class="s" style="display:block">${tmCT(p.at)} · ${p.result === "bought" ? `bought · ${esc(p.mode)}` : "skipped: " + esc(p.reason || "")}</span></span>
-        <span class="pill ${p.result === "bought" ? "green" : "red"}">${p.result === "bought" ? "BOUGHT" : "SKIPPED"}</span></summary>
+        <span class="pill ${p.result === "bought" ? "green" : p.result === "waiting" ? "" : "red"}">${p.result === "bought" ? "BOUGHT" : p.result === "waiting" ? "WAITING" : "SKIPPED"}</span></summary>
         <div style="margin-top:6px">${(p.steps || []).map(x => `<div class="rowx" style="padding:3px 0"><div class="grow sub">${esc(x.k)}${x.v ? " · " + esc(x.v) : ""}${x.at ? " · " + tmCT(x.at) : ""}</div>${mark(x.ok)}</div>`).join("")}
         <a class="sub" href="#/coin/${encodeURIComponent(p.mint)}">Open coin ›</a></div></details>`;
-    return `<h1>A2.0 scanner steps tonight</h1>` + (rows.length
-      ? `<div class="card"><div class="sub" style="white-space:normal">Every coin that passed the desk's Scanner, Auditor and Analyst, then A2.0's own checks (m5 drop, liquidity, market cap, already traded or held). Tap a coin for each step. Times in CT.</div></div><div class="card list">${rows.map(one).join("")}</div>`
-      : emptyBox("No coins reached A2.0 tonight", "Coins show here once they pass the desk's Scanner, Auditor and Analyst."));
+    return `<h1>${title || "A2.0 scanner steps tonight"}</h1>` + (rows.length
+      ? `<div class="card"><div class="sub" style="white-space:normal">${blurb || "Every coin that passed the desk's Scanner, Auditor and Analyst, then A2.0's own checks (m5 drop, liquidity, market cap, already traded or held). Tap a coin for each step. Times in CT."}</div></div><div class="card list">${rows.map(one).join("")}</div>`
+      : emptyBox(none || "No coins reached A2.0 tonight", "Coins show here once they pass the desk's Scanner, Auditor and Analyst."));
   }
   function stratA2() {
     const g = gate(); if (g) return g;
