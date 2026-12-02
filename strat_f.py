@@ -19,7 +19,7 @@ Buy right after the bar closes (GmgnTrader.f_buy: gmgn_orders a_kind='f'), with 
 (profit_stop, 100%) and a -f.backstop_pct server-side loss_stop attached to the buy. The desk also sells:
 +f.tp_pct (backup, only if GMGN's take-profit hasn't filled after f.tp_backup_s), -f.stop_pct after the price has
 stayed below it for f.stop_confirm_s, and f.max_hold_min max hold.
-Limits: ticket by pool liquidity f.liq_tiers (DECISION 127: $50 at liq >= $100k, $30 at $75-100k, $20 below; then whatever the wallet covers down to f.min_trade_usd $10; DECISION 126 f.ticket_tiers steps), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
+Limits: ticket by pool liquidity f.liq_tiers (DECISION 132: $100 at liq >= $100k, $60 at $75-100k, $40 below; then whatever the wallet covers down to f.min_trade_usd $10; f.ticket_tiers wallet steps), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
 "Desk: Wide Dip kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
 tonight. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
@@ -422,7 +422,10 @@ async def kill_check(c, push=None, inst=None) -> str | None:
 
 
 def _tiers(s) -> str:
-    from agents.gmgn_trader import f_liq_text
+    from agents.gmgn_trader import f_liq_text, f_liq_tiers, f_tiers, tiers_text
+    t = f_liq_tiers(s)
+    if len(t) == 1 and t[0][0] == 0:          # Hot Dip: a flat ticket, show the wallet steps ($100>$40>min$10)
+        return tiers_text(f_tiers(s), s["f.min_trade_usd"])
     return f_liq_text(s, s["f.min_trade_usd"])
 
 

@@ -14,6 +14,9 @@ from tests.test_strat_f import _bars, COIN, _f_live, _fbuy, _Net
 def _hd_live(c):
     for k, v in (("hd.enabled", True), ("hd.mode", "LIVE")):
         c.s.set(k, v, source="owner-chat t678u", force=True)
+    g = getattr(c, "gmgn", None)
+    if g is not None and getattr(g, "client", None) is not None:
+        g.client.wallet_sol = 3.0          # DECISION 132: test wallet must cover the $100 ticket (SameClient is 1 SOL)
 
 
 def _hdbuy(t, mint=M, liq=150000):
@@ -38,10 +41,10 @@ def test_hd_settings_own_defaults_protected_hotload():
     v = SF.sv(s, SF.HD)
     assert s["hd.enabled"] is False and s["hd.mode"] == "PAPER"
     assert s["hd.min_mc_usd"] == 300_000 and s["hd.max_mc_usd"] == 100_000_000 and s["hd.min_liq_usd"] == 100_000
-    assert s["hd.min_atr_pct"] == 7 and s["hd.liq_source"] == "dex" and s["hd.liq_tiers"] == "0:50"
+    assert s["hd.min_atr_pct"] == 7 and s["hd.liq_source"] == "dex" and s["hd.liq_tiers"] == "0:100"
     assert s["hd.tp_pct"] == 12 and s["hd.stop_pct"] == 40 and s["hd.stop_confirm_s"] == 60 and s["hd.backstop_pct"] == 60
-    assert s["hd.max_hold_min"] == 120 and s["hd.max_open"] == 3 and s["hd.cooldown_s"] == 3600 and s["hd.max_loss_usd"] == 50
-    assert s["hd.ticket_tiers"] == "50,20" and s["hd.min_trade_usd"] == 10 and s["hd.max_entry_slip_pct"] == 4
+    assert s["hd.max_hold_min"] == 120 and s["hd.max_open"] == 3 and s["hd.cooldown_s"] == 3600 and s["hd.max_loss_usd"] == 100
+    assert s["hd.ticket_tiers"] == "100,40" and s["hd.min_trade_usd"] == 10 and s["hd.max_entry_slip_pct"] == 4
     # Wide Dip untouched: its own floors, no ATR gate, the estimate
     assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000 and s["f.min_atr_pct"] == 0 and s["f.liq_source"] == "est"
     assert v["f.min_mc_usd"] == 300_000 and v["gmgn.mode"] == s["gmgn.mode"]           # the view maps f.* -> hd.* only
@@ -90,7 +93,7 @@ def test_hd_buy_live_rows_labels_and_strategy(monkeypatch):
     res = _hdbuy(t)
     assert res["status"] == "open" and res["order_id"] == 1
     o = _o(c)
-    assert o["a_kind"] == "hd" and o["mode"] == "LIVE" and o["size_usd"] == 50.0 and o["exits_phase"] is None
+    assert o["a_kind"] == "hd" and o["mode"] == "LIVE" and o["size_usd"] == 100.0 and o["exits_phase"] is None
     conds = json.loads(o["conditions"])
     assert conds[0]["order_type"] == "profit_stop" and 12 < float(conds[0]["price_scale"]) < 15  # +12% net, fees on top (~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}
@@ -166,10 +169,10 @@ def test_hd_exits_kill_and_notifications_not_muted(monkeypatch):
         if m["text"].startswith("Hot Dip"):
             assert notif_label.who(m["kind"], m["text"]) == "Hot Dip"
             assert not notif_label.mute_paper_a(c.s, m["kind"], m["text"]), m["text"]
-    c.db.x("UPDATE gmgn_orders SET pnl_usd=-55 WHERE id=1")
+    c.db.x("UPDATE gmgn_orders SET pnl_usd=-105 WHERE id=1")
     assert SF.buy_block(c) is None and SF.counted(c)["closed"] == 0          # Wide Dip's kill doesn't see Hot Dip's loss
     txt = run(SF.kill_check(c, inst=SF.HD))
-    assert txt.startswith("Desk: Hot Dip kill hit\nHot Dip lost $55.00")
+    assert txt.startswith("Desk: Hot Dip kill hit\nHot Dip lost $105.00") and "limit $100" in txt
     assert not notif_label.mute_paper_a(c.s, "alert", txt) and notif_label.who("alert", txt) == "Desk"
     assert SF.buy_block(c, SF.HD) and run(SF.kill_check(c, inst=SF.HD)) is None
     assert "hdkill=TRIPPED" in SF.kill_note(c, SF.HD) and SF.kill_note(c).startswith("fkill=armed")
@@ -231,7 +234,7 @@ def test_hd_buy_checklist_uses_hot_dip_rules_atr_and_desk(monkeypatch):
     card = SF.scorecard(c, inst=SF.HD)
     ru = card["rules"]
     assert ru["minMcUsd"] == 300_000 and ru["minLiqUsd"] == 100_000 and ru["atrMin"] == 7 and ru["maxOpen"] == 3
-    assert card["desk"]["maxOpen"] == 3 and card["desk"]["killLimitUsd"] == 50
+    assert card["desk"]["maxOpen"] == 3 and card["desk"]["killLimitUsd"] == 100
     row = [x for x in card["feed"] if x["mint"] == M][0]
     by = {r["id"]: r for r in row["checks"]}
     assert by["atr"]["needText"] == "at least 7%" and by["atr"]["pass"] is True

@@ -470,12 +470,12 @@ SPECS: list[Spec] = [
     # f.enabled is the off switch: protected (owner command, force) but hot-loaded (config.HOTLOAD_PROTECTED).
     _s("f.enabled", False, aliases=("strat f",)),
     _s("f.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("f mode",)),
-    _s("f.trade_usd", 50.0, 1, 10000, aliases=("f size", "f ticket"), fmt="${v:,.2f}"),
-    _s("f.ticket_tiers", "50,20", kind="str", aliases=("f tiers", "f ticket tiers")),             # DECISION 126 (t668u)
+    _s("f.trade_usd", 100.0, 1, 10000, aliases=("f size", "f ticket"), fmt="${v:,.2f}"),  # DECISION 132
+    _s("f.ticket_tiers", "100,60,40", kind="str", aliases=("f tiers", "f ticket tiers")),         # DECISION 132: wallet steps under the liq ticket
     _s("f.min_trade_usd", 10.0, 1, 1000, aliases=("f min ticket",), fmt="${v:,.2f}"),
-    # DECISION 127 (owner t680u): ticket by pool liquidity "floor:ticket,..." = $50 at liq >= $100k, $30 at $75-100k, $20 below
-    _s("f.liq_tiers", "100000:50,75000:30,0:20", kind="str", aliases=("f liq tiers", "f liquidity tiers")),
-    _s("f.max_loss_usd", 50.0, 0, 10000, aliases=("f loss limit", "f max loss"), fmt="${v:,.2f}"),   # 0 = off; 8 AM-8 AM CT
+    # DECISION 132 (owner t710u): ticket by pool liquidity = $100 at liq >= $100k, $60 at $75-100k, $40 below
+    _s("f.liq_tiers", "100000:100,75000:60,0:40", kind="str", aliases=("f liq tiers", "f liquidity tiers")),
+    _s("f.max_loss_usd", 100.0, 0, 10000, aliases=("f loss limit", "f max loss"), fmt="${v:,.2f}"),  # DECISION 132: $100 daily kill; 0 = off; 8 AM-8 AM CT
     _s("f.max_open", 3, 1, 20, aliases=("f max open",), fmt="{v}"),
     _s("f.max_tickets_night", 40, 1, 500, aliases=("f tickets",), fmt="{v}"),
     _s("f.live_wallet_share_pct", 100.0, 0, 100, aliases=("f share",), fmt="{v:g}%"),
@@ -533,9 +533,9 @@ SPECS: list[Spec] = [
 ]
 # DECISION 129 (owner t678u + t681u, Dec 2 2026): Hot Dip, a second Wide Dip engine in Strat A's old slot. Every f.* key
 # gets an hd.* twin with Hot Dip's own default (never Wide Dip's live values): mc $300k-$100M, DexScreener liquidity
-# $100k+, 30-bar ATR >= 7%, TP +12% (DECISION 131), the V1 stops, $50 > $20 > min $10 tickets, max 3 open, its own $50 daily kill.
-HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 50.0, "ticket_tiers": "50,20", "min_trade_usd": 10.0,
-               "liq_tiers": "0:50", "max_loss_usd": 50.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
+# $100k+, 30-bar ATR >= 7%, TP +12% (DECISION 131), the V1 stops, $100 > $40 > min $10 tickets, max 3 open, its own $100 daily kill (DECISION 132).
+HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 100.0, "ticket_tiers": "100,40", "min_trade_usd": 10.0,
+               "liq_tiers": "0:100", "max_loss_usd": 100.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
                "watch_h": 6.0, "min_mc_usd": 300_000.0, "max_mc_usd": 100_000_000.0, "min_liq_usd": 100_000.0,
                "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
                "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 12.0,

@@ -12,6 +12,9 @@ from tests.test_gmgn_chain_close import TOK, SELL_SOL
 def _f_live(c):
     for k, v in (("f.enabled", True), ("f.mode", "LIVE")):
         c.s.set(k, v, source="owner-chat t663u", force=True)
+    g = getattr(c, "gmgn", None)
+    if g is not None and getattr(g, "client", None) is not None:
+        g.client.wallet_sol = 3.0          # DECISION 132: test wallet must cover the $100 ticket (SameClient is 1 SOL)
 
 
 def _fbuy(t, mint=M, liq=150000):
@@ -44,7 +47,7 @@ def test_settings_protected_and_hotload():
     assert "f.enabled" in config.HOTLOAD_PROTECTED
     c, *_ = _setup()
     s = c.s
-    assert s["f.enabled"] is False and s["f.mode"] == "PAPER" and s["f.trade_usd"] == 50 and s["f.max_loss_usd"] == 50
+    assert s["f.enabled"] is False and s["f.mode"] == "PAPER" and s["f.trade_usd"] == 100 and s["f.max_loss_usd"] == 100
     assert s["f.max_open"] == 3 and s["f.tp_pct"] == 12 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 131: TP +12%
     assert s["f.stop_confirm_s"] == 60 and s["f.rise_pct"] == 15 and s["f.max_hold_min"] == 120
     assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 6 and s["f.prearm"] is True
@@ -134,7 +137,7 @@ def test_f_buy_live_resting_tp_and_backstop(monkeypatch):
     assert 12 < float(conds[0]["price_scale"]) < 15                 # +12% over the cost basis (fees on top, ~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}   # DECISION 127: -60% backstop
     assert json.loads(o["body"])["slippage"] == 6                   # the swap aborts past 6% (guard is 4%)
-    assert o["size_usd"] == 50.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05
+    assert o["size_usd"] == 100.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
     assert any(h.startswith("Wide Dip: buying Cat") for h in heads) and any(h.startswith("Wide Dip: bought Cat") for h in heads)
     assert not any(h.startswith("GMGN · ") for h in heads)
@@ -197,9 +200,9 @@ def test_f_stop_sell_close_and_kill(monkeypatch):
     sold = [m for m in c.notifier.sent if m["text"].startswith("Wide Dip: sold Cat")]
     assert sold and "Exit: Wide Dip stop" in sold[-1]["text"]
     assert notif_label.who(sold[-1]["kind"], sold[-1]["text"]) == "Wide Dip"
-    c.db.x("UPDATE gmgn_orders SET pnl_usd=-55 WHERE id=1")
+    c.db.x("UPDATE gmgn_orders SET pnl_usd=-105 WHERE id=1")
     txt = run(SF.kill_check(c, push=None))
-    assert txt and txt.startswith("Desk: Wide Dip kill hit")
+    assert txt and txt.startswith("Desk: Wide Dip kill hit") and "limit $100" in txt and "lost $105.00" in txt
     assert SF.buy_block(c) and run(SF.kill_check(c)) is None        # one alert
     assert "fkill=TRIPPED" in SF.kill_note(c)
 
@@ -311,28 +314,29 @@ def test_gecko_prefilter_and_429_retry(monkeypatch):
     assert run(SF.StratF.gecko_bars(sf, "POOL")) == [] and sf.gecko_429 == 2
 
 
-def test_f_ticket_tiers_50_20_then_wallet_min10():
-    """DECISION 126 (owner t668u): $50 if the wallet covers it with fees/reserve, else $20, else what it covers down to $10."""
+def test_f_ticket_tiers_then_wallet_min10():
+    """DECISION 132 (owner t710u): liq ticket $100 / $60 / $40, then wallet steps, then down to $10."""
     import math
     c, *_ = _setup()
     s = c.s
-    assert s["f.ticket_tiers"] == "50,20" and s["f.min_trade_usd"] == 10 and "f.ticket_tiers" in config.PROTECTED
-    assert gt.f_tiers(s) == [50.0, 20.0] and SF._tiers(s) == "liq>=100k:$50 liq>=75k:$30 else:$20 min$10"
+    assert s["f.ticket_tiers"] == "100,60,40" and s["f.min_trade_usd"] == 10 and "f.ticket_tiers" in config.PROTECTED
+    assert gt.f_tiers(s) == [100.0, 60.0, 40.0] and SF._tiers(s) == "liq>=100k:$100 liq>=75k:$60 else:$40 min$10"
     sol = 200.0
     need = lambda usd: gt.buy_cost_lamports(s, int(math.floor(usd / sol * gt.LAMPORTS)))
-    assert gt.pick_a2_size(s, need(50), sol, None, tiers=gt.f_tiers(s), low=10)[0] == 50
-    assert gt.pick_a2_size(s, need(50) - 1, sol, None, tiers=gt.f_tiers(s), low=10)[0] == 20
+    assert gt.pick_a2_size(s, need(100), sol, None, tiers=gt.f_tiers(s), low=10)[0] == 100
+    assert gt.pick_a2_size(s, need(100) - 1, sol, None, tiers=gt.f_tiers(s), low=10)[0] == 60
+    assert gt.pick_a2_size(s, need(60) - 1, sol, None, tiers=gt.f_tiers(s), low=10)[0] == 40
     usd = gt.pick_a2_size(s, need(15), sol, None, tiers=gt.f_tiers(s), low=10)[0]
-    assert 10 <= usd < 20
+    assert 10 <= usd < 40
     r = gt.pick_a2_size(s, need(9), sol, None, tiers=gt.f_tiers(s), low=10)
     assert r[0] is None and "$10.00 minimum" in r[2]
     try:
-        s.set("f.ticket_tiers", "50,20,x", source="owner-chat t668u", force=True)
+        s.set("f.ticket_tiers", "100,60,x", source="owner-chat t710u", force=True)
         assert False
     except config.SettingError:
         pass
-    s.set("f.ticket_tiers", "20,50", source="owner-chat t668u", force=True)
-    assert s["f.ticket_tiers"] == "50,20"
+    s.set("f.ticket_tiers", "40,60,100", source="owner-chat t710u", force=True)
+    assert s["f.ticket_tiers"] == "100,60,40"
 
 
 def test_f_buy_sizes_down_when_wallet_short(monkeypatch):
@@ -340,14 +344,14 @@ def test_f_buy_sizes_down_when_wallet_short(monkeypatch):
     c, clock, t, fc, ch = _setup()
     _f_live(c)
     async def wl(fresh=False):
-        return gt.buy_cost_lamports(c.s, int(30 / 150.0 * gt.LAMPORTS)) + int(c.s["gmgn.sol_reserve"] * gt.LAMPORTS)
+        return gt.buy_cost_lamports(c.s, int(50 / 150.0 * gt.LAMPORTS)) + int(c.s["gmgn.sol_reserve"] * gt.LAMPORTS)
     async def su():
         return 150.0
     t.wallet_lamports = wl
     t.sol_usd = su
     res = _fbuy(t)
     assert res["status"] == "open", res
-    assert _o(c)["size_usd"] == 20.0
+    assert _o(c)["size_usd"] == 40.0          # $100k+ liq ticket is $100; wallet covers $50 so it steps to $40
 
 
 
@@ -534,19 +538,19 @@ def test_phases_schedule_prearm_fire_then_next_tick(monkeypatch):
 
 
 def test_liquidity_tiered_ticket_and_wide_dip_defaults():
-    """DECISION 127 (owner t680u): $50 at liq >= $100k, $30 at $75-100k, $20 below; mc >= $500k, liq floor $50k; wallet cap, $10 min."""
+    """DECISION 132 (owner t710u): $100 at liq >= $100k, $60 at $75-100k, $40 below; mc >= $1M, liq floor $50k; wallet cap, $10 min."""
     import config
     from agents import gmgn_trader as gt
     c, *_ = _setup()
     s = c.s
     assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000
-    assert s["f.liq_tiers"] == "100000:50,75000:30,0:20" and "f.liq_tiers" in config.PROTECTED
+    assert s["f.liq_tiers"] == "100000:100,75000:60,0:40" and "f.liq_tiers" in config.PROTECTED
     assert {"f.min_mc_usd", "f.min_liq_usd"} <= config.PROTECTED
-    for liq, want in ((250_000, 50), (100_000, 50), (99_999, 30), (75_000, 30), (74_999, 20), (50_000, 20), (None, 20), (0, 20)):
+    for liq, want in ((250_000, 100), (100_000, 100), (99_999, 60), (75_000, 60), (74_999, 40), (50_000, 40), (None, 40), (0, 40)):
         assert gt.f_ticket_for(s, liq) == want, liq
     sol = 100.0
     need = lambda usd: gt.buy_cost_lamports(s, int(usd / sol * gt.LAMPORTS))
-    for top, free_usd, want in ((50, 60, 50), (30, 60, 30), (20, 60, 20), (30, 25, 20), (50, 25, 20), (30, 15, None), (20, 12, None)):
+    for top, free_usd, want in ((100, 120, 100), (60, 120, 60), (40, 120, 40), (60, 50, 40), (100, 50, 40), (60, 25, None), (40, 15, None)):
         tiers = [float(top)] + [x for x in gt.f_tiers(s) if x < top]
         got = gt.pick_a2_size(s, need(free_usd), sol, None, tiers=tiers, low=10)[0]
         if want is None:
@@ -564,7 +568,7 @@ def test_liquidity_tiered_ticket_and_wide_dip_defaults():
 
 
 def test_f_buy_uses_liquidity_tier_and_records_it(monkeypatch):
-    """A $85k-liquidity coin buys the $30 ticket; the order's f_info says which liquidity set the ticket."""
+    """A $85k-liquidity coin buys the $60 ticket; the order's f_info says which liquidity set the ticket."""
     monkeypatch.setattr(asyncio, "sleep", _yield)
     c, clock, t, fc, ch = _setup()
     _f_live(c)
@@ -572,7 +576,7 @@ def test_f_buy_uses_liquidity_tier_and_records_it(monkeypatch):
     assert r.get("status") != "refused", r
     row = c.db.one("SELECT size_usd, f_info FROM gmgn_orders WHERE a_kind='f' ORDER BY id DESC LIMIT 1")
     info = json.loads(row["f_info"])
-    assert abs(row["size_usd"] - 30) < 0.5 and info["liqTicket"] == 30 and info["sizeLiq"] == 85_000
+    assert abs(row["size_usd"] - 60) < 0.5 and info["liqTicket"] == 60 and info["sizeLiq"] == 85_000
 
 
 def test_wide_dip_name_everywhere_and_hot_dip_untouched():
