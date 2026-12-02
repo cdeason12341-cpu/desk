@@ -335,8 +335,8 @@
     if (!k || !(k.limitUsd > 0)) return "No loss limit on A2.0";
     if (k.resume) {
       const r = k.resume;
-      if (r.tripped) return `A2.0 shut off until 8 AM CT: lost ${money(-(r.tripped.net || r.netUsd || 0))} of its ${money(r.limitUsd)} tonight limit · open trades keep their exits · the ${money(k.dailyLimitUsd || 150)} daily kill returns at 8 AM CT`;
-      return `Resumed tonight: A2.0 stops new buys at −${money(r.limitUsd)} more · counted ${money(r.netUsd || 0)} since ${r.since ? tmCT(r.since) : "resume"} · the day's −${money(k.dailyLimitUsd || 150)} limit was already hit · resets 8 AM CT`;
+      if (r.tripped) return `A2.0 shut off until 8 AM CT: lost ${money(-(r.tripped.net || r.netUsd || 0))} of its ${money(r.limitUsd)} tonight limit · open trades keep their exits · the ${money(k.dailyLimitUsd ?? k.limitUsd)} daily kill returns at 8 AM CT`;
+      return `Resumed tonight: A2.0 stops new buys at −${money(r.limitUsd)} more · counted ${money(r.netUsd || 0)} since ${r.since ? tmCT(r.since) : "resume"} · the day's −${money(k.dailyLimitUsd ?? k.limitUsd)} limit was already hit · resets 8 AM CT`;
     }
     if (k.tripped) return `A2.0 shut off for the day: lost ${money(-(k.tripped.net || 0))} of its ${money(k.limitUsd)} daily limit · open trades keep their exits · resets 8 AM CT`;
     return `Daily loss limit: A2.0 stops new buys at −${money(k.limitUsd)} · counted ${money(k.netUsd || 0)} since ${k.since ? tmCT(k.since) : "8 AM CT"} · resets 8 AM CT`;
