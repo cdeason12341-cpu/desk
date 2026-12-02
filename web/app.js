@@ -329,6 +329,14 @@
     const bud = sm.budgetUsd || 100;
     return `smart stop on, $${used} of $${bud} used`;
   }
+  // DECISION 124: A2.0 is live only when mode is LIVE and a2.enabled is not false.
+  function a2IsLive(a, gm) {
+    a = a || F("strat_a2.json");
+    gm = gm || F("state.json")?.gmgn;
+    const mode = (a && a.mode) || (gm && gm.a2Mode);
+    const en = a && "enabled" in a ? a.enabled : (gm && "a2Enabled" in gm ? gm.a2Enabled : true);
+    return mode === "LIVE" && en !== false;
+  }
   // DECISION 113 / 122: A2.0's daily real-money loss kill, or a tonight-only resume window
   function a2KillText(L) {
     const k = L && L.lossKill;
@@ -355,7 +363,7 @@
     const b = $("#modeBadge");
     const aOn = aIsLive(), aPaper = aIsPaper(), bOn = bIsLive();
     const bLab = bLiveLabel();
-    const a2On = (F("strat_a2.json")?.mode || F("state.json")?.gmgn?.a2Mode) === "LIVE";
+    const a2On = a2IsLive();
     if (aOn) { b.classList.remove("hidden"); b.textContent = a2On ? "A + A2.0 LIVE" : "A LIVE"; b.classList.add("live"); }
     else if (aPaper) { b.classList.remove("hidden"); b.textContent = "A PAPER"; b.classList.remove("live"); }
     else if (st) { b.classList.remove("hidden"); b.textContent = st.mode; b.classList.toggle("live", st.mode === "LIVE"); }
@@ -648,8 +656,8 @@
     if (!a) return `<a class="card tap scard paper" href="#/stra2"><div class="rowx"><div class="t1">Strat A2.0</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
     const L = a.live;
     if (a.mode === "LIVE" && L) {   // DECISION 106: real money, paper history kept on the tab
-      const t = L.tonight || {}, all = L.all || {};
-      return `<a class="card tap scard" href="#/stra2"><div class="rowx"><div class="t1">Strat A2.0 (LIVE)</div><span class="badge live">LIVE</span></div>
+      const t = L.tonight || {}, all = L.all || {}, on = a2IsLive(a);
+      return `<a class="card tap scard${on ? "" : " paper"}" href="#/stra2"><div class="rowx"><div class="t1">Strat A2.0 (${on ? "LIVE" : "OFF"})</div><span class="badge${on ? " live" : ""}">${on ? "LIVE" : "OFF"}</span></div>
       <div class="pnlrow"><div class="${(t.pnlUsd || 0) >= 0 ? "green" : "red"} sv">${money(t.pnlUsd || 0)}</div><div class="pnltotal">Total ${money(all.pnlUsd || 0)}</div></div>
       <div class="sub">tonight · ${t.trades || 0} closed · real money</div>
       <div class="sub" style="margin-top:6px">${bu?.sharePct ?? L.sharePct ?? "?"}% share · <b class="green">${bu?.budgetUsd != null ? money(bu.budgetUsd) : "—"}</b> free</div>
@@ -685,7 +693,7 @@
     const bOn = bIsLive(b);
     const size = sizeLadder(gm);
     const a2L0 = F("strat_a2.json")?.live;
-    const aPaperA2 = gm.mode !== "LIVE" && gm.a2Mode === "LIVE";       // DECISION 111: A on PAPER, A2.0 has the wallet
+    const aPaperA2 = gm.mode !== "LIVE" && a2IsLive(F("strat_a2.json"), gm);       // DECISION 111: A on PAPER, A2.0 has the wallet
     const walletTitle = gm.mode === "LIVE" ? "Strat A (LIVE)" : aPaperA2 ? "Strat A2.0 (LIVE) · Strat A is PAPER" : "Main wallet";
     h += `<div class="card real"><div class="rowx"><div class="sub">${walletTitle}</div><div class="pills" style="margin:0"><span class="badge live">LIVE</span>${gm.halted ? `<span class="badge">HALTED</span>` : ""}</div></div>
       <div class="big">${solAmt(gm.sol)}</div>
@@ -699,7 +707,7 @@
         <div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0}/${x.maxOpen ?? 4} open</div>
         <div class="sub" style="white-space:normal">${esc(a2TierText(a2L0))} (each buy must fit the free SOL after fees and the ${gm.reserveSol} SOL reserve)</div>
         <div class="sub" style="margin-top:6px;white-space:normal">${esc(a2KillText(a2L0))}. Strat A is on PAPER: it trades a paper bankroll and never spends this wallet.</div></div>`;
-    } else if (bg.A && bg.A2 && gm.a2Mode === "LIVE") {   // DECISION 106: A / A2.0 live split
+    } else if (bg.A && bg.A2 && a2IsLive(F("strat_a2.json"), gm)) {   // DECISION 106: A / A2.0 live split
       const sp = gm.split || {};
       const bar = `<div class="splitbar"><i style="width:${Math.max(0, Math.min(100, bg.A.sharePct))}%"></i></div>`;
       const col = (lab, x, tk, extra) => `<div><div class="sub">${lab}</div><div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div><div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free</div><div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0} open</div><div class="sub">max ticket ${tk != null ? money(tk) : "—"}</div>${extra || ""}</div>`;
@@ -848,11 +856,11 @@
     let h = pushBanner();
     if (!a) return h + emptyBox("Strat A2.0 hasn't published yet", "It shows up after the desk's next publish.");
     const t = a.tonight || {}, all = a.all || {};
-    const L = a.live, isLive = a.mode === "LIVE";
-    if (L && (isLive || (L.open || []).length || (L.all || {}).trades)) {   // DECISION 106: real money, kept apart from paper history
+    const L = a.live, isLive = a2IsLive(a);
+    if (L && (a.mode === "LIVE" || (L.open || []).length || (L.all || {}).trades)) {   // DECISION 106: real money, kept apart from paper history
       const lt = L.tonight || {}, la = L.all || {};
       const lrow = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || "")} · ${esc(money(o.sizeUsd))} <span class="badge live">LIVE</span></div><div class="s">${o.closedAt ? esc(o.exit || "") + " · held " + o.holdMin + " min · " + tmCT(o.closedAt) : esc(o.status) + " " + o.holdMin + " min · " + tmCT(o.openedAt)}</div>${o.gmgnStop ? `<div class="s${/failed/.test(o.gmgnStop) ? " red" : ""}">${esc(o.gmgnStop)}</div>` : ""}${o.partialTp ? `<div class="s${/failed/.test(o.partialTp) ? " red" : ""}">${esc(o.partialTp)}</div>` : ""}${o.smartStop ? `<div class="s">${esc(o.smartStop)}</div>` : ""}</div><div class="r">${o.closedAt ? `<div class="${(o.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(o.pnlUsd)}</div><div class="s">${pct(o.pct)}</div>` : `<div class="${(o.openPnlUsd || 0) >= 0 ? "green" : "red"}">${o.openPnlUsd != null ? money(o.openPnlUsd) : "—"}</div><div class="s">open (est.)</div>`}</div></a>`;
-      h += `<div class="card real"><div class="rowx"><div class="sub">Strat A2.0 (${isLive ? "LIVE" : "OFF"}) · real money</div><span class="badge ${isLive ? "live" : ""}">${isLive ? "LIVE" : esc(a.mode)}</span></div>
+      h += `<div class="card real"><div class="rowx"><div class="sub">Strat A2.0 (${isLive ? "LIVE" : "OFF"}) · real money</div><span class="badge ${isLive ? "live" : ""}">${isLive ? "LIVE" : "OFF"}</span></div>
         <div class="k2">Tonight (since 8 AM CT)</div>
         <div class="pnlrow"><div class="big ${(lt.pnlUsd || 0) >= 0 ? "green" : "red"}">${money(lt.pnlUsd || 0)}</div><div class="pnltotal">Total ${money(la.pnlUsd || 0)}</div></div>
         <div class="sub">${lt.trades || 0} closed · ${lt.wins || 0}W ${lt.losses || 0}L${lt.winRatePct == null ? "" : " · " + lt.winRatePct + "% win rate"}</div>
