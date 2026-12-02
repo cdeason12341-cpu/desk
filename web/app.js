@@ -898,6 +898,77 @@
   }
   // DECISION 100: Strat B2.0, the 4H swing strategy on BTC / ETH / SOL. PAPER only, never real money.
   // DECISION 125 (owner t663u): Wide Dip, surge breakout, LIVE real money via GMGN
+  function stClsF(s) {
+    return s === "bought" ? "green" : s && s.startsWith("signal") ? "green" : s && s.startsWith("waiting for b") ? "amber" : "";
+  }
+  // Buy-checklist chart (owner t671u): reusable for Wide Dip and Hot Dip. Thresholds come from the live settings in the feed.
+  function dipBar(c) {
+    if (c.fill == null || c.fill === "") return "";
+    const marks = c.marks || (c.mark != null ? [c.mark] : []);
+    return `<div class="bar thresh fbar"><i data-fill="${Math.max(0, Math.min(100, Number(c.fill) || 0))}"></i>${marks.map(m => `<span class="mark" style="left:${Math.max(0, Math.min(100, Number(m) || 0))}%"></span>`).join("")}</div>`;
+  }
+  function dipCheck(c) {
+    const ok = c.pass, pf = ok === true ? "ok" : ok === false ? "bad" : "";
+    const word = ok === true ? "PASS" : ok === false ? "FAIL" : "—";
+    const note = c.note ? `<div class="s" style="white-space:normal">${esc(c.note)}</div>` : "";
+    return `<div class="fcheck${ok === false ? " fail" : ok === true ? " ok" : ""}">
+      <div class="scheck"><span class="k">${esc(c.label)}</span><span class="v">${esc(c.value || "—")}</span><span class="b">need ${esc(c.needText || "")}</span><span class="pf ${pf}">${word}</span></div>
+      ${dipBar(c)}${note}</div>`;
+  }
+  function dipDeskChecks(f) {
+    const desk = (f && f.desk) || {};
+    const rules = (f && f.rules) || {};
+    const fromFeed = ((f.feed || []).find(x => (x.checks || []).some(c => c.id === "slots" || c.id === "kill")) || {}).checks || [];
+    const slots = fromFeed.find(c => c.id === "slots") || (desk.maxOpen != null ? {
+      id: "slots", label: "Open slots", value: `${desk.open || 0} of ${desk.maxOpen} used · ${desk.slotsLeft ?? Math.max(0, desk.maxOpen - (desk.open || 0))} free`,
+      needText: "at least one free slot", pass: desk.slotsOk !== false, fill: desk.maxOpen ? 100 * (desk.slotsLeft ?? 0) / desk.maxOpen : 0
+    } : null);
+    const kill = fromFeed.find(c => c.id === "kill");
+    const rows = [slots, kill].filter(Boolean);
+    if (!rows.length) return "";
+    const bad = rows.some(c => c.pass === false);
+    return `<div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">Can it buy right now?</div>
+      <div class="sub">Open slots and the daily loss limit apply to every coin. The other numbers are on each coin below — tap one to see its chart.</div>
+      <div class="fchecks">${rows.map(dipCheck).join("")}</div>
+      <div class="sub" style="margin-top:8px">${bad ? '<b class="red">A desk limit is blocking new buys.</b>' : "Desk limits are clear."}</div></div>`;
+  }
+  function dipFeedRow(x) {
+    const checks = x.checks || [];
+    const fails = checks.filter(c => c.pass === false);
+    const known = checks.filter(c => c.pass != null);
+    const nPass = known.filter(c => c.pass === true).length;
+    const ready = x.ready === true;
+    const sum = checks.length ? (ready ? `${nPass}/${checks.length} ready` : (fails.length ? `${fails.length} short · ${nPass}/${known.length || checks.length}` : `${nPass}/${known.length} so far`)) : "";
+    const near = x.state && (x.state === "bought" || String(x.state).startsWith("signal") || String(x.state).startsWith("waiting for b") || x.state === "waiting for pullback");
+    const pills = (fails.length ? fails : checks.filter(c => c.pass === true)).slice(0, 6)
+      .map(c => `<span class="${c.pass === true ? "ok" : c.pass === false ? "bad" : ""}">${esc(c.label)} ${esc(c.value || "")}</span>`).join("");
+    return `<div class="score-row scan-row frow${near ? " open" : ""}" data-mint="${esc(x.mint || "")}">
+      <div class="rowx"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · <span class="${stClsF(x.state)}">${esc(x.state)}</span></div>
+        <div class="s" style="white-space:normal">${esc(x.why || "")}</div>
+        ${sum ? `<div class="s ${ready ? "green" : fails.length ? "red" : ""}">${esc(sum)} · tap for the buy chart</div>` : ""}</div>
+        <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left</div></div></div>
+      ${pills ? `<div class="schecks mini">${pills}</div>` : ""}
+      <div class="detail">
+        <div class="sub" style="white-space:normal;margin:0 0 6px">Each line is a buy rule. Left is this coin's current number; right is what it needs (from the live settings). The bar shows current vs the mark.</div>
+        <div class="fchecks">${checks.map(dipCheck).join("")}</div>
+        ${x.mint ? `<a class="btn ghost" href="#/coin/${encodeURIComponent(x.mint)}" style="margin-top:10px">View coin</a>` : ""}
+      </div></div>`;
+  }
+
+  function dipChecklist(card, opts) {
+    const o = opts || {};
+    const f = card || {};
+    const title = o.title || "Buy checklist";
+    const onEmpty = o.emptyOn || "No surge coins in the last 6 hours";
+    const offEmpty = o.emptyOff || "This strategy is off";
+    const hint = o.hint || "Coins from the surge feed show here while the desk watches them. Tap a coin for its buy chart: each rule, the number it needs, and where this coin is now.";
+    let h = dipDeskChecks(f);
+    h += `<h1>${esc(title)} · ${f.watching || 0} surge coins · ${f.near || 0} near a buy</h1>` + ((f.feed || []).length
+      ? `<div class="card list">${f.feed.map(dipFeedRow).join("")}</div>`
+      : emptyBox(f.enabled ? onEmpty : offEmpty, hint));
+    return h;
+  }
+
   function fCard(f) {
     if (!f) return `<a class="card tap scard paper" href="#/strf"><div class="rowx"><div class="t1">Wide Dip</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
     const on = !!f.live, lab = f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {};
@@ -923,11 +994,7 @@
       <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
     h += `<h1>Open</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Wide Dip position open", "It buys only when a surge coin breaks out of a pullback."));
-    const stCls = s => s === "bought" ? "green" : s && s.startsWith("signal") ? "green" : s && s.startsWith("waiting for b") ? "amber" : "";
-    const feedRow = x => `<a class="row" href="#/coin/${encodeURIComponent(x.mint)}"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · <span class="${stCls(x.state)}">${esc(x.state)}</span></div>
-      <div class="s" style="white-space:normal">${esc(x.why || "")}</div></div>
-      <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left</div></div></a>`;
-    h += `<h1>Live scanner feed · ${f.watching || 0} surge coins · ${f.near || 0} near the window</h1>` + ((f.feed || []).length ? `<div class="card list">${f.feed.map(feedRow).join("")}</div>` : emptyBox(f.enabled ? "No surge coins in the last 6 hours" : "Wide Dip is off", "Coins from the surge feed show here while Wide Dip watches them (up to 6 hours)."));
+    h += dipChecklist(f, { title: "Buy checklist", emptyOn: "No surge coins in the last 6 hours", emptyOff: "This strategy is off" });
     h += `<h1>Closed</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Wide Dip trades yet", "Results show here with on-chain P&L."));
     if ((f.signals || []).length) h += `<h1>Latest signals</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h;

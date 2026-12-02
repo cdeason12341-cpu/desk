@@ -225,3 +225,20 @@ details.earlier[open]>summary::before{content:"▾ "}
 /* DECISION 75: data source pill (live droplet vs Pages backup) */
 .srcpill{margin-left:8px;font:600 10px/1 var(--mono);padding:4px 6px;border-radius:6px;color:var(--dim);border:1px solid var(--line);white-space:nowrap}
 .srcpill.on{color:var(--green);border-color:rgba(34,197,94,.35);background:rgba(34,197,94,.08)}
+
+/* Strat F buy-checklist chart (owner t671u) */
+.fchecks{margin-top:4px}
+.fcheck{padding:8px 0;border-top:1px solid var(--line)}
+.fcheck:first-child{border-top:0}
+.fcheck .scheck{border-top:0;padding:0;grid-template-columns:1.3fr 1fr 1.2fr auto}
+.fcheck .bar.thresh{margin-top:6px}
+.fcheck .bar.thresh>i{background:linear-gradient(90deg,var(--cyan),var(--green))}
+.fcheck.fail .bar.thresh>i{background:linear-gradient(90deg,#f97316,var(--red))}
+.frow .detail{padding-top:4px}
+@media (max-width:420px){
+  .fcheck .scheck{grid-template-columns:1fr auto;grid-template-areas:"k pf" "v b";gap:4px 8px}
+  .fcheck .scheck .k{grid-area:k;font-size:13px}
+  .fcheck .scheck .pf{grid-area:pf;justify-self:end}
+  .fcheck .scheck .v{grid-area:v;font-size:13px}
+  .fcheck .scheck .b{grid-area:b;font-size:11px;text-align:right}
+}

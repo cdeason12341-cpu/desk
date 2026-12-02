@@ -585,3 +585,119 @@ def test_wide_dip_name_everywhere_and_hot_dip_untouched():
     assert notif_label.is_labelled("Wide Dip: bought Cat") and not notif_label.is_labelled("Hot Dip: bought Cat")
     w = webpush.labelled("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE\nexits", "M")
     assert w["url"] == "#/strf" and w["title"].startswith("Wide Dip: bought")
+
+def test_buy_checks_use_live_settings_not_hardcoded():
+    """Checklist thresholds come from f.* settings, including after a settings change."""
+    c, *_ = _setup()
+    s = c.s
+    P = SF.params(s)
+    cur = dict(mc=2_000_000, liq=180_000, top10=20.0, bp=2.0, rise=20.0, pull=8.0,
+               above=1.5, green=1, volx=2.0, up=0.7, coolLeftS=0)
+    desk = dict(open=0, maxOpen=int(s["f.max_open"]), slotsLeft=int(s["f.max_open"]),
+                slotsOk=True, killLimitUsd=float(s["f.max_loss_usd"]), killNetUsd=0,
+                killClosed=0, killOk=True, killTripped=False)
+    rows = SF.buy_checks(cur, P, desk)
+    by = {r["id"]: r for r in rows}
+    assert by["mc"]["pass"] is True
+    assert by["mc"]["needText"] == f"{SF.usd_short(s['f.min_mc_usd'])}–{SF.usd_short(s['f.max_mc_usd'])}"
+    assert by["liq"]["pass"] is True and by["liq"]["needText"] == f"at least {SF.usd_short(s['f.min_liq_usd'])}"
+    assert "atr" not in by
+    assert by["rise"]["pass"] is True and f"+{s['f.rise_pct']:g}%" in by["rise"]["needText"]
+    assert f"{int(s['f.rise_win_min'])}m" in by["rise"]["label"]
+    assert by["pull"]["pass"] is True and f"{s['f.pull_pct']:g}%" in by["pull"]["needText"]
+    assert f"{int(s['f.brk_win_min'])}m" in by["pull"]["label"] and "15m" in by["breakout"]["needText"]
+    assert by["vol"]["pass"] is True and f"{s['f.vol_x']:g}x" in by["vol"]["needText"]
+    assert by["up"]["pass"] is True and "50%" in by["up"]["needText"]
+    assert by["top10"]["pass"] is True and "50%" in by["top10"]["needText"]
+    assert by["bundles"]["pass"] is True and "15%" in by["bundles"]["needText"]
+    assert by["cooldown"]["pass"] is True and by["slots"]["pass"] is True and by["kill"]["pass"] is True
+    assert SF.checks_summary(rows)["ready"] is True
+    assert all(r.get("fill") is None or 0 <= r["fill"] <= 100 for r in rows)
+
+    s.set("f.rise_pct", 50, source="t", force=True)
+    s.set("f.pull_pct", 12, source="t", force=True)
+    s.set("f.vol_x", 3, source="t", force=True)
+    s.set("f.min_liq_usd", 250_000, source="t", force=True)
+    s.set("f.max_top10_pct", 10, source="t", force=True)
+    s.set("f.max_bundle_pct", 1, source="t", force=True)
+    s.set("f.buy_share", 0.8, source="t", force=True)
+    s.set("f.min_mc_usd", 5_000_000, source="t", force=True)
+    s.set("f.max_mc_usd", 20_000_000, source="t", force=True)
+    P2 = SF.params(s)
+    rows2 = SF.buy_checks(cur, P2, desk)
+    by2 = {r["id"]: r for r in rows2}
+    assert by2["rise"]["pass"] is False and "+50%" in by2["rise"]["needText"]
+    assert by2["pull"]["pass"] is False and "12%" in by2["pull"]["needText"]
+    assert by2["vol"]["pass"] is False and "3x" in by2["vol"]["needText"]
+    assert by2["liq"]["pass"] is False and "250K" in by2["liq"]["needText"]
+    assert by2["top10"]["pass"] is False and "10%" in by2["top10"]["needText"]
+    assert by2["bundles"]["pass"] is False and "1%" in by2["bundles"]["needText"]
+    assert by2["up"]["pass"] is False and "80%" in by2["up"]["needText"]
+    assert by2["mc"]["pass"] is False and "5M" in by2["mc"]["needText"] and "20M" in by2["mc"]["needText"]
+    assert SF.checks_summary(rows2)["ready"] is False and SF.checks_summary(rows2)["failed"] >= 7
+
+
+def test_buy_checks_unknown_top10_bundles_fail_open_and_missing_candles():
+    c, *_ = _setup()
+    P = SF.params(c.s)
+    rows = SF.buy_checks(dict(mc=2_000_000, liq=180_000, top10=None, bp=None), P)
+    by = {r["id"]: r for r in rows}
+    assert by["top10"]["pass"] is True and "not known" in by["top10"]["value"]
+    assert by["bundles"]["pass"] is True and "not known" in by["bundles"]["value"]
+    assert by["rise"]["pass"] is None and by["vol"]["pass"] is None and by["breakout"]["pass"] is None
+    assert "not known yet" in by["rise"]["value"]
+
+
+def test_buy_checks_desk_slots_and_kill():
+    c, *_ = _setup()
+    P = SF.params(c.s)
+    cur = dict(mc=2_000_000, liq=180_000, coolLeftS=1800)
+    blocked = dict(open=3, maxOpen=3, slotsLeft=0, slotsOk=False,
+                   killLimitUsd=50, killNetUsd=-50, killClosed=2, killOk=False, killTripped=True)
+    by = {r["id"]: r for r in SF.buy_checks(cur, P, blocked)}
+    assert by["slots"]["pass"] is False and "3 of 3" in by["slots"]["value"]
+    assert by["kill"]["pass"] is False and "hit" in by["kill"]["value"].lower()
+    assert by["cooldown"]["pass"] is False and "until the next buy" in by["cooldown"]["value"]
+
+
+def test_scorecard_and_feed_export_checks_and_keep_old_fields(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    run(sf.tick())
+    feed = sf.feed()
+    x = feed[0]
+    assert x["mint"] == M and x["state"] == "signal (paper)" and x["mc"] and x["watchedMin"] == 60.0
+    assert x["liq"] and "why" in x and "leftMin" in x and "liqEst" in x
+    ids = [r["id"] for r in x["checks"]]
+    assert ids == ["mc", "liq", "top10", "bundles", "rise", "pull", "breakout", "vol", "up", "cooldown", "slots", "kill"]
+    by = {r["id"]: r for r in x["checks"]}
+    assert by["mc"]["pass"] is True and by["rise"]["pass"] is True and by["breakout"]["pass"] is True
+    assert by["vol"]["pass"] is True and by["pull"]["pass"] is True and by["up"]["pass"] is True
+    assert x["ready"] is True
+    assert by["cooldown"]["pass"] is False and "until the next buy" in by["cooldown"]["value"]
+    assert x["canBuy"] is False
+    card = SF.scorecard(c)
+    assert card["feed"][0]["mint"] == M and card["feed"][0]["checks"][0]["id"] == "mc"
+    assert card["rules"]["risePct"] == c.s["f.rise_pct"] and card["rules"]["minMcUsd"] == c.s["f.min_mc_usd"]
+    assert card["rules"]["volX"] == c.s["f.vol_x"] and card["rules"]["pullPct"] == c.s["f.pull_pct"]
+    assert card["desk"]["maxOpen"] == c.s["f.max_open"] and card["desk"]["slotsOk"] is True
+    assert "on PAPER" in sf.hb_note()
+    # existing scorecard keys stay put
+    for k in ("enabled", "mode", "live", "tradeUsd", "tiers", "maxOpen", "today", "all", "open",
+              "closed", "kill", "exits", "entry", "signals", "feed", "watching", "near", "note"):
+        assert k in card
+
+
+def test_buy_checks_atr_gate_only_when_present():
+    """Hot Dip adds an ATR floor; Wide Dip has none. The row appears only when the threshold (or a value) is present."""
+    c, *_ = _setup()
+    P = SF.params(c.s)
+    cur = dict(mc=2_000_000, liq=180_000, top10=20.0, bp=2.0, rise=20.0, pull=8.0,
+               above=1.5, green=1, volx=2.0, up=0.7, coolLeftS=0)
+    assert "atr" not in {r["id"] for r in SF.buy_checks(cur, P)}
+    P2 = dict(P, atr_min=5)
+    by = {r["id"]: r for r in SF.buy_checks(dict(cur, atr=7.2), P2)}
+    assert by["atr"]["pass"] is True and by["atr"]["needText"] == "at least 5" and by["atr"]["value"] == "7.2"
+    assert {r["id"]: r for r in SF.buy_checks(dict(cur, atr=3), P2)}["atr"]["pass"] is False
+    miss = {r["id"]: r for r in SF.buy_checks(cur, P2)}
+    assert miss["atr"]["pass"] is None and "not known" in miss["atr"]["value"]

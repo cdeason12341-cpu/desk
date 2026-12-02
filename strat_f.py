@@ -25,6 +25,7 @@ tonight. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
 import asyncio, json, math, time
 from ctx import iso, make_logger
+from dip_checks import buy_checks, checks_summary, hist_preview, rules_of, usd_short
 
 LABEL = "Wide Dip"
 SCHEMA = """CREATE TABLE IF NOT EXISTS strat_f_signals(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT,
@@ -471,16 +472,45 @@ class StratF:
             return "cooldown after a signal"
         return f"est. liq ${liq_est(c.get('liq0'), c.get('mc_from'), mc)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
 
+    def _cur_of(self, c, now, P) -> dict:
+        """Current numbers for the app checklist: last Gecko features, else a DexScreener preview."""
+        feat = c.get("feat") or {}
+        prev = hist_preview(c, now, P)
+
+        def pick(key):
+            v = feat.get(key)
+            return v if v is not None else prev.get(key)
+
+        mc = c.get("dex_mc") if c.get("dex_mc") is not None else feat.get("mc")
+        liq = liq_est(c.get("liq0"), c.get("mc_from"), mc) if mc else feat.get("liq")
+        last = self.last_sig.get(c["mint"])
+        left = (P["cooldown"] - (now - last)) if last is not None else 0
+        atr = feat.get("atr") if feat.get("atr") is not None else c.get("atr")
+        return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
+                "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
+                "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
+                "atr": atr, "coolLeftS": left if left > 0 else 0}
+
     def feed(self, now=None) -> list:
-        """App scanner feed: every coin Wide Dip is watching, state + reason, mc, liq, time watched."""
+        """App scanner feed: every coin watched, state + reason, mc, liq, time watched,
+        plus a buy-checklist (live settings, current numbers, pass/fail) for the app chart."""
         now = now or self.c.clock()
+        P = dict(params(self.s))
+        ru = rules_of(self.s)
+        if ru.get("atrMin") is not None:
+            P["atr_min"] = ru["atrMin"]
+        desk = desk_gate(self.c, n_open=len(self.opens()))
         out = []
         for c in self.watch.values():
             held = self._held(c["mint"])
+            cur = self._cur_of(c, now, P)
+            checks = buy_checks(cur, P, desk)
+            summ = checks_summary(checks)
             out.append({"mint": c["mint"], "name": c.get("name"), "state": "bought" if held else (c.get("state") or "watching"),
-                        "why": c.get("why"), "mc": c.get("dex_mc"), "liq": c.get("dex_liq") or (liq_est(c.get("liq0"), c.get("mc_from"), c["dex_mc"]) if c.get("dex_mc") else None),
-                        "liqEst": liq_est(c.get("liq0"), c.get("mc_from"), c["dex_mc"]) if c.get("dex_mc") else None,
-                        "watchedMin": round((now - c["surge_ts"]) / 60, 1), "leftMin": round(float(self.s["f.watch_h"]) * 60 - (now - c["surge_ts"]) / 60, 1)})
+                        "why": c.get("why"), "mc": c.get("dex_mc"), "liq": c.get("dex_liq") or cur.get("liq"),
+                        "liqEst": cur.get("liq"),
+                        "watchedMin": round((now - c["surge_ts"]) / 60, 1), "leftMin": round(float(self.s["f.watch_h"]) * 60 - (now - c["surge_ts"]) / 60, 1),
+                        "checks": checks, "passed": summ["passed"], "failed": summ["failed"], "ready": summ["ready"], "canBuy": summ["canBuy"]})
         rank = {"bought": 0, "signal": 1, "signal (paper)": 1, "waiting for breakout": 2, "waiting for pullback": 3,
                 "waiting for rise": 4, "cooldown": 5, "skipped": 6, "watching": 7}
         out.sort(key=lambda x: (rank.get(x["state"], 8), -(x["mc"] or 0)))
@@ -611,6 +641,7 @@ class StratF:
     def _eval_row(self, c, bars, i, P, why, ok):
         try:
             f = features(bars, i, P, c)
+            c["feat"] = f
             self.c.db.x("INSERT INTO strat_f_evals(ts,night,mint,name,bar_ts,px,mc,liq_est,dex_liq,age_min,rise_pct,pull_pct,above_hi_pct,"
                         "green,vol_x,up_share,top10,bp,ok,why) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (self.c.clock(), self.c.night, c["mint"], c["name"], f["bar_ts"], f["px"], f["mc"], f["liq"], c.get("dex_liq"),
@@ -886,6 +917,22 @@ class StratF:
 
 
 # ---------------- app
+
+def desk_gate(c, n_open=None) -> dict:
+    """Open-slot and daily-kill status for this strategy's scorecard and feed."""
+    s = c.s
+    if n_open is None:
+        n_open = len(c.db.rows(
+            "SELECT id FROM gmgn_orders WHERE a_kind='f' AND mode='LIVE' AND status IN "
+            "('submitting','pending','open','exiting')"))
+    k = counted(c)
+    t = tripped(c) if limit(s) > 0 else None
+    mx = int(s["f.max_open"])
+    return {"open": n_open, "maxOpen": mx, "slotsLeft": max(0, mx - n_open),
+            "slotsOk": n_open < mx, "killLimitUsd": limit(s), "killNetUsd": k["net"],
+            "killClosed": k["closed"], "killOk": not t, "killTripped": bool(t)}
+
+
 def scorecard(c, limit_n=30) -> dict:
     s = c.s
     rows = c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND a_kind='f' AND status NOT IN ('refused','failed') ORDER BY id DESC LIMIT 400")
@@ -912,6 +959,7 @@ def scorecard(c, limit_n=30) -> dict:
     fm = _meta_dict(c.db, "f_feed") or {}
     fresh = bool(s["f.enabled"]) and c.clock() - float(fm.get("ts") or 0) < 300
     feed = sf.feed() if sf is not None and sf.watch else (fm.get("rows") or [] if fresh else [])
+    desk = desk_gate(c, n_open=len(opens))
     return {"enabled": bool(s["f.enabled"]), "mode": s["f.mode"],
             "live": bool(s["f.enabled"]) and s["f.mode"] == "LIVE",
             "tradeUsd": float(s["f.trade_usd"]), "tiers": _tiers(s), "maxOpen": int(s["f.max_open"]),
@@ -919,6 +967,7 @@ def scorecard(c, limit_n=30) -> dict:
             "open": [view(o) for o in opens], "closed": [view(o) for o in closed[:limit_n]],
             "kill": {"limitUsd": limit(s), "netUsd": k["net"], "closed": k["closed"], "tripped": t,
                      "since": iso(k["since"]) if k.get("since") else None},
+            "rules": rules_of(s), "desk": desk,
             "exits": exits_text(s),
             "entry": (f"surge coins, mc ${float(s['f.min_mc_usd'])/1e6:g}M-${float(s['f.max_mc_usd'])/1e6:g}M, est. liquidity "
                       f"${float(s['f.min_liq_usd'])/1e3:g}k+, up {float(s['f.rise_pct']):g}% from the {int(s['f.rise_win_min'])}m low, "
