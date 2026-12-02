@@ -1,4 +1,4 @@
-"""Strat F (DECISION 125, owner t663u 2026-12-02 11:30 AM CT "Send it live on real money"): surge-coin consolidation
+"""Wide Dip (DECISION 125, owner t663u 2026-12-02 11:30 AM CT "Send it live on real money"): surge-coin consolidation
 breakout, LIVE with real money through GMGN on the main wallet. Untested on paper; the owner was told.
 
 Research: /workspace/stopbt wr_steady.py / wr_surge2.py / fss_bt.py / est_bt.py, config
@@ -19,14 +19,14 @@ Buy right after the bar closes (GmgnTrader.f_buy: gmgn_orders a_kind='f'), with 
 (profit_stop, 100%) and a -f.backstop_pct server-side loss_stop attached to the buy. The desk also sells:
 +f.tp_pct (backup, only if GMGN's take-profit hasn't filled after f.tp_backup_s), -f.stop_pct after the price has
 stayed below it for f.stop_confirm_s, and f.max_hold_min max hold.
-Limits: f.ticket_tiers (50,20, then whatever the wallet covers down to f.min_trade_usd $10; DECISION 126), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
-"Desk: Strat F kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
+Limits: ticket by pool liquidity f.liq_tiers (DECISION 127: $50 at liq >= $100k, $30 at $75-100k, $20 below; then whatever the wallet covers down to f.min_trade_usd $10; DECISION 126 f.ticket_tiers steps), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
+"Desk: Wide Dip kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
 tonight. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
 import asyncio, json, math, time
 from ctx import iso, make_logger
 
-LABEL = "Strat F"
+LABEL = "Wide Dip"
 SCHEMA = """CREATE TABLE IF NOT EXISTS strat_f_signals(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT,
   bar_ts REAL, px REAL, mc REAL, liq_est REAL, age_min REAL, rise_pct REAL, pull_pct REAL, hi REAL, vol_x REAL,
   up_share REAL, lag_s REAL, mode TEXT, action TEXT, reason TEXT, order_id INTEGER, info TEXT);
@@ -36,8 +36,13 @@ CREATE TABLE IF NOT EXISTS strat_f_evals(id INTEGER PRIMARY KEY, ts REAL, night 
   vol_x REAL, up_share REAL, top10 REAL, bp REAL, ok INTEGER, why TEXT);
 CREATE INDEX IF NOT EXISTS strat_f_evals_ts ON strat_f_evals(ts);"""
 EVAL_KEEP_S = 21 * 86400
-GECKO_GAP_S = 3.0                 # GeckoTerminal's free API 429s bursts from the droplet: space calls out
-GECKO_429_BACKOFF = (4.0, 8.0)    # retry a 429 twice inside the same minute
+GECKO_GAP_S = 1.5                 # GeckoTerminal's free API 429s bursts from the droplet: space calls out
+GECKO_429_BACKOFF = (2.0, 4.0)    # retry a 429 twice inside the same minute
+TICK_OFFSET_S = 3.0               # DECISION 127: evaluate the closed candle 3 s after the minute (was 8 s)
+PREARM_AT_S = 47.0                # DECISION 127: fetch armed coins' in-progress candle this far into the minute...
+PREARM_MAX = 3                    # ...at most this many coins (Gecko answers take 4-7 s on a cache miss)
+PRE_UNDER_HI = 0.04               # armed = price within 4% of the 15m high (or above it) and >= +10% over the 60m low
+PRE_RISE = 0.10
 TICK_BUDGET_S = 45.0              # candle fetches stop 45 s into the minute; the rest go next minute
 PREFILTER_UNDER_HI = 0.08         # fetch candles only within 8% of the 15m high...
 PREFILTER_RISE = 0.05             # ...and at least +5% over the 60m close low (signal needs >= +15% over the low)
@@ -286,10 +291,10 @@ def buy_block(c) -> str | None:
         return None
     t = tripped(c)
     if t:
-        return f"Strat F is off for the day: lost ${-float(t.get('net', 0)):,.2f} of its ${lim:,.0f} daily limit (resets 8 AM CT)"
+        return f"Wide Dip is off for the day: lost ${-float(t.get('net', 0)):,.2f} of its ${lim:,.0f} daily limit (resets 8 AM CT)"
     n = counted(c)["net"]
     if n <= -lim:
-        return f"Strat F hit its ${lim:,.0f} daily loss limit (${n:+,.2f})"
+        return f"Wide Dip hit its ${lim:,.0f} daily loss limit (${n:+,.2f})"
     return None
 
 
@@ -312,9 +317,9 @@ async def kill_check(c, push=None) -> str | None:
     if k["net"] > -lim:
         return None
     c.db.set_meta(TRIPPED, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
-    text = (f"Desk: Strat F kill hit\n"
-            f"Strat F lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
-            "No new Strat F buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
+    text = (f"Desk: Wide Dip kill hit\n"
+            f"Wide Dip lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
+            "No new Wide Dip buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
             "and max hold. A2.0, Strat A and B2.0 are not affected.")
     if push is not None:
         try:
@@ -325,8 +330,8 @@ async def kill_check(c, push=None) -> str | None:
 
 
 def _tiers(s) -> str:
-    from agents.gmgn_trader import f_tiers, tiers_text
-    return tiers_text(f_tiers(s), s["f.min_trade_usd"])
+    from agents.gmgn_trader import f_liq_text
+    return f_liq_text(s, s["f.min_trade_usd"])
 
 
 # ---------------- the watcher
@@ -345,6 +350,11 @@ class StratF:
         self.fetched = 0
         self.gecko_stamps: list = []
         self.gecko_429 = 0
+        self.early: dict = {}            # mint -> {bar_ts, fired, confirmed}: buys fired at the close (DECISION 127)
+        self.last_lag = ""
+        self._tick_t0 = 0.0
+        self._tick_min = -1
+        self._bg: set = set()
         self.last_gecko_err = ""
         self._sleep = asyncio.sleep
         self._wall = clock or time.time
@@ -368,12 +378,20 @@ class StratF:
     def hb_note(self) -> str:
         n = len(self.opens())
         state = (f"on {self.s['f.mode']}" if self.enabled() else "off (no new buys)")
-        return (f"{state} open={n}/{int(self.s['f.max_open'])} tiers={_tiers(self.s)} {kill_note(self.c)} "
+        return (f"Wide Dip {state} open={n}/{int(self.s['f.max_open'])} tiers={_tiers(self.s)} {kill_note(self.c)} "
                 f"watch={len(self.watch)} near={self.near} tp=+{float(self.s['f.tp_pct']):g}%(gmgn) "
                 f"stop=-{float(self.s['f.stop_pct']):g}%@{int(float(self.s['f.stop_confirm_s']))}s "
                 f"backstop=-{float(self.s['f.backstop_pct']):g}% hold={float(self.s['f.max_hold_min']):g}m"
+                + f" slip<={float(self.s['f.max_entry_slip_pct']):g}%(swap {float(self.s['f.swap_slippage_pct']):g}%)"
+                + f" prearm={'on' if self.s['f.prearm'] else 'off'}" + (f" {self.last_lag}" if self.last_lag else "")
                 + f" candles={self.fetched} g429={self.gecko_429}"
                 + (f" gecko_err={self.last_gecko_err[:40]}" if self.last_gecko_err else ""))
+
+    def bg(self, coro):
+        """Fire-and-forget (a Telegram send must never sit between a signal and the swap)."""
+        f = asyncio.ensure_future(coro)
+        self._bg.add(f)
+        f.add_done_callback(self._bg.discard)
 
     async def push(self, text, mint=None, kind="strat_f"):
         try:
@@ -454,7 +472,7 @@ class StratF:
         return f"est. liq ${liq_est(c.get('liq0'), c.get('mc_from'), mc)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
 
     def feed(self, now=None) -> list:
-        """App scanner feed: every coin Strat F is watching, state + reason, mc, liq, time watched."""
+        """App scanner feed: every coin Wide Dip is watching, state + reason, mc, liq, time watched."""
         now = now or self.c.clock()
         out = []
         for c in self.watch.values():
@@ -523,11 +541,16 @@ class StratF:
             await self._sleep(max(GECKO_GAP_S - gap, 60 - (now - self.gecko_stamps[0]) + 0.05 if len(self.gecko_stamps) >= rpm else 0, 0.05))
         self.gecko_stamps.append(self._wall())
 
-    async def gecko_bars(self, pool) -> list:
+    async def gecko_bars(self, pool, bust=True) -> list:
+        """bust: a changing query value. Cloudflare caches this endpoint (s-maxage=60), so a plain call can return candles
+        up to a minute old and miss the bar that just closed (measured 12-02: age 52-55 s HITs)."""
         net = self.c.net
         for k, back in enumerate(GECKO_429_BACKOFF + (None,)):
             await self._gecko_slot()
-            r = await net._send(net.http.get(GECKO.format(pool=pool), params={"aggregate": 1, "limit": 100, "currency": "usd", "token": "base"},
+            q = {"aggregate": 1, "limit": 100, "currency": "usd", "token": "base"}
+            if bust:
+                q["_"] = int(self._wall() * 1000)
+            r = await net._send(net.http.get(GECKO.format(pool=pool), params=q,
                                              headers={"Accept": "application/json"}, timeout=15), 17, "gecko ohlcv")
             if r.status_code == 429 and back is not None:
                 self.gecko_429 += 1
@@ -556,17 +579,34 @@ class StratF:
         start = len(closed) - 1 if last is None else next((j for j, b in enumerate(closed) if b[0] > last), len(closed))
         for i in range(start, len(closed)):
             sig, why = signal_at(closed, i, P, c, self.last_sig.get(c["mint"], -1e18))
+            e = self.early.get(c["mint"])
+            if e and not sig and e["bar_ts"] == closed[i][0]:     # DECISION 127: the early buy's candle has closed: did it confirm?
+                sig2, why2 = signal_at(closed, i, P, c, -1e18)
+                self._confirm_early(c, e, sig2, why2)
+                why = why2
+                self._eval_row(c, closed, i, P, why2 or "confirmed (bought at the close)", bool(sig2))
+                continue
             self._eval_row(c, closed, i, P, why, bool(sig))
             c["state"], c["why"] = ("signal", "breakout") if sig else (state_of(why), why_text(why, P))
             if sig:
                 self.last_sig[c["mint"]] = sig["tclose"]      # backtest: the cooldown starts at every signal
-                sig["lag"] = now - sig["tclose"]
+                sig["lag"] = self.c.clock() - sig["tclose"]
+                sig["t_detect"] = time.time()
                 out = sig
         self.last_eval[c["mint"]] = closed[-1][0]
         if out and out["lag"] > float(self.s["f.max_signal_age_s"]):
             self._signal_row(c, out, "stale", f"bar closed {out['lag']:.0f}s ago")
             return None
         return out
+
+    def _confirm_early(self, c, e, sig2, why2):
+        e["confirmed"] = bool(sig2)
+        try:
+            self.c.db.x("UPDATE strat_f_signals SET info=json_set(COALESCE(info,'{}'),'$.confirmed',?,'$.confirmWhy',?) WHERE mint=? AND bar_ts=?",
+                        (1 if sig2 else 0, why2 or "", c["mint"], e["bar_ts"]))
+        except Exception as ex:
+            self.c.error("strat_f", "confirm", str(ex)[:200])
+        self._log("early confirm", c["mint"], c["name"], "closed bar confirms the signal" if sig2 else f"closed bar did NOT confirm: {why2}")
 
     def _eval_row(self, c, bars, i, P, why, ok):
         try:
@@ -590,7 +630,7 @@ class StratF:
                     (self.c.clock(), self.c.night, c["mint"], c["name"], sig["bar_ts"], sig["px"], sig["mc"], sig["liq"], sig["age"],
                      sig["rise"], sig["pull"], sig["hi"], sig["volx"], sig["up"], sig.get("lag"), self.s["f.mode"], action, reason,
                      oid, json.dumps(info) if info else None))
-        c["state"] = {"bought": "bought", "paper": "signal (paper)", "stale": "skipped", "off": "skipped"}.get(action, "skipped")
+        c["state"] = {"bought": "bought", "paper": "signal (paper)", "stale": "skipped", "off": "skipped", "slippage": "skipped"}.get(action, "skipped")
         c["why"] = reason if action != "bought" else f"order #{oid}"
         self._log("signal", c["mint"], c["name"], action, reason, f"px={sig['px']:.10g}", f"mc={sig['mc']:.0f}",
                   f"liq_est={sig['liq']:.0f}", f"rise={sig['rise']:.1f}%", f"pull={sig['pull']:.1f}%",
@@ -619,11 +659,13 @@ class StratF:
         if why:
             return self._signal_row(c, sig, "refused", why)
         if len(self.opens()) >= int(s["f.max_open"]):
-            return self._signal_row(c, sig, "refused", f"{int(s['f.max_open'])} Strat F positions already open")
+            return self._signal_row(c, sig, "refused", f"{int(s['f.max_open'])} Wide Dip positions already open")
         g = getattr(self.c, "gmgn", None)
         if g is None:
             return self._signal_row(c, sig, "refused", "no GMGN client")
         info = self.buy_info(c, sig)
+        info["early"] = bool(sig.get("early"))
+        info["t"] = {"tick": self._tick_t0 or None, "detect": sig.get("t_detect"), "act": time.time()}
         res = await g.f_buy(c["mint"], c["name"], c.get("symbol"), c.get("dex_px") or sig["px"], c.get("dex_liq"), sig["mc"], info)
         st = (res or {}).get("status")
         oid = (res or {}).get("order_id")
@@ -633,17 +675,38 @@ class StratF:
             if fill:
                 info["fillPx"] = fill
                 info["fillVsSignalPct"] = round(100 * (fill / sig["px"] - 1), 2)
-                if o:
-                    self.c.db.x("UPDATE gmgn_orders SET f_info=? WHERE id=?", (json.dumps(info), oid))
+            self._lag_path(info, sig, o)
+            if o:
+                self.c.db.x("UPDATE gmgn_orders SET f_info=? WHERE id=?", (json.dumps(info), oid))
             self._signal_row(c, sig, "bought", st, oid, info)
             self._log("buy", c["mint"], c["name"], f"#{oid}", f"sig={sig['px']:.10g}", f"fill={fill or 0:.10g}",
                       f"vs_signal={info.get('fillVsSignalPct')}%", f"dex_liq={c.get('dex_liq')}", f"txns={c.get('txns')}",
                       f"mint={info.get('mintAuth')}", f"freeze={info.get('freezeAuth')}", f"lp={info.get('lpLockedPct')}")
         else:
-            self._signal_row(c, sig, "refused", str((res or {}).get("reason") or st or "no result")[:200], oid, info)
+            why = str((res or {}).get("reason") or st or "no result")[:200]
+            slip = bool((res or {}).get("slip"))
+            self._lag_path(info, sig, None)
+            self._signal_row(c, sig, "slippage" if slip else "refused", why, oid, info)
+            if slip:
+                self.bg(self.push(f"Wide Dip: skipped {c['name']}: {why}\nSignal price {sig['px']:.6g}, pool price now {info.get('preBuyPx', 0):.6g} "
+                                  f"· MC ${sig['mc']/1e6:.2f}M", mint=c["mint"]))
+
+    def _lag_path(self, info, sig, order):
+        """Seconds after the signal candle closed: tick start, detection, buy entry, price gate done, swap sent, swap accepted, fill."""
+        t = info.pop("t", None) or {}
+        if order and order.get("filled_at"):
+            t["filled"] = float(order["filled_at"])
+        tc = float(sig["tclose"])
+        path = {k: round(float(v) - tc, 1) for k, v in t.items() if v}
+        info["lagPath"] = path
+        if path:
+            sent = path.get("swap_call")
+            self.last_lag = (f"lag={path.get('detect', 0):+.0f}s→swap {sent:+.0f}s" if sent is not None else f"lag detect {path.get('detect', 0):+.0f}s (not bought)")
+        self._log("lag_path", sig.get("early") and "early" or "late", json.dumps(path))
 
     async def tick(self, now=None):
         now = now or self.c.clock()
+        self._tick_min = int(self._wall() // 60)
         self.refresh_watch(now)
         if not self.watch:
             self.near = 0
@@ -658,7 +721,8 @@ class StratF:
                 c["state"], c["why"] = "watching", self._far_why(c)
         self.near = len(cands)
         self.prune(now)
-        start = self._wall()
+        start = self._tick_t0 = self._wall()
+        cands.sort(key=self._breakout_rank)                 # DECISION 127: closest to the 15m high first
         for c in cands:
             ok, why = self.wants_bars(c, self.c.clock())
             if not ok:
@@ -675,20 +739,108 @@ class StratF:
                 self._log("gecko", c["mint"], self.last_gecko_err)
                 continue
             if sig:
-                if self.s["f.mode"] == "LIVE" and self.enabled():
-                    await self.push(f"Strat F · {c['name']} passed the scanner: breakout signal · LIVE\n"
-                                    f"Up {sig['rise']:.0f}% from the {int(self.s['f.rise_win_min'])}m low, {sig['pull']:.1f}% pullback, green close "
-                                    f"above the {int(self.s['f.brk_win_min'])}m high on {(sig['volx'] or 0):.1f}x volume · MC ${sig['mc']/1e6:.2f}M · "
-                                    f"est. liq ${sig['liq']/1e3:.0f}K · buying at the next candle", mint=c["mint"])
+                self._passed_push(c, sig)
                 await self.act(c, sig)
 
+    def _breakout_rank(self, c) -> float:
+        h = c.get("hist") or []
+        if len(h) < 2:
+            return 1.0
+        hi15 = max(x[2] for x in h)
+        return -(h[-1][1] / hi15) if hi15 else 1.0
+
+    def _passed_push(self, c, sig):
+        if self.s["f.mode"] == "LIVE" and self.enabled():
+            self.bg(self.push(f"Wide Dip · {c['name']} passed the scanner: breakout signal · LIVE\n"
+                              f"Up {sig['rise']:.0f}% from the {int(self.s['f.rise_win_min'])}m low, {sig['pull']:.1f}% pullback, green close "
+                              f"above the {int(self.s['f.brk_win_min'])}m high on {(sig['volx'] or 0):.1f}x volume · MC ${sig['mc']/1e6:.2f}M · "
+                              f"est. liq ${sig['liq']/1e3:.0f}K · buying " + ("right at the close" if sig.get("early") else "at the next candle"),
+                              mint=c["mint"]))
+
+    def _armable(self, c, now) -> bool:
+        """Close enough to a breakout that the next candle could close above the 15m high (price from DexScreener + candles)."""
+        if not (c.get("pool") and c.get("bars_seen")) or not self._near(c):
+            return False
+        h = c.get("hist") or []
+        if len(h) < 2:
+            return False
+        px = h[-1][1]
+        hi15 = max(x[2] for x in h if x[0] >= now - 16 * 60)
+        lo60 = min(x[1] for x in h if x[0] >= now - 61 * 60)
+        return px >= hi15 * (1 - PRE_UNDER_HI) and bool(lo60) and px >= lo60 * (1 + PRE_RISE)
+
+    async def prearm(self):
+        """DECISION 127: ~13 s before the candle closes, fetch the in-progress candle of the few coins sitting at their 15m high
+        and test the signal on it (volume scaled up to a full minute). A coin that passes is 'armed': fire_early() buys it the
+        moment the minute rolls if the pool price is still above that high, instead of waiting for Gecko's answer after the close."""
+        if not (self.enabled() and self.s["f.prearm"] and self.s["f.mode"] == "LIVE"):
+            return
+        now = self.c.clock()
+        cur = int(now // 60 * 60)
+        P = params(self.s)
+        cands = sorted([c for c in self.watch.values() if self._armable(c, now)], key=self._breakout_rank)[:PREARM_MAX]
+        for c in cands:
+            c["armed"] = None
+        await asyncio.gather(*[self._arm_one(c, cur, P) for c in cands])
+
+    async def _arm_one(self, c, cur, P):
+        try:
+            bars = await self.gecko_bars(c["pool"])
+        except Exception as e:
+            self._log("prearm gecko", c["mint"], f"{type(e).__name__} {str(e)[:60]}")
+            return
+        got = self.c.clock()
+        if not bars or bars[-1][0] != cur:
+            return                                            # no trades yet in this minute
+        part = bars[-1][:]
+        elapsed = min(60.0, max(30.0, got - cur))
+        part[5] = part[5] * 60.0 / elapsed                    # a full minute's volume at this pace
+        test = bars[:-1] + [part]
+        sig, why = signal_at(test, len(test) - 1, P, c, self.last_sig.get(c["mint"], -1e18))
+        if sig:
+            c["armed"] = {"bar_ts": cur, "hi": sig["hi"], "open": part[1], "sig": sig}
+            self._log("armed", c["mint"], c["name"], f"hi={sig['hi']:.10g}", f"partial_close={part[4]:.10g}",
+                      f"volx={(sig['volx'] or 0):.2f}", f"elapsed={elapsed:.0f}s")
+
+    async def fire_early(self):
+        """The minute just rolled: for each armed coin read the pool price now (RPC, ~0.3 s) and buy if it is above the 15m high and
+        above the candle's open (a green close above the high, as the backtest wants). The post-close check later confirms or not."""
+        g = getattr(self.c, "gmgn", None)
+        if g is None or not self.enabled() or self.s["f.mode"] != "LIVE":
+            return
+        import fastprice as fp
+        end = int(self.c.clock() // 60 * 60)
+        for c in sorted([x for x in self.watch.values() if x.get("armed")], key=lambda x: x["armed"]["sig"].get("volx") or 0, reverse=True):
+            a, c["armed"] = c["armed"], None
+            if a["bar_ts"] != end - 60:
+                continue
+            try:
+                sol = await g.sol_usd()
+                px, err = await fp.read_pool_usd(self.c.net, c["mint"], pair=c.get("pair"), sol_usd=sol)
+            except Exception as e:
+                px, err = None, str(e)[:60]
+            if not px:
+                self._log("early skip", c["mint"], c["name"], f"no pool price ({err})")
+                continue
+            if not (px > a["hi"] and px > a["open"]):
+                c["state"], c["why"] = "waiting for breakout", "armed, but the candle did not close above the 15m high"
+                self._log("early skip", c["mint"], c["name"], f"pool={px:.10g} hi={a['hi']:.10g} open={a['open']:.10g}")
+                continue
+            sig = dict(a["sig"], px=px, mc=px * (c.get("k_mc") or 0), tclose=end, bar_ts=a["bar_ts"], early=True,
+                       lag=self.c.clock() - end, t_detect=time.time())
+            self.last_sig[c["mint"]] = end
+            self.early[c["mint"]] = {"bar_ts": a["bar_ts"], "fired": time.time()}
+            c["state"], c["why"] = "signal", "breakout at the close"
+            self._passed_push(c, sig)
+            await self.act(c, sig)
+
     async def _announce_online(self):
-        """One-shot 'Strat F online' push (meta f_online_announce), so the owner sees notifications work."""
+        """One-shot 'Wide Dip online' push (meta f_online_announce), so the owner sees notifications work."""
         if not self.c.db.meta("f_online_announce"):
             return
         self.c.db.set_meta("f_online_announce", None)
         s = self.s
-        await self.push(f"Strat F online · {'LIVE' if s['f.mode'] == 'LIVE' and self.enabled() else s['f.mode'] if self.enabled() else 'OFF'}\n"
+        await self.push(f"Wide Dip: online · {'LIVE' if s['f.mode'] == 'LIVE' and self.enabled() else s['f.mode'] if self.enabled() else 'OFF'}\n"
                         f"Watching {len(self.watch)} surge coins. Tickets {_tiers(s)} (the first the wallet covers), max {int(s['f.max_open'])} open, "
                         f"daily loss limit ${limit(s):g}. {exits_text(s)}.")
 
@@ -705,8 +857,32 @@ class StratF:
             except Exception as e:
                 self.c.error("strat_f", "loop", str(e)[:300])
                 self.c.hb("strat_f", f"error {type(e).__name__}")
-            now = self._wall()
-            await self._sleep(60 - (now % 60) + 8)            # ~8 s after each minute closes
+            await self._phases()
+
+    async def _sleep_to(self, ts):
+        await self._sleep(max(0.0, ts - self._wall()))
+
+    async def _phases(self):
+        """DECISION 127: minute+3 s tick (closed candles), minute+47 s pre-arm, minute+0.2 s early fire (buy at the close)."""
+        now = self._wall()
+        m = int(now // 60 * 60)
+        if now < m + PREARM_AT_S + 5:
+            await self._sleep_to(m + PREARM_AT_S)
+            try:
+                await asyncio.wait_for(self.prearm(), max(1.0, m + 59.7 - self._wall()))
+            except asyncio.TimeoutError:
+                self._log("prearm", "timeout: Gecko answered too late")
+            except Exception as e:
+                self.c.error("strat_f", "prearm", str(e)[:300])
+            await self._sleep_to(m + 60.2)                    # the candle closes; the armed coins are checked at once
+            try:
+                await self.fire_early()
+            except Exception as e:
+                self.c.error("strat_f", "fire_early", str(e)[:300])
+        now = self._wall()
+        m = int(now // 60 * 60)
+        due_now = int(now // 60) != self._tick_min and now - m < 25      # a fire_early that ran long: tick right away
+        await self._sleep_to(max(now, m + TICK_OFFSET_S) if due_now else m + 60 + TICK_OFFSET_S if now - m >= TICK_OFFSET_S else m + TICK_OFFSET_S)
 
 
 # ---------------- app
@@ -747,9 +923,10 @@ def scorecard(c, limit_n=30) -> dict:
             "entry": (f"surge coins, mc ${float(s['f.min_mc_usd'])/1e6:g}M-${float(s['f.max_mc_usd'])/1e6:g}M, est. liquidity "
                       f"${float(s['f.min_liq_usd'])/1e3:g}k+, up {float(s['f.rise_pct']):g}% from the {int(s['f.rise_win_min'])}m low, "
                       f"{float(s['f.pull_pct']):g}% pullback, green 1m close above the {int(s['f.brk_win_min'])}m high on "
-                      f"{float(s['f.vol_x']):g}x volume"),
+                      f"{float(s['f.vol_x']):g}x volume; ticket by liquidity ({_tiers(s)}); buys right at the candle close; skips if the price is more than "
+                      f"{float(s['f.max_entry_slip_pct']):g}% above the signal price"),
             "signals": [{"ts": iso(r["ts"]), "mint": r["mint"], "name": r["name"], "action": r["action"],
                          "reason": r["reason"], "px": r["px"], "mc": r["mc"]} for r in sig],
             "feed": feed[:60], "watching": len(feed), "near": sf.near if sf is not None and sf.watch else (fm.get("near") or 0 if fresh else 0),
-            "feedAt": iso(fm["ts"]) if fm.get("ts") else None,
+            "feedAt": iso(fm["ts"]) if fm.get("ts") else None, "lastLag": getattr(sf, "last_lag", "") if sf is not None else "",
             "note": "Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT."}

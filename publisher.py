@@ -40,7 +40,7 @@ class Builder:
         b2 = self.strat_b2()
         if b2 is not None:
             files["strat_b2.json"] = b2
-        sf = self.strat_f()                          # DECISION 125: Strat F LIVE tab
+        sf = self.strat_f()                          # DECISION 125: Wide Dip LIVE tab
         if sf is not None:
             files["strat_f.json"] = sf
         files["strat_feed.json"] = self.strat_feed()
@@ -73,7 +73,7 @@ class Builder:
             return None
 
     def strat_f(self):
-        """Strat F (DECISION 125): LIVE status, today's P&L (8 AM CT reset), all-time total, open/closed trades."""
+        """Wide Dip (DECISION 125): LIVE status, today's P&L (8 AM CT reset), all-time total, open/closed trades."""
         try:
             import strat_f
             return strat_f.scorecard(self.c)
@@ -1041,7 +1041,7 @@ def _a_label(s, o):
     if k == "a2":                                    # DECISION 106
         return "Strat A2.0 · LIVE"
     if k == "f":                                     # DECISION 125
-        return "Strat F · LIVE"
+        return "Wide Dip · LIVE"
     if (o.get("mode") or "") != "PAPER":
         return "LIVE · small" if k == "small" else "LIVE"
     return "PAPER · small" if k == "small" else "PAPER"

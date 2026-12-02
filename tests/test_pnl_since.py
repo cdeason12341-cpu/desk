@@ -152,8 +152,8 @@ def test_app_shows_tonight_main_and_total_aside():
     css = (root / "web" / "app.css").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v62"' in sw
-    assert "app.js?v=55" in html and "app.css?v=38" in html
+    assert 'const V = "desk-shell-v63"' in sw
+    assert "app.js?v=56" in html and "app.css?v=38" in html
     assert "desk-shell-v35" not in sw and "v=35" not in html
     assert "function profitCard" in js and "function stratCard" in js
     assert "const t = p?.pnlTonightUsd ?? 0, tot = p?.pnlUsd ?? 0" in js
@@ -172,8 +172,8 @@ def test_app_v36_header_and_size_ladder():
     js = (root / "web" / "app.js").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v62"' in sw
-    assert "app.js?v=55" in html
+    assert 'const V = "desk-shell-v63"' in sw
+    assert "app.js?v=56" in html
     assert "function bIsLive" in js and "function sizeLadder" in js and "function aIsLive" in js
     assert "A+B LIVE" not in js and "function bIsLive(b) { return false; }" in js   # DECISION 105: B retired
     assert 'a2On ? "A + A2.0 LIVE" : "A LIVE"' in js and "Strat A2.0 (PAPER)" in js and "Strat A2.0 (LIVE)" in js   # DECISION 106
@@ -236,8 +236,8 @@ def test_app_v36_shows_paper_a_profit():
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
     css = (root / "web" / "app.css").read_text()
-    assert 'const V = "desk-shell-v62"' in sw
-    assert "app.js?v=55" in html and "app.css?v=38" in html
+    assert 'const V = "desk-shell-v63"' in sw
+    assert "app.js?v=56" in html and "app.css?v=38" in html
     assert "function aIsPaper" in js and "function aPaperBody" in js
     assert "Strategy A · PAPER · not real money" in js
     assert "A PAPER" in js
@@ -299,9 +299,9 @@ def test_t604u_b2_hidden_from_app_and_pushes():
 
 
 def test_strat_f_tab_and_live_badge():
-    """DECISION 125/126: Strat F tab ships in the PWA; the badge reads LIVE from the API, not the HTML default."""
+    """DECISION 125/126: Wide Dip tab ships in the PWA; the badge reads LIVE from the API, not the HTML default."""
     html = open("web/index.html").read(); js = open("web/app.js").read()
-    assert 'href="#/strf"' in html and "Strat F" in html and 'data-tab="strf"' in html
+    assert 'href="#/strf"' in html and "Wide Dip" in html and 'data-tab="strf"' in html
     assert html.index('data-tab="stra2"') < html.index('data-tab="strf"') < html.index('data-tab="stratb2"')
     assert "el.textContent = live ? \"LIVE\"" in js or 'el.textContent = live ? "LIVE"' in js
     assert "fEnabled" in js and "strat_f.json" in js

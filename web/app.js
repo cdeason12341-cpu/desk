@@ -897,11 +897,11 @@
     return h + `<div class="sub" style="margin:8px 4px">This app is read-only.</div>`;
   }
   // DECISION 100: Strat B2.0, the 4H swing strategy on BTC / ETH / SOL. PAPER only, never real money.
-  // DECISION 125 (owner t663u): Strat F, surge breakout, LIVE real money via GMGN
+  // DECISION 125 (owner t663u): Wide Dip, surge breakout, LIVE real money via GMGN
   function fCard(f) {
-    if (!f) return `<a class="card tap scard paper" href="#/strf"><div class="rowx"><div class="t1">Strat F</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
+    if (!f) return `<a class="card tap scard paper" href="#/strf"><div class="rowx"><div class="t1">Wide Dip</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
     const on = !!f.live, lab = f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {};
-    return `<a class="card tap scard${on ? "" : " paper"}" href="#/strf"><div class="rowx"><div class="t1">Strat F (${esc(lab)})</div><span class="badge${on ? " live" : ""}">${esc(lab)}</span></div>
+    return `<a class="card tap scard${on ? "" : " paper"}" href="#/strf"><div class="rowx"><div class="t1">Wide Dip (${esc(lab)})</div><span class="badge${on ? " live" : ""}">${esc(lab)}</span></div>
       <div class="sv ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
       <div class="sub">today · ${t.trades || 0} closed · ${(f.open || []).length} open</div>
       <div class="sub" style="font-size:11px">all time ${money(all.netUsd || 0)} · ${all.trades || 0} trades</div></a>`;
@@ -910,9 +910,9 @@
     const g = gate(); if (g) return g;
     const f = F("strat_f.json");
     let h = pushBanner();
-    if (!f) return h + emptyBox("Strat F hasn't published yet", "It shows up after the desk's next publish.");
+    if (!f) return h + emptyBox("Wide Dip hasn't published yet", "It shows up after the desk's next publish.");
     const lab = f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {};
-    h += `<h1>Strat F · surge breakout <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
+    h += `<h1>Wide Dip · surge breakout <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
       <div class="card real"><div class="rowx"><div class="sub">Today (resets 8 AM CT)${f.live ? " · real money" : ""}</div><span class="badge${f.live ? " live" : ""}">${esc(lab)}</span></div>
       <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
       <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(f.open || []).length}/${f.maxOpen} open · tickets ${esc(f.tiers || money(f.tradeUsd))}</div>
@@ -922,13 +922,13 @@
     const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)}</div>
       <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
-    h += `<h1>Open</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Strat F position open", "It buys only when a surge coin breaks out of a pullback."));
+    h += `<h1>Open</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Wide Dip position open", "It buys only when a surge coin breaks out of a pullback."));
     const stCls = s => s === "bought" ? "green" : s && s.startsWith("signal") ? "green" : s && s.startsWith("waiting for b") ? "amber" : "";
     const feedRow = x => `<a class="row" href="#/coin/${encodeURIComponent(x.mint)}"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · <span class="${stCls(x.state)}">${esc(x.state)}</span></div>
       <div class="s" style="white-space:normal">${esc(x.why || "")}</div></div>
       <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left</div></div></a>`;
-    h += `<h1>Live scanner feed · ${f.watching || 0} surge coins · ${f.near || 0} near the window</h1>` + ((f.feed || []).length ? `<div class="card list">${f.feed.map(feedRow).join("")}</div>` : emptyBox(f.enabled ? "No surge coins in the last 6 hours" : "Strat F is off", "Coins from the surge feed show here while Strat F watches them (up to 6 hours)."));
-    h += `<h1>Closed</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Strat F trades yet", "Results show here with on-chain P&L."));
+    h += `<h1>Live scanner feed · ${f.watching || 0} surge coins · ${f.near || 0} near the window</h1>` + ((f.feed || []).length ? `<div class="card list">${f.feed.map(feedRow).join("")}</div>` : emptyBox(f.enabled ? "No surge coins in the last 6 hours" : "Wide Dip is off", "Coins from the surge feed show here while Wide Dip watches them (up to 6 hours)."));
+    h += `<h1>Closed</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Wide Dip trades yet", "Results show here with on-chain P&L."));
     if ((f.signals || []).length) h += `<h1>Latest signals</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h;
   }

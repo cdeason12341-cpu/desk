@@ -91,7 +91,7 @@ class Desk:
         from strat_a_s1 import StratAS1                             # Strat A PAPER track 'no-chase 60s', PAPER only (DECISION 118)
         self.strat_a_s1 = StratAS1(self.ctx, log_files=log_files)
         self.ctx.strat_a_s1 = self.strat_a_s1
-        from strat_f import StratF                                  # Strat F, surge breakout, LIVE via GmgnTrader.f_buy (DECISION 125)
+        from strat_f import StratF                                  # Wide Dip, surge breakout, LIVE via GmgnTrader.f_buy (DECISION 125)
         self.strat_f = StratF(self.ctx, log_files=log_files)
         self.ctx.strat_f = self.strat_f
         from overrides import Overrides

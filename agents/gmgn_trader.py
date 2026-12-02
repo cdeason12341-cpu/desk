@@ -219,7 +219,7 @@ def _b_live(db, sql, args=()):
 
 
 SQL_KIND = {None: "", "A": " AND COALESCE(a_kind,'') NOT IN ('group','a2','f')", "G": " AND a_kind='group'",
-            "A2": " AND a_kind='a2'", "F": " AND a_kind='f'"}      # DECISION 125: 'F' = Strat F LIVE rows
+            "A2": " AND a_kind='a2'", "F": " AND a_kind='f'"}      # DECISION 125: 'F' = Wide Dip LIVE rows
 
 
 def open_count(db, mode: str, strategy: str | None = None) -> int:
@@ -339,12 +339,38 @@ def a2_cap_usd(s) -> float:
 
 
 def f_tiers(s) -> list:
-    """DECISION 126 (owner t668u): Strat F ticket tiers, largest first (f.ticket_tiers "50,20"), A2.0's pattern."""
+    """DECISION 126 (owner t668u): Wide Dip ticket tiers, largest first (f.ticket_tiers "50,20"), A2.0's pattern."""
     try:
         v = sorted({float(x) for x in str(s["f.ticket_tiers"]).split(",") if x.strip()}, reverse=True)
     except (KeyError, ValueError):
         v = []
     return [x for x in v if x > 0] or [float(s["f.trade_usd"])]
+
+
+def f_liq_tiers(s) -> list:
+    """DECISION 127 (owner t680u): [(liquidity floor $, ticket $)], highest floor first. Default 100k:50, 75k:30, 0:20."""
+    try:
+        v = sorted({(float(a), float(b)) for a, b in (x.split(":") for x in str(s["f.liq_tiers"]).split(",") if x.strip())}, reverse=True)
+    except (KeyError, ValueError):
+        v = []
+    return [x for x in v if x[1] > 0] or [(0.0, float(s["f.trade_usd"]))]
+
+
+def f_ticket_for(s, liq) -> float:
+    """The ticket the pool's liquidity earns; unknown liquidity gets the smallest ticket."""
+    t = f_liq_tiers(s)
+    if not liq:
+        return min(b for _, b in t)
+    for floor, amt in t:
+        if float(liq) >= floor:
+            return amt
+    return t[-1][1]
+
+
+def f_liq_text(s, low) -> str:
+    t = f_liq_tiers(s)
+    parts = [f"liq>={fl/1e3:g}k:${amt:g}" if fl else f"else:${amt:g}" for fl, amt in t]
+    return " ".join(parts) + f" min${float(low):g}"
 
 
 def tiers_text(tiers, low) -> str:
@@ -602,7 +628,7 @@ def mint_held_live(db, mint: str) -> str | None:
     ph = ','.join('?' * len(ACTIVE))
     r = db.one(f"SELECT id, a_kind FROM gmgn_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})", (mint, *ACTIVE))
     if r:
-        return "A2.0" if r.get("a_kind") == "a2" else "Strat F" if r.get("a_kind") == "f" else "A"
+        return "A2.0" if r.get("a_kind") == "a2" else "Wide Dip" if r.get("a_kind") == "f" else "A"
     if _b_live(db, f"SELECT id FROM strat_b_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})", (mint, *ACTIVE)):
         return "B"
     return None
@@ -704,14 +730,14 @@ EXIT_LABEL = {"loss_stop": "hard stop", "loss_stop_trace": "trailing stop", "pro
               "a2 max hold": "A2.0 max hold time", "a2 pulled": "liquidity pulled", "a2 nodata": "no price"}   # DECISION 106
 A2_REASON = {"floor": "a2 floor", "stop": "a2 stop", "trail": "a2 trail", "maxhold": "a2 max hold", "pulled": "a2 pulled",
              "nodata": "a2 nodata"}
-EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Strat F stop", "f max hold": "max hold time"})   # DECISION 125
+EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Wide Dip stop", "f max hold": "max hold time"})   # DECISION 125
 EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
 F_REASONS = ("f tp", "f stop", "f max hold")
 
 
 def f_label(text, kind):
-    """DECISION 125: 'GMGN · Bought X …' about a Strat F row -> 'Strat F bought X … · LIVE', kind strat_f (alerts keep theirs)."""
+    """DECISION 125: 'GMGN · Bought X …' about a Wide Dip row -> 'Wide Dip: bought X … · LIVE', kind strat_f (alerts keep theirs)."""
     first, _, rest = text.partition("\n")
     core = first
     for tg in ("GMGN · ALERT ", "GMGN · ", "PAPER · GMGN · "):
@@ -723,7 +749,7 @@ def f_label(text, kind):
         if core.startswith(a):
             core = b + core[len(a):]
             break
-    first = f"Strat F {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
+    first = f"Wide Dip: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
     return first + ("\n" + rest if rest else ""), (kind if kind not in ("gmgn",) else "strat_f")
 
 
@@ -1055,6 +1081,8 @@ class GmgnTrader:
         self.log = ctx.logs.get("gmgn") or ctx.logs["executor"]
         self.client = client
         self.lock = asyncio.Lock()
+        self._pool_px: dict = {}           # DECISION 127: last on-chain pool price the pre-buy gate read, per mint
+        self._f_info = None
         self._sol = (0.0, None)          # (ts, usd)
         self._bal = (0.0, None)          # (ts, lamports)
         self._bal_stale = False          # DECISION 73: set on every LIVE fill / exit (A or B) so the next refresh re-reads at once
@@ -1083,7 +1111,7 @@ class GmgnTrader:
         self._gstop_retry: dict = {}       # DECISION 117: order id -> earliest next create/verify attempt
         self._gstop_task = None            # DECISION 117: background a2_gstop_once (never blocks the exit loop)
         self._a2_ticks: dict = {}          # DECISION 121: order id -> [(ts, price, vol)] for P(bounce)
-        self._f_state: dict = {}           # DECISION 125: order id -> Strat F exit memory {under, tp_seen}
+        self._f_state: dict = {}           # DECISION 125: order id -> Wide Dip exit memory {under, tp_seen}
         self._adapt_dex: dict = {}         # mint -> last cheap liq/tx snapshot
         self._adapt_holders: dict = {}     # mint -> last cheap holders/top10/dev snapshot
         self._adapt_rpc_hot_until = 0.0
@@ -1117,8 +1145,8 @@ class GmgnTrader:
 
     def _a2_label(self, text, kind, mint):
         """Pushes about a Strat A2.0 LIVE row (newest gmgn_orders row for the mint has a_kind='a2'): headline
-        'Strat A2.0 … · LIVE', kind strat_a2 (alerts keep their alert kind). DECISION 125: a_kind='f' -> 'Strat F …'."""
-        if not mint or not text or text.startswith("Strat "):
+        'Strat A2.0 … · LIVE', kind strat_a2 (alerts keep their alert kind). DECISION 125: a_kind='f' -> 'Wide Dip …'."""
+        if not mint or not text or text.startswith(("Strat ", "Wide Dip")):
             return text, kind
         if mint == getattr(self, "_a2_ctx", None):
             r = {"a_kind": "a2"}
@@ -1210,10 +1238,18 @@ class GmgnTrader:
                                    "A2.0 exits: " + _a2.exits_text(s) + f" · GMGN backstop -{float(s['a2.floor_pct']):g}%",
                                    extra=extra)
 
-    # ---- DECISION 125: Strat F LIVE buy (same lock, caps, gate, chain close; resting GMGN take-profit + backstop)
+    # ---- DECISION 125: Wide Dip LIVE buy (same lock, caps, gate, chain close; resting GMGN take-profit + backstop)
+    def fmark(self, key):
+        """DECISION 127: wall-clock mark on the Wide Dip buy in flight (signal -> submission -> fill lag path)."""
+        inf = self._f_info
+        if inf is not None:
+            inf.setdefault("t", {})[key] = round(time.time(), 3)
+
     async def f_buy(self, mint, name, symbol, price, liq, mc=None, info=None):
         async with self.lock:
             self._f_ctx = mint
+            self._f_info = info
+            self.fmark("buy_enter")
             try:
                 res = await self._f_buy(mint, name, symbol, price, liq, mc, info)
                 r = self.c.db.one("SELECT id FROM gmgn_orders WHERE mint=? AND a_kind='f' ORDER BY id DESC LIMIT 1", (mint,))
@@ -1225,6 +1261,7 @@ class GmgnTrader:
                 return None
             finally:
                 self._f_ctx = None
+                self._f_info = None
 
     async def _f_buy(self, mint, name, symbol, price, liq, mc, info):
         c, s = self.c, self.s
@@ -1239,31 +1276,51 @@ class GmgnTrader:
         if self.halted():
             return {"status": "refused", "reason": "halted"}
         if not s["f.enabled"] or s["f.mode"] != "LIVE" or not s["gmgn.enabled"]:
-            return {"status": "refused", "reason": "Strat F not LIVE"}
+            return {"status": "refused", "reason": "Wide Dip not LIVE"}
         why = _f.buy_block(c)
         if why:
             return {"status": "refused", "reason": why}
         gated = gmgn.GATE.buy_blocked()
         if gated:
-            self._gate_log(mint, "Strat F buy skipped", name, gated)
+            self._gate_log(mint, "Wide Dip buy skipped", name, gated)
             return {"status": "refused", "reason": gated}
+        # DECISION 127: the pool read, SOL price and fresh wallet balance run together (they were three round trips in a row)
+        sol_task = asyncio.ensure_future(self.sol_usd())
+        wal_task = asyncio.ensure_future(self.wallet_lamports(fresh=True))
         blocked = await self._dex_pool_gate(mint, name, price, mode="LIVE")
+        sol_usd, wallet = await sol_task, await wal_task
+        self.fmark("gate_done")
         if blocked:
             return blocked
-        sol_usd = await self.sol_usd()
         if not sol_usd:
             return {"status": "refused", "reason": "no SOL price"}
-        wallet = await self.wallet_lamports(fresh=True)
+        sig_px = (info or {}).get("sigPx")
+        pool_px = (self._pool_px.pop(mint, None) or (None, 0))
+        pool_px = pool_px[0] if time.time() - pool_px[1] < 20 else None
+        lim = float(s["f.max_entry_slip_pct"] or 0)
+        if pool_px and sig_px and info is not None:
+            info["preBuyPx"] = pool_px
+            info["preBuySlipPct"] = round(100 * (pool_px / float(sig_px) - 1), 2)
+            if lim > 0 and info["preBuySlipPct"] > lim + 1e-9:
+                why = f"price ran {info['preBuySlipPct']:.1f}% above the signal price (limit {lim:g}%): skipped"
+                self._log("LIVE", mint, "Wide Dip slippage skip", why, f"sig={sig_px:.10g}", f"pool={pool_px:.10g}")
+                return {"status": "refused", "reason": why, "slip": True}
+        # DECISION 127 (t680u): ticket by pool liquidity (dex_liq, else the signal's estimate), then whatever the wallet covers down to the minimum
+        size_liq = liq or (info or {}).get("dexLiq") or (info or {}).get("liqEst")
+        top = f_ticket_for(s, size_liq)
+        if info is not None:
+            info["sizeLiq"], info["liqTicket"] = size_liq, top
         size, lamports, why = pick_a2_size(s, strategy_free_lamports(s, c.db, "F", wallet), sol_usd, self.pool_cap_usd(liq),
-                                           tiers=f_tiers(s), low=float(s["f.min_trade_usd"]))   # DECISION 126: 50 > 20 > min 10
+                                           tiers=[top] + [x for x in f_tiers(s) if x < top], low=float(s["f.min_trade_usd"]))
         if size is None:
-            self._refuse(mint, name, "LIVE", 0, f"Strat F: {why}")
+            self._refuse(mint, name, "LIVE", 0, f"Wide Dip: {why}")
             return {"status": "refused", "reason": why}
         body = buy_body(s, mint, lamports)
+        body["slippage"] = int(float(s["f.swap_slippage_pct"]))      # DECISION 127: the swap itself aborts if the price ran past this
         body["condition_orders"] = _f.conditions(s, lamports)       # resting take-profit + -backstop, server-side
         extra = {"a_kind": "f", "no_surge": 1, "f_info": json.dumps(info) if info else None}
         return await self.live_buy(mint, name, symbol, price, liq, size, sol_usd, lamports, body,
-                                   "Strat F exits: " + _f.exits_text(s), extra=extra)
+                                   "Wide Dip exits: " + _f.exits_text(s), extra=extra)
 
     def paper_since(self):
         return self.c.db.meta("gmgn_paper_since")
@@ -1529,6 +1586,7 @@ class GmgnTrader:
         except Exception:
             sol = None
         res = await fp.check_buy_dex_pool(self.c, mint, dex_price, sol_usd=sol)
+        self._pool_px[mint] = (res.get("pool_usd"), time.time())     # DECISION 127: Wide Dip's slippage guard reuses this read
         if res.get("error") and res["error"] != "off":
             self._log(self.mode(), mint, "dex vs pool: no pool price, not blocking", res["error"],
                       f"dex={dex_price}")
@@ -1781,7 +1839,7 @@ class GmgnTrader:
                 self._refuse(mint, name, "LIVE", size, why)
                 return {"status": "refused", "reason": why}
         if kind == "f":
-            why = __import__("strat_f").buy_block(c)          # DECISION 125: Strat F daily kill, last check
+            why = __import__("strat_f").buy_block(c)          # DECISION 125: Wide Dip daily kill, last check
             if why:
                 self._refuse(mint, name, "LIVE", size, why)
                 return {"status": "refused", "reason": why}
@@ -1794,7 +1852,8 @@ class GmgnTrader:
                 self._refuse(mint, name, "LIVE", size, why)
                 self._log("LIVE", mint, "buy refused", why)
                 return {"status": "refused", "reason": why}
-        wallet = await self.wallet_lamports(fresh=True)
+        fresh_ok = kind == "f" and self._bal[1] is not None and time.time() - self._bal[0] < 5    # DECISION 127: just read by _f_buy
+        wallet = await self.wallet_lamports(fresh=not fresh_ok)
         try:
             check_caps(s, c.db, c.night, "LIVE", size, lamports, sol_usd, wallet,
                        strategy={"group": "G", "a2": "A2", "f": "F"}.get(kind, "A"))
@@ -1816,7 +1875,11 @@ class GmgnTrader:
                         size_usd=size, sol_usd=sol_usd, lamports=lamports, entry_price=price, peak=price, last_price=price, last_liq=liq,
                         body=json.dumps(body), conditions=json.dumps(body["condition_orders"]), **(extra or {}))
         try:
+            if kind == "f":
+                self.fmark("swap_call")
             r = await self.client.swap(body)
+            if kind == "f":
+                self.fmark("swap_ok")
         except Exception as e:
             st = "unknown" if isinstance(e, GmgnError) and e.status == 0 else "failed"     # network error: may or may not have landed
             self._upd(oid, status=st, reason=str(e)[:300])
@@ -3139,7 +3202,7 @@ class GmgnTrader:
                           f"price={price:.10g}", f"peak={seed:.10g}", f"start=+{s['risk.trail_start_pct']:g}%",
                           f"trail={s['risk.trail_pct']:g}%", f"floor=+{s['risk.trail_floor_pct']:g}% net",
                           f"src={src}", note)
-            if o.get("a_kind") == "f":                       # DECISION 125: Strat F LIVE exits (strat_f.exit_check)
+            if o.get("a_kind") == "f":                       # DECISION 125: Wide Dip LIVE exits (strat_f.exit_check)
                 import strat_f as _sf
                 st = self._f_state.setdefault(o["id"], {})
                 peak = max(self._trail_peak.get(o["id"]) or o.get("peak") or price, price)
@@ -3521,7 +3584,7 @@ class GmgnTrader:
             entry = o["entry_price"]
             import a_loop as _al
             if reason in F_REASONS:                                           # DECISION 125
-                txt = (f"Strat F selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
+                txt = (f"Wide Dip: selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
                        f"peak {100 * (peak / entry - 1):+.1f}%) · LIVE")
             elif reason in A2_REASON.values():                                # DECISION 106
                 txt = (f"GMGN · {o['name']}: {EXIT_LABEL[reason]} ({100 * (price / entry - 1):+.1f}% from entry, "
@@ -3656,7 +3719,7 @@ class GmgnTrader:
             sign = "+" if r["pnl_usd"] >= 0 else "-"
             if o.get("a_kind") == "f":
                 held = ((r["sell_ts"] or now) - float(o.get("filled_at") or o["ts"])) / 60
-                await self.push(f"Strat F sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
+                await self.push(f"Wide Dip: sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
                                 f"Exit: {F_EXIT_LABEL.get(reason) or EXIT_LABEL.get(reason, reason)} · held {held:.0f} min\n"
                                 f"On-chain: {r['sol_in']:.4f} SOL in → {r['sol_out']:.4f} SOL out, fees included", kind="strat_f", mint=o["mint"])
                 self._log("LIVE", o["mint"], "closed", reason, r["sell_tx"], f"sol_in={r['sol_in']:.9f}", f"sol_out={r['sol_out']:.9f}")

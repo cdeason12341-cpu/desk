@@ -1,4 +1,4 @@
-"""DECISION 125 (owner t663u / t664u): Strat F surge breakout, LIVE via GMGN with a resting take-profit."""
+"""DECISION 125 (owner t663u / t664u): Wide Dip surge breakout, LIVE via GMGN with a resting take-profit."""
 import asyncio, json, os, sys
 import config, notif_label, webpush
 import strat_f as SF
@@ -14,8 +14,8 @@ def _f_live(c):
         c.s.set(k, v, source="owner-chat t663u", force=True)
 
 
-def _fbuy(t, mint=M):
-    return run(t.f_buy(mint, "Cat", "CAT", 3.0e-05, 150000, 2_000_000, {"sigPx": 3.0e-05}))
+def _fbuy(t, mint=M, liq=150000):
+    return run(t.f_buy(mint, "Cat", "CAT", 3.0e-05, liq, 2_000_000, {"sigPx": 3.0e-05}))
 
 
 def _bars(n=40, t0=1_799_990_000):
@@ -45,7 +45,11 @@ def test_settings_protected_and_hotload():
     c, *_ = _setup()
     s = c.s
     assert s["f.enabled"] is False and s["f.mode"] == "PAPER" and s["f.trade_usd"] == 50 and s["f.max_loss_usd"] == 50
-    assert s["f.max_open"] == 3 and s["f.tp_pct"] == 15 and s["f.stop_pct"] == 30 and s["f.backstop_pct"] == 40
+    assert s["f.max_open"] == 3 and s["f.tp_pct"] == 10 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 127: backtest V1
+    assert s["f.stop_confirm_s"] == 60 and s["f.rise_pct"] == 15 and s["f.max_hold_min"] == 120
+    assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 6 and s["f.prearm"] is True
+    for k in ("f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"):
+        assert k in config.PROTECTED
     try:
         s.set("f.mode", "LIVE", source="x")
         assert False
@@ -104,15 +108,15 @@ def test_exit_rules():
     s = c.s
     o = {"entry_price": 1.0, "filled_at": 1000.0, "ts": 990.0}
     st = {}
-    assert SF.exit_check(s, o, 0.69, 1010, st) is None          # -31%: under, not confirmed
-    assert SF.exit_check(s, o, 0.69, 1069, st) is None
-    assert SF.exit_check(s, o, 0.69, 1070, st) == "stop"        # 60 s below -30%
+    assert SF.exit_check(s, o, 0.59, 1010, st) is None          # -41%: under, not confirmed
+    assert SF.exit_check(s, o, 0.59, 1069, st) is None
+    assert SF.exit_check(s, o, 0.59, 1070, st) == "stop"        # 60 s below -40%
     st = {}
-    SF.exit_check(s, o, 0.69, 1010, st)
-    assert SF.exit_check(s, o, 0.75, 1040, st) is None and st["under"] is None   # back above resets
+    SF.exit_check(s, o, 0.59, 1010, st)
+    assert SF.exit_check(s, o, 0.65, 1040, st) is None and st["under"] is None   # back above resets
     st = {}
-    assert SF.exit_check(s, o, 1.16, 1100, st) is None          # +16%: GMGN's resting take-profit first
-    assert SF.exit_check(s, o, 1.16, 1104, st) == "tp"          # not filled after 4 s: desk backup
+    assert SF.exit_check(s, o, 1.11, 1100, st) is None          # +11%: GMGN's resting take-profit first
+    assert SF.exit_check(s, o, 1.11, 1104, st) == "tp"          # not filled after 4 s: desk backup
     assert SF.exit_check(s, o, 1.05, 1000 + 120 * 60, {}) == "maxhold"
     assert all(r in gt.EXIT_LABEL for r in SF.REASON.values())
 
@@ -127,14 +131,15 @@ def test_f_buy_live_resting_tp_and_backstop(monkeypatch):
     assert o["a_kind"] == "f" and o["no_surge"] == 1 and o["mode"] == "LIVE" and o["exits_phase"] is None
     conds = json.loads(o["conditions"])
     assert conds[0]["order_type"] == "profit_stop" and conds[0]["sell_ratio"] == "100"
-    assert 15 < float(conds[0]["price_scale"]) < 18                 # +15% over the cost basis
-    assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "40", "sell_ratio": "100"}
+    assert 10 < float(conds[0]["price_scale"]) < 13                 # +10% over the cost basis (fees on top)
+    assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}   # DECISION 127: -60% backstop
+    assert json.loads(o["body"])["slippage"] == 6                   # the swap aborts past 6% (guard is 4%)
     assert o["size_usd"] == 50.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
-    assert any(h.startswith("Strat F buying Cat") for h in heads) and any(h.startswith("Strat F bought Cat") for h in heads)
+    assert any(h.startswith("Wide Dip: buying Cat") for h in heads) and any(h.startswith("Wide Dip: bought Cat") for h in heads)
     assert not any(h.startswith("GMGN · ") for h in heads)
     assert gt.open_count(c.db, "LIVE", "F") == 1 and gt.open_count(c.db, "LIVE", "A") == 0 and gt.open_count(c.db, "LIVE", "A2") == 0
-    assert gt.mint_held_live(c.db, M) == "Strat F"
+    assert gt.mint_held_live(c.db, M) == "Wide Dip"
 
 
 def test_f_buy_refusals(monkeypatch):
@@ -142,7 +147,7 @@ def test_f_buy_refusals(monkeypatch):
     c, clock, t, fc, ch = _setup()
     assert _fbuy(t)["status"] == "refused"                          # off by default
     c.s.set("f.enabled", True, source="t", force=True)
-    assert _fbuy(t)["reason"] == "Strat F not LIVE"                 # PAPER never buys
+    assert _fbuy(t)["reason"] == "Wide Dip not LIVE"                 # PAPER never buys
     _f_live(c)
     c.db.set_meta(SF.TRIPPED, {"night": c.night, "net": -55.0})
     assert "off for the day" in _fbuy(t)["reason"]
@@ -177,24 +182,24 @@ def test_f_stop_sell_close_and_kill(monkeypatch):
     assert _fbuy(t)["status"] == "open"
     e = _o(c)["entry_price"]
     clock.t = t0 + 10
-    run(t.trail_once(pairs=[pair(M, price=e * 0.65)]))
+    run(t.trail_once(pairs=[pair(M, price=e * 0.55)]))
     assert not _sells(fc)
     clock.t = t0 + 75
-    run(t.trail_once(pairs=[pair(M, price=e * 0.65)]))               # 65 s under -30%: desk stop
+    run(t.trail_once(pairs=[pair(M, price=e * 0.55)]))               # 65 s under -40%: desk stop
     assert len(_sells(fc)) == 1 and _o(c)["exit_reason"] == "f stop"
-    assert any(m["text"].startswith("Strat F selling Cat") for m in c.notifier.sent)
+    assert any(m["text"].startswith("Wide Dip: selling Cat") for m in c.notifier.sent)
     ch.add("SELLtx", int(t0 + 76), SELL_SOL / 20, -TOK)            # big loss
     ch.balance = 0
     clock.t = t0 + 90
     run(t.watch_once(pairs=[], strategies={}))
     o = _o(c)
     assert o["status"] == "closed" and o["pnl_usd"] < -40
-    sold = [m for m in c.notifier.sent if m["text"].startswith("Strat F sold Cat")]
-    assert sold and "Exit: Strat F stop" in sold[-1]["text"]
-    assert notif_label.who(sold[-1]["kind"], sold[-1]["text"]) == "Strat F"
+    sold = [m for m in c.notifier.sent if m["text"].startswith("Wide Dip: sold Cat")]
+    assert sold and "Exit: Wide Dip stop" in sold[-1]["text"]
+    assert notif_label.who(sold[-1]["kind"], sold[-1]["text"]) == "Wide Dip"
     c.db.x("UPDATE gmgn_orders SET pnl_usd=-55 WHERE id=1")
     txt = run(SF.kill_check(c, push=None))
-    assert txt and txt.startswith("Desk: Strat F kill hit")
+    assert txt and txt.startswith("Desk: Wide Dip kill hit")
     assert SF.buy_block(c) and run(SF.kill_check(c)) is None        # one alert
     assert "fkill=TRIPPED" in SF.kill_note(c)
 
@@ -203,14 +208,14 @@ def test_notifications_never_muted():
     c, *_ = _setup()
     c.s.set("gmgn.mode", "PAPER", source="t", force=True)
     c.s.set("gmgn.notify_when_paper", False, source="t", force=True)
-    for kind, text in (("gmgn", "Strat F bought Cat · $50.00 · LIVE"), ("strat_f", "Strat F sold Cat +12.0% · +$5.10 · LIVE"),
-                       ("alert", "Desk: Strat F kill hit\nx"), ("strat_f", "Strat F · Cat passed the scanner: breakout signal · LIVE\nUp 20%"),
-                       ("strat_f", "Strat F online · LIVE\nWatching")):
+    for kind, text in (("gmgn", "Wide Dip: bought Cat · $50.00 · LIVE"), ("strat_f", "Wide Dip: sold Cat +12.0% · +$5.10 · LIVE"),
+                       ("alert", "Desk: Wide Dip kill hit\nx"), ("strat_f", "Wide Dip · Cat passed the scanner: breakout signal · LIVE\nUp 20%"),
+                       ("strat_f", "Wide Dip: online · LIVE\nWatching")):
         assert not notif_label.mute_paper_a(c.s, kind, text), text
         assert notif_label.is_labelled(text)
-    w = webpush.labelled("strat_f", "Strat F bought Cat · $50.00 · LIVE\nexits", "MINT")
-    assert w["cat"] == "trades" and w["url"] == "#/strf" and w["title"].startswith("Strat F bought")
-    assert webpush.labelled("gmgn_alert", "Strat F ALERT Cat: x · LIVE", "MINT")["cat"] == "alerts"
+    w = webpush.labelled("strat_f", "Wide Dip: bought Cat · $50.00 · LIVE\nexits", "MINT")
+    assert w["cat"] == "trades" and w["url"] == "#/strf" and w["title"].startswith("Wide Dip: bought")
+    assert webpush.labelled("gmgn_alert", "Wide Dip: ALERT Cat: x · LIVE", "MINT")["cat"] == "alerts"
 
 
 class _Net:
@@ -268,7 +273,7 @@ def test_feed_live_signal_buys_and_pings(monkeypatch):
     o = _o(c)
     assert o["a_kind"] == "f" and json.loads(o["f_info"])["dexLiq"] == 160000
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
-    assert any(h.startswith("Strat F · Cat passed the scanner") for h in heads)
+    assert any(h.startswith("Wide Dip · Cat passed the scanner") for h in heads)
     assert sf.feed()[0]["state"] == "bought"
     run(sf.tick())                                                 # same bar again: no second signal (cooldown + evaluated)
     assert c.db.one("SELECT COUNT(*) n FROM strat_f_signals")["n"] == 1
@@ -279,7 +284,7 @@ def test_online_announce_once(monkeypatch):
     c.db.set_meta("f_online_announce", 1)
     run(sf._announce_online())
     run(sf._announce_online())
-    on = [m for m in c.notifier.sent if m["text"].startswith("Strat F online")]
+    on = [m for m in c.notifier.sent if m["text"].startswith("Wide Dip: online")]
     assert len(on) == 1 and "LIVE" in on[0]["text"].split("\n")[0]
 
 
@@ -312,7 +317,7 @@ def test_f_ticket_tiers_50_20_then_wallet_min10():
     c, *_ = _setup()
     s = c.s
     assert s["f.ticket_tiers"] == "50,20" and s["f.min_trade_usd"] == 10 and "f.ticket_tiers" in config.PROTECTED
-    assert gt.f_tiers(s) == [50.0, 20.0] and SF._tiers(s) == "$50>$20>min$10"
+    assert gt.f_tiers(s) == [50.0, 20.0] and SF._tiers(s) == "liq>=100k:$50 liq>=75k:$30 else:$20 min$10"
     sol = 200.0
     need = lambda usd: gt.buy_cost_lamports(s, int(math.floor(usd / sol * gt.LAMPORTS)))
     assert gt.pick_a2_size(s, need(50), sol, None, tiers=gt.f_tiers(s), low=10)[0] == 50
@@ -343,3 +348,240 @@ def test_f_buy_sizes_down_when_wallet_short(monkeypatch):
     res = _fbuy(t)
     assert res["status"] == "open", res
     assert _o(c)["size_usd"] == 20.0
+
+
+
+# ---------------------------------------------------------------- DECISION 127: V1 exits, entry speed, slippage guard
+def _pool(monkeypatch, px):
+    import fastprice
+
+    async def gate(c, mint, dex_usd, **k):
+        return {"blocked": False, "reason": None, "dex_usd": dex_usd, "pool_usd": px, "diff_pct": 0.0, "error": None, "max_pct": 30}
+    monkeypatch.setattr(fastprice, "check_buy_dex_pool", gate)
+
+
+def test_slippage_guard_skips_over_4pct_and_allows_under(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, ch = _setup()
+    _f_live(c)
+    info = {"sigPx": 3.0e-05}
+    _pool(monkeypatch, 3.0e-05 * 1.05)
+    r = run(t.f_buy(M, "Cat", "CAT", 3.0e-05, 150000, 2_000_000, info))
+    assert r["status"] == "refused" and r.get("slip") and "5.0% above the signal price (limit 4%)" in r["reason"]
+    assert not [1 for k, b in fc.calls if k == "swap"] and info["preBuySlipPct"] == 5.0
+    c.s.set("f.max_entry_slip_pct", 6.0, source="owner-chat t670s2269", force=True)       # looser limit lets it through
+    r = run(t.f_buy(M, "Cat", "CAT", 3.0e-05, 150000, 2_000_000, {"sigPx": 3.0e-05}))
+    assert r["status"] == "open"
+
+
+def test_slippage_skip_shows_in_feed_with_reason(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, sf = _feed_setup("LIVE")
+    _pool(monkeypatch, _bars()[-1][4] * 1.08)
+    run(sf.tick())
+    r = c.db.one("SELECT * FROM strat_f_signals")
+    assert r["action"] == "slippage" and "above the signal price (limit 4%)" in r["reason"]
+    f = sf.feed()[0]
+    assert f["state"] == "skipped" and "above the signal price" in f["why"]
+    assert not [1 for k, b in fc.calls if k == "swap"]
+    assert any(m["text"].startswith(f"Wide Dip: skipped Cat") for m in c.notifier.sent)
+    assert c.db.one("SELECT COUNT(*) n FROM gmgn_orders WHERE a_kind='f'")["n"] == 0
+
+
+def test_lag_path_recorded_on_the_buy(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, sf = _feed_setup("LIVE")
+    _pool(monkeypatch, _bars()[-1][4] * 1.01)
+    run(sf.tick())
+    o = _o(c)
+    path = json.loads(o["f_info"])["lagPath"]
+    assert {"detect", "act", "buy_enter", "gate_done", "swap_call", "swap_ok"} <= set(path)
+    assert path["buy_enter"] >= path["detect"] and path["swap_call"] >= path["gate_done"]
+    assert "lag=" in sf.hb_note() and "slip<=4%" in sf.hb_note() and "prearm=on" in sf.hb_note()
+    assert json.loads(o["f_info"])["preBuySlipPct"] == 1.0
+
+
+def test_buy_path_reads_wallet_once_and_pings_in_background(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, ch = _setup()
+    _f_live(c)
+    n = {"w": 0}
+    orig = t.wallet_lamports
+
+    async def wl(fresh=False):
+        n["w"] += 1 if fresh else 0
+        return await orig(fresh=fresh)
+    t.wallet_lamports = wl
+    assert _fbuy(t)["status"] == "open"
+    assert n["w"] == 1                                              # was 2 sequential fresh GMGN balance reads
+
+
+def _prearm_setup(monkeypatch, close_above=True):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, sf = _feed_setup("LIVE")
+    cur = int(clock.t // 60 * 60)
+    bars = _bars(n=41, t0=cur - 60 * 40)                           # last bar = the in-progress minute, breaking out
+    assert bars[-1][0] == cur
+    sf.refresh_watch(clock.t)
+    run(sf.dex_pass())
+    coin = sf.watch[M]
+    px = bars[-1][4]
+    coin.update(bars_seen=True, pool="POOL1", hist=[(clock.t - 600, px * 0.8, px * 0.8), (clock.t - 60, px * 0.98, px * 0.99), (clock.t, px * 0.99, px * 0.99)])
+
+    async def gb(pool, bust=True):
+        return bars
+    sf.gecko_bars = gb
+    return c, clock, t, fc, sf, coin, bars, cur
+
+
+def test_prearm_then_fire_at_the_close_and_confirm(monkeypatch):
+    import fastprice
+    c, clock, t, fc, sf, coin, bars, cur = _prearm_setup(monkeypatch)
+    clock.t = cur + 50
+    assert sf._armable(coin, clock.t)
+    run(sf.prearm())
+    a = coin["armed"]
+    assert a and a["bar_ts"] == cur and a["hi"] < bars[-1][4]
+    # the minute rolls: pool price still above the 15m high and the candle's open -> buy now, not after Gecko answers
+    clock.t = cur + 60.4
+
+    async def rp(net, mint, pair=None, sol_usd=None):
+        return bars[-1][4] * 1.002, None
+    monkeypatch.setattr(fastprice, "read_pool_usd", rp)
+    _pool(monkeypatch, bars[-1][4] * 1.004)
+    run(sf.fire_early())
+    r = c.db.one("SELECT * FROM strat_f_signals")
+    assert r["action"] == "bought" and json.loads(r["info"])["early"] is True
+    assert _o(c)["a_kind"] == "f" and sf.last_sig[M] == cur + 60 and sf.early[M]["bar_ts"] == cur
+    assert any(m["text"].startswith("Wide Dip · Cat passed the scanner") and "right at the close" in m["text"] for m in c.notifier.sent)
+    # no second signal when the closed candle is evaluated: it only confirms (or not) the early buy
+    clock.t = cur + 63
+    assert run(sf.check_coin(coin, clock.t)) is None
+    assert c.db.one("SELECT COUNT(*) n FROM strat_f_signals")["n"] == 1
+    assert json.loads(c.db.one("SELECT info FROM strat_f_signals")["info"])["confirmed"] == 1
+    ev = c.db.one("SELECT ok, why FROM strat_f_evals ORDER BY id DESC LIMIT 1")
+    assert ev["ok"] == 1
+
+
+def test_early_fire_skipped_when_close_does_not_hold(monkeypatch):
+    import fastprice
+    c, clock, t, fc, sf, coin, bars, cur = _prearm_setup(monkeypatch)
+    clock.t = cur + 50
+    run(sf.prearm())
+    assert coin["armed"]
+    clock.t = cur + 60.4
+    hi = coin["armed"]["hi"]
+
+    async def rp(net, mint, pair=None, sol_usd=None):
+        return hi * 0.99, None                                     # fell back under the 15m high at the close
+    monkeypatch.setattr(fastprice, "read_pool_usd", rp)
+    run(sf.fire_early())
+    assert not [1 for k, b in fc.calls if k == "swap"] and c.db.one("SELECT COUNT(*) n FROM strat_f_signals")["n"] == 0
+    assert "did not close above" in sf.feed()[0]["why"]
+
+
+def test_prearm_off_or_paper_does_nothing(monkeypatch):
+    c, clock, t, fc, sf, coin, bars, cur = _prearm_setup(monkeypatch)
+    clock.t = cur + 50
+    c.s.set("f.prearm", False, source="owner-chat t670s2269", force=True)
+    run(sf.prearm())
+    assert not coin.get("armed")
+
+
+def test_gecko_calls_bust_the_cloudflare_cache():
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    seen = []
+
+    class R:
+        status_code = 200
+        def json(s): return {"data": {"attributes": {"ohlcv_list": []}}}
+
+    class H:
+        def get(self, url, params=None, **k):
+            seen.append(dict(params)); return None
+
+    class N:
+        http = H()
+        async def _send(self, req, to, label): return R()
+    c.net = N()
+    w = {"t": 1_800_000_000.123}
+    sf._wall = lambda: w["t"]
+
+    async def adv(sec):
+        w["t"] += sec
+    sf._sleep = adv
+    run(SF.StratF.gecko_bars(sf, "POOL"))
+    run(SF.StratF.gecko_bars(sf, "POOL", bust=False))
+    assert seen[0]["_"] == 1_800_000_000_123 and "_" not in seen[1]
+
+
+def test_phases_schedule_prearm_fire_then_next_tick(monkeypatch):
+    c, clock, t, fc, sf = _feed_setup("LIVE")
+    now = {"t": 1_800_000_020.0}
+    log = []
+    sf._wall = lambda: now["t"]
+
+    async def sl(sec):
+        now["t"] += sec; log.append(("sleep", round(now["t"] % 60, 1)))
+    sf._sleep = sl
+
+    async def pa(): log.append(("prearm", round(now["t"] % 60, 1)))
+    async def fe(): log.append(("fire", round(now["t"] % 60, 1)))
+    sf.prearm, sf.fire_early = pa, fe
+    run(sf._phases())
+    assert [x for x in log if x[0] != "sleep"] == [("prearm", 47.0), ("fire", 0.2)]
+    assert log[-1] == ("sleep", 3.0)                                # next tick 3 s after the minute (was 8 s)
+
+
+def test_liquidity_tiered_ticket_and_wide_dip_defaults():
+    """DECISION 127 (owner t680u): $50 at liq >= $100k, $30 at $75-100k, $20 below; mc >= $500k, liq floor $50k; wallet cap, $10 min."""
+    import config
+    from agents import gmgn_trader as gt
+    c, *_ = _setup()
+    s = c.s
+    assert s["f.min_mc_usd"] == 500_000 and s["f.min_liq_usd"] == 50_000
+    assert s["f.liq_tiers"] == "100000:50,75000:30,0:20" and "f.liq_tiers" in config.PROTECTED
+    assert {"f.min_mc_usd", "f.min_liq_usd"} <= config.PROTECTED
+    for liq, want in ((250_000, 50), (100_000, 50), (99_999, 30), (75_000, 30), (74_999, 20), (50_000, 20), (None, 20), (0, 20)):
+        assert gt.f_ticket_for(s, liq) == want, liq
+    sol = 100.0
+    need = lambda usd: gt.buy_cost_lamports(s, int(usd / sol * gt.LAMPORTS))
+    for top, free_usd, want in ((50, 60, 50), (30, 60, 30), (20, 60, 20), (30, 25, 20), (50, 25, 20), (30, 15, None), (20, 12, None)):
+        tiers = [float(top)] + [x for x in gt.f_tiers(s) if x < top]
+        got = gt.pick_a2_size(s, need(free_usd), sol, None, tiers=tiers, low=10)[0]
+        if want is None:
+            assert got is not None and 10 <= got <= free_usd             # steps down to what the wallet covers
+        else:
+            assert got == want, (top, free_usd, got)
+    for bad in ("100000:50,75000:30", "x:50,0:20"):                    # needs a 0 floor / numbers
+        try:
+            s.set("f.liq_tiers", bad, source="owner-chat t680u", force=True)
+            assert False, bad
+        except config.SettingError:
+            pass
+    s.set("f.liq_tiers", "0:20,75k:30,100000:50", source="owner-chat t680u", force=True)
+    assert s["f.liq_tiers"] == "100000:50,75000:30,0:20"
+
+
+def test_f_buy_uses_liquidity_tier_and_records_it(monkeypatch):
+    """A $85k-liquidity coin buys the $30 ticket; the order's f_info says which liquidity set the ticket."""
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, ch = _setup()
+    _f_live(c)
+    r = _fbuy(t, liq=85_000)
+    assert r.get("status") != "refused", r
+    row = c.db.one("SELECT size_usd, f_info FROM gmgn_orders WHERE a_kind='f' ORDER BY id DESC LIMIT 1")
+    info = json.loads(row["f_info"])
+    assert abs(row["size_usd"] - 30) < 0.5 and info["liqTicket"] == 30 and info["sizeLiq"] == 85_000
+
+
+def test_wide_dip_name_everywhere_and_hot_dip_untouched():
+    """Owner t681u: display name is Wide Dip (tab, badge, heartbeat, push prefix); internal f.* keys stay."""
+    import notif_label, webpush
+    html = open("web/index.html").read(); js = open("web/app.js").read()
+    assert "<span>Wide Dip</span>" in html and "Strat F" not in html and "Strat F" not in js
+    assert notif_label.who("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE") == "Wide Dip"
+    assert notif_label.who("alert", "Hot Dip: bought Cat") != "Wide Dip"
+    assert notif_label.is_labelled("Wide Dip: bought Cat") and not notif_label.is_labelled("Hot Dip: bought Cat")
+    w = webpush.labelled("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE\nexits", "M")
+    assert w["url"] == "#/strf" and w["title"].startswith("Wide Dip: bought")

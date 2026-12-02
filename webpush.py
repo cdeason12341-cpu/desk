@@ -342,7 +342,7 @@ def labelled(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | 
         if first.startswith("Strat A2.0 ") and kind not in ("gmgn_alert", "alert", "risk", "gmgn_refused"):
             return dict(cat="stratb", title=_clip(first, 70), body=_clip(rest, 160), tag=f"a2-{mint}" if mint else None,
                         url="#/stra2", renotify=True)        # DECISION 107: A2.0 trades ride the Strat A2.0 toggle
-        if first.startswith("Strat F "):                 # DECISION 125: Strat F LIVE trades -> Trades, opens the F tab
+        if first.startswith(("Wide Dip ", "Wide Dip:")):                 # DECISION 125: Wide Dip LIVE trades -> Trades, opens the F tab
             return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
                         title=_clip(first, 70), body=_clip(rest, 160), tag=f"f-{mint}" if mint else None,
                         url="#/strf", renotify=True)

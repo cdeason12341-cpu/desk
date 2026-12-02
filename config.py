@@ -464,7 +464,7 @@ SPECS: list[Spec] = [
     _s("a.s1_max_hold_min", 15.0, 0, 1440, aliases=("a s1 max hold",), fmt="{v:g}m"),
     _s("a.s1_slip_pct", 2.0, 0, 50, aliases=("a s1 slippage",), fmt="{v:g}%"),
     _s("a.s1_poll_s", 5.0, 2, 120, aliases=("a s1 poll",), fmt="{v:g}s"),
-    # DECISION 125 (owner t663u "Send it live on real money"): Strat F, surge-coin consolidation breakout (strat_f.py).
+    # DECISION 125 (owner t663u "Send it live on real money"): Wide Dip, surge-coin consolidation breakout (strat_f.py).
     # Entries/exits match /workspace/stopbt wr_steady "mc>=1M | no steady filter | stop30@60s hold120 TP15".
     # f.enabled is the off switch: protected (owner command, force) but hot-loaded (config.HOTLOAD_PROTECTED).
     _s("f.enabled", False, aliases=("strat f",)),
@@ -472,14 +472,16 @@ SPECS: list[Spec] = [
     _s("f.trade_usd", 50.0, 1, 10000, aliases=("f size", "f ticket"), fmt="${v:,.2f}"),
     _s("f.ticket_tiers", "50,20", kind="str", aliases=("f tiers", "f ticket tiers")),             # DECISION 126 (t668u)
     _s("f.min_trade_usd", 10.0, 1, 1000, aliases=("f min ticket",), fmt="${v:,.2f}"),
+    # DECISION 127 (owner t680u): ticket by pool liquidity "floor:ticket,..." = $50 at liq >= $100k, $30 at $75-100k, $20 below
+    _s("f.liq_tiers", "100000:50,75000:30,0:20", kind="str", aliases=("f liq tiers", "f liquidity tiers")),
     _s("f.max_loss_usd", 50.0, 0, 10000, aliases=("f loss limit", "f max loss"), fmt="${v:,.2f}"),   # 0 = off; 8 AM-8 AM CT
     _s("f.max_open", 3, 1, 20, aliases=("f max open",), fmt="{v}"),
     _s("f.max_tickets_night", 40, 1, 500, aliases=("f tickets",), fmt="{v}"),
     _s("f.live_wallet_share_pct", 100.0, 0, 100, aliases=("f share",), fmt="{v:g}%"),
     _s("f.watch_h", 6.0, 0.5, 48, aliases=("f watch",), fmt="{v:g}h"),
-    _s("f.min_mc_usd", 1_000_000.0, 0, 1e12, aliases=("f min mc",), fmt="${v:,.0f}"),
+    _s("f.min_mc_usd", 500_000.0, 0, 1e12, aliases=("f min mc",), fmt="${v:,.0f}"),
     _s("f.max_mc_usd", 100_000_000.0, 0, 1e12, aliases=("f max mc",), fmt="${v:,.0f}"),
-    _s("f.min_liq_usd", 100_000.0, 0, 1e12, aliases=("f min liq",), fmt="${v:,.0f}"),
+    _s("f.min_liq_usd", 50_000.0, 0, 1e12, aliases=("f min liq",), fmt="${v:,.0f}"),
     _s("f.max_top10_pct", 50.0, 0, 100, aliases=("f max top10",), fmt="{v:g}%"),
     _s("f.max_bundle_pct", 15.0, 0, 100, aliases=("f max bundle",), fmt="{v:g}%"),
     _s("f.min_age_min", 15.0, 0, 100000, aliases=("f min age",), fmt="{v:g}m"),
@@ -490,14 +492,17 @@ SPECS: list[Spec] = [
     _s("f.vol_x", 1.5, 0, 100, aliases=("f volume x",), fmt="{v:g}x"),
     _s("f.buy_share", 0.5, 0, 1, aliases=("f up share",), fmt="{v:g}"),
     _s("f.cooldown_s", 3600, 0, 86400, aliases=("f cooldown",), fmt="{v}s"),
-    _s("f.tp_pct", 15.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),
+    _s("f.tp_pct", 10.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),
     _s("f.tp_backup_s", 4.0, 0, 120, aliases=("f tp backup",), fmt="{v:g}s"),
-    _s("f.stop_pct", 30.0, 1, 90, aliases=("f stop",), fmt="-{v:g}%", neg=True),
+    _s("f.stop_pct", 40.0, 1, 90, aliases=("f stop",), fmt="-{v:g}%", neg=True),
     _s("f.stop_confirm_s", 60, 0, 3600, aliases=("f stop confirm",), fmt="{v}s"),
-    _s("f.backstop_pct", 40.0, 5, 95, aliases=("f backstop",), fmt="-{v:g}%", neg=True),
+    _s("f.backstop_pct", 60.0, 5, 95, aliases=("f backstop",), fmt="-{v:g}%", neg=True),
     _s("f.max_hold_min", 120.0, 1, 1440, aliases=("f max hold",), fmt="{v:g}m"),
     _s("f.gecko_rpm", 20, 1, 30, aliases=("f gecko rpm",), fmt="{v}/min"),
     _s("f.max_signal_age_s", 90, 30, 600, aliases=("f signal age",), fmt="{v}s"),
+    _s("f.max_entry_slip_pct", 4.0, 0, 50, aliases=("f entry slippage", "f max slippage"), fmt="{v:g}%"),   # DECISION 127: 0 = off
+    _s("f.swap_slippage_pct", 6, 1, 50, aliases=("f swap slippage",), fmt="{v:g}%"),                        # DECISION 127: on-chain abort
+    _s("f.prearm", True, aliases=("f prearm",)),                                                             # DECISION 127: decide at the close
     _s("gmgn.loop_tp_pct", 0.0, 0, 1000, aliases=("a take profit", "a loop tp"), fmt="+{v:g}%"),          # DECISION 104, 0 = off
     _s("gmgn.loop_stale_min", 0.0, 0, 1440, aliases=("a stale", "a loop stale"), fmt="{v:g}m"),            # DECISION 104, 0 = off
     _s("gmgn.loop_stale_gain_pct", 0.0, -100, 1000, aliases=("a stale gain",), fmt="{v:+g}%"),
@@ -534,7 +539,7 @@ PROTECTED |= {"gmgn.loop_enabled", "gmgn.a_trade_usd"}   # DECISION 99: A LIVE l
 PROTECTED |= {"gmgn.a_max_loss_usd", "a2.mode", "a2.trade_usd"}   # DECISION 103: A real-money loss kill switch
 PROTECTED |= {"a2.live_wallet_share_pct"}   # DECISION 106: A2.0 LIVE wallet share
 PROTECTED |= {"gmgn.a_max_m5_drop_pct", "gmgn.a_first_trade_usd"}   # DECISION 107: A falling filter + first-ticket cap
-PROTECTED |= {"f.ticket_tiers", "f.min_trade_usd"}   # DECISION 126: Strat F tiered ticket
+PROTECTED |= {"f.ticket_tiers", "f.min_trade_usd", "f.liq_tiers", "f.min_mc_usd", "f.min_liq_usd"}   # DECISION 126: Wide Dip tiered ticket
 PROTECTED |= {"a2.ticket_tiers", "a2.min_trade_usd"}   # DECISION 111: A2.0 LIVE tiered ticket
 PROTECTED |= {"a2.max_loss_usd"}   # DECISION 113: A2.0 daily real-money loss kill
 PROTECTED |= {"a2.resume_loss_usd"}   # DECISION 122: A2.0 tonight-only resume kill
@@ -543,7 +548,8 @@ PROTECTED |= {"a2.gmgn_stop_pct", "a2.gmgn_stop_delay_s"}   # DECISION 117 / 119
 PROTECTED |= {"a2.partial_tp_pct", "a2.partial_tp_frac"}   # DECISION 120: A2.0 LIVE sell 50% at +25%
 PROTECTED |= {"a2.adaptive_stop_enabled", "a2.adaptive_p_min", "a2.adaptive_widen_pct", "a2.adaptive_budget_usd"}  # DECISION 121
 PROTECTED |= {"f.enabled", "f.mode", "f.trade_usd", "f.max_loss_usd", "f.max_open", "f.max_tickets_night",
-              "f.live_wallet_share_pct", "f.stop_pct", "f.tp_pct", "f.backstop_pct", "f.max_hold_min"}   # DECISION 125: Strat F LIVE money settings
+              "f.live_wallet_share_pct", "f.stop_pct", "f.tp_pct", "f.backstop_pct", "f.max_hold_min",
+              "f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"}   # DECISION 125: Wide Dip LIVE money settings
 HOTLOAD_PROTECTED = {"f.enabled"}   # DECISION 125: protected, but the running desk picks it up without a restart (off switch)
 PROTECTED |= {"a.s1_enabled"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
@@ -642,6 +648,15 @@ def parse_value(spec: Spec, raw) -> object:
                 if not v or any(x <= 0 or x > 1000 for x in v):
                     raise SettingError(f"{spec.key}: each tier must be between $0 and $1,000")
                 return ",".join(f"{x:g}" for x in sorted(set(v), reverse=True))
+            if spec.key == "f.liq_tiers":                              # DECISION 127: "100000:50,75000:30,0:20"
+                try:
+                    v = sorted({(float(a.strip().lstrip("$").replace("k", "e3")), float(b.strip().lstrip("$")))
+                                for a, b in (x.split(":") for x in str(raw).split(",") if x.strip())}, reverse=True)
+                except ValueError:
+                    raise SettingError("f.liq_tiers must look like 100000:50,75000:30,0:20 (liquidity floor : ticket $)")
+                if not v or v[-1][0] != 0 or any(b <= 0 or b > 1000 or a < 0 for a, b in v):
+                    raise SettingError("f.liq_tiers: needs a 0 floor as the last tier and tickets between $0 and $1,000")
+                return ",".join(f"{a:g}:{b:g}" for a, b in v)
             if spec.key in ("gmgn.pnl_since", "strat_b.pnl_since"):
                 import pnl_since
                 if pnl_since.parse(r) is None:
