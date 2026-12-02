@@ -152,13 +152,13 @@ def test_app_shows_tonight_main_and_total_aside():
     css = (root / "web" / "app.css").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v42"' in sw
-    assert "app.js?v=38" in html and "app.css?v=38" in html
+    assert 'const V = "desk-shell-v62"' in sw
+    assert "app.js?v=55" in html and "app.css?v=38" in html
     assert "desk-shell-v35" not in sw and "v=35" not in html
     assert "function profitCard" in js and "function stratCard" in js
     assert "const t = p?.pnlTonightUsd ?? 0, tot = p?.pnlUsd ?? 0" in js
-    assert "Total ${money(tot)}" in js
-    assert js.count("Total ${money(tot)}") == 2          # Strat overview card and Wallet summary card
+    assert "${totLabel(p)} ${money(tot)}" in js and '"Since reset" : "Total"' in js
+    assert js.count("${totLabel(p)} ${money(tot)}") == 2          # Strat overview card and Wallet summary card
     assert "<div class=\"k2\">Tonight</div>" in js
     assert "Profit ${esc(sinceText(p))}" not in js        # old main label is gone
     assert "tonight ${money(p?.pnlTonightUsd ?? 0)}" not in js
@@ -172,11 +172,11 @@ def test_app_v36_header_and_size_ladder():
     js = (root / "web" / "app.js").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v42"' in sw
-    assert "app.js?v=38" in html
+    assert 'const V = "desk-shell-v62"' in sw
+    assert "app.js?v=55" in html
     assert "function bIsLive" in js and "function sizeLadder" in js and "function aIsLive" in js
-    assert "A+B LIVE (GTA)" in js and "bLiveLabel" in js
-    assert 'bOn ? bLab : "A LIVE"' in js
+    assert "A+B LIVE" not in js and "function bIsLive(b) { return false; }" in js   # DECISION 105: B retired
+    assert 'a2On ? "A + A2.0 LIVE" : "A LIVE"' in js and "Strat A2.0 (PAPER)" in js and "Strat A2.0 (LIVE)" in js   # DECISION 106
     assert "bBadge(\"LIVE\")" not in js
     assert "Strategy B is off" in js and "B is paused and places no real orders" in js
     assert "A ${bg.A.sharePct}% of wallet" in js
@@ -185,8 +185,7 @@ def test_app_v36_header_and_size_ladder():
     assert "sizeLadder(gm)" in js
     assert "b.sizeLabel" in js
     assert "function bLiveLabel" in js and "function bProfile" in js
-    assert "LIVE (GTA)" in js and "GTA profile is LIVE" in js
-    assert "A+B LIVE (GTA)" in js
+    assert "LIVE (GTA)" in js and "GTA profile is LIVE" in js   # old B render code is kept but no route reaches it (DECISION 105)
     assert "startsWith(\"LIVE\")" in js
 
 
@@ -237,8 +236,8 @@ def test_app_v36_shows_paper_a_profit():
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
     css = (root / "web" / "app.css").read_text()
-    assert 'const V = "desk-shell-v42"' in sw
-    assert "app.js?v=38" in html and "app.css?v=38" in html
+    assert 'const V = "desk-shell-v62"' in sw
+    assert "app.js?v=55" in html and "app.css?v=38" in html
     assert "function aIsPaper" in js and "function aPaperBody" in js
     assert "Strategy A · PAPER · not real money" in js
     assert "A PAPER" in js
@@ -247,7 +246,7 @@ def test_app_v36_shows_paper_a_profit():
     assert "isPaperTrade" not in js
     assert "isFomoPaperNoise" in js
     assert "These numbers are PAPER — not real money, and not the wallet." in js
-    assert "Strategy A is paper trading — its profit is not real money" in js
+    assert "Strat A is paper trading — its profit is not real money" in js
     assert "PAPER · not real money" in js
     assert ".card.paper" in css
     # paper is not treated as off
@@ -266,3 +265,43 @@ def test_account_changelog_skips_bad_json(tmp_path):
     assert all(e["key"] != "gmgn.broken_test_key" for e in acc["changeLog"])
     assert any(e["key"] == "gmgn.enabled" and e["source"] == "test-good-json" for e in acc["changeLog"])
     json.dumps(acc)   # must stay valid JSON
+
+
+def test_t603u_reset_keeps_real_all_time_beside_since_reset():
+    """t603u: A's display reset to $0 'now'; the real all-time figure is published with it and the app shows both."""
+
+    d, c, clock, t = _desk(mode="LIVE")
+    _order(c, mint=M2, status="closed", pnl_usd=-30.0, pct=-40.0, closed_at=clock.t + 50, exit_reason="stop", name="Old")
+    c.s.set("gmgn.pnl_since", pnl_since.iso(clock.t + 100), source="owner-chat t603u")
+    pa = Builder(d).build()["strat_feed.json"]["pnl"]["A"]
+    assert pa["pnlUsd"] == 0 and pa["pnlTonightUsd"] == 0 and pa["closed"] == 0
+    assert pa["allTimeUsd"] == -30.0 and pa["allTimeClosed"] == 1 and pa["allTimeLosses"] == 1
+    _order(c, mint=M3, status="closed", pnl_usd=5.0, pct=10.0, closed_at=clock.t + 150, exit_reason="trail", name="New")
+    pa = Builder(d).build()["strat_feed.json"]["pnl"]["A"]
+    assert pa["pnlUsd"] == 5.0 and pa["allTimeUsd"] == -25.0
+    js = open("web/app.js").read()
+    assert "real all-time" in js and 'totLabel(p)' in js
+
+
+def test_t604u_b2_hidden_from_app_and_pushes():
+    import webpush
+    d, c, clock, t = _desk(mode="LIVE")
+    assert c.s["strat_b2.app_visible"] is True
+    assert webpush.labelled("strat_b2", "Strat B2.0 · BTC bought (PAPER)\nx", None, c) is not None
+    c.s.set("strat_b2.app_visible", "false", source="owner-chat t604u")
+    assert webpush.labelled("strat_b2", "Strat B2.0 · BTC bought (PAPER)\nx", None, c) is None
+    a2 = webpush.labelled("gmgn", "Strat A2.0 · YEET sold\nx", "M", c)
+    assert a2 is not None and a2["cat"] == "stratb"                  # A2.0 pushes unchanged
+    st = Builder(d).build()["state.json"]
+    assert st["gmgn"]["b2Visible"] is False
+    js = open("web/app.js").read()
+    assert "b2Shown()" in js and 'data-tab=stratb2]").forEach(el => el.classList.toggle("hidden"' in js
+
+
+def test_strat_f_tab_and_live_badge():
+    """DECISION 125/126: Strat F tab ships in the PWA; the badge reads LIVE from the API, not the HTML default."""
+    html = open("web/index.html").read(); js = open("web/app.js").read()
+    assert 'href="#/strf"' in html and "Strat F" in html and 'data-tab="strf"' in html
+    assert html.index('data-tab="stra2"') < html.index('data-tab="strf"') < html.index('data-tab="stratb2"')
+    assert "el.textContent = live ? \"LIVE\"" in js or 'el.textContent = live ? "LIVE"' in js
+    assert "fEnabled" in js and "strat_f.json" in js

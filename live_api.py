@@ -26,7 +26,7 @@ ACTIVE_S = 20.0
 RATE_PER_MIN = 120              # per client IP (app polls ~30/min)
 MAX_COINS = 2
 MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,48}$")
-REL_RE = re.compile(r"^(?:agents/)?[a-z_]{1,24}$")
+REL_RE = re.compile(r"^(?:agents/)?[a-z][a-z0-9_]{0,23}$")   # t601u: digits allowed (strat_a2, strat_b2 were dropped)
 HEAVY = ("feed.json", "scanner.json", "strat_b_live.json", "agents/")   # big + churning: built only when a view wants them
 HEAVY_EVERY_S = 30.0            # ...or at least this often while the app is open (Pages-like background freshness)
 
@@ -259,7 +259,9 @@ class LiveApi:
         b = self.builder
         out = [("state.json", b.state), ("chart.json", b.chart), ("activity.json", b.activity), ("account.json", b.account),
                ("scores.json", b.scores), ("feed.json", b.feed), ("trades.json", b.trades), ("scanner.json", b.scanner_feed),
-               ("strat_b.json", b.strat_b), ("strat_b_live.json", b.strat_b_live), ("strat_feed.json", b.strat_feed)]
+               ("strat_b.json", b.strat_b), ("strat_b_live.json", b.strat_b_live), ("strat_feed.json", b.strat_feed),
+               ("strat_b2.json", b.strat_b2), ("strat_a2.json", b.strat_a2),   # t601u: A2.0 tab (was missing -> empty tab)
+               ("strat_f.json", b.strat_f)]                                  # DECISION 125: Strat F tab
         out += [(f"agents/{a}.json", (lambda a=a: b.agent(a))) for a in AGENTS]
         now = time.time()
         with self._lock:

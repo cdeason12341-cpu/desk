@@ -15,6 +15,7 @@ FEED_SRC_LIMIT = 300             # feed(): newest rows read per source table (th
 PUBLISH_TIMEOUT_S = 90
 SH_TIMEOUT_S = 45
 WAIT_IDLE_S = 45
+STALE_RUN_S = 20 * 60            # publish runs finish in ~2 min; ignore older zombies so they cannot block deploys
 PAGES_ORIGIN = "https://cdeason12341-cpu.github.io/desk"
 STALE_LIVE_S = 15 * 60
 VERIFY_AFTER_DISPATCH_S = 60
@@ -32,12 +33,16 @@ class Builder:
         files = {"state.json": self.state(), "chart.json": self.chart(), "activity.json": self.activity(),
                  "account.json": self.account(), "scores.json": self.scores(), "feed.json": self.feed(),
                  "trades.json": self.trades(), "scanner.json": self.scanner_feed()}
-        sb = self.strat_b()
-        if sb is not None:
-            files["strat_b.json"] = sb
-        sl = self.strat_b_live()
-        if sl is not None:
-            files["strat_b_live.json"] = sl
+        # DECISION 105 (owner t587u): Strategy B is retired; its tab is now Strat A2.0 (strat_a2.json)
+        a2 = self.strat_a2()
+        if a2 is not None:
+            files["strat_a2.json"] = a2
+        b2 = self.strat_b2()
+        if b2 is not None:
+            files["strat_b2.json"] = b2
+        sf = self.strat_f()                          # DECISION 125: Strat F LIVE tab
+        if sf is not None:
+            files["strat_f.json"] = sf
         files["strat_feed.json"] = self.strat_feed()
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
@@ -56,6 +61,33 @@ class Builder:
             return strat_b.scorecard(self.c)
         except Exception as e:
             self.c.error("publisher", "strat_b", str(e)[:200])
+            return None
+
+    def strat_a2(self):
+        """Strat A2.0 (tuned A, PAPER only, DECISION 105): its own file for the phone app's A2.0 tab."""
+        try:
+            import strat_a2
+            return strat_a2.scorecard(self.c)
+        except Exception as e:
+            self.c.error("publisher", "strat_a2", str(e)[:200])
+            return None
+
+    def strat_f(self):
+        """Strat F (DECISION 125): LIVE status, today's P&L (8 AM CT reset), all-time total, open/closed trades."""
+        try:
+            import strat_f
+            return strat_f.scorecard(self.c)
+        except Exception as e:
+            self.c.error("publisher", "strat_f", str(e)[:200])
+            return None
+
+    def strat_b2(self):
+        """Strat B2.0 (4H swing, PAPER only, DECISION 100): its own file for the phone app's B2.0 tab."""
+        try:
+            import strat_b2
+            return strat_b2.scorecard(self.c)
+        except Exception as e:
+            self.c.error("publisher", "strat_b2", str(e)[:200])
             return None
 
     def strat_b_live(self):
@@ -100,7 +132,7 @@ class Builder:
             return f" · {L8_SKIP_NOTE}" if mint and mint_l8_skipped(c, mint) else ""
 
         A = out["A"]
-        for o in c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND (ts>=? OR closed_at>=?) ORDER BY id DESC LIMIT 80",
+        for o in c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND (ts>=? OR closed_at>=?) AND COALESCE(a_kind,'') NOT IN ('a2','f') ORDER BY id DESC LIMIT 80",
                            (since_t, since_t)):
             nm = o["name"] or o["symbol"] or (o["mint"] or "")[:6]
             if o["status"] == "refused":
@@ -161,6 +193,29 @@ class Builder:
                             f"market cap ${(a['mc'] or 0):,.0f}" + (f" · score {a['score']}" if a["score"] is not None else ""),
                             a["mint"], a["name"], a["symbol"], tone="amber"))
                 A_paper[-1]["mode"] = "PAPER"
+        except Exception:
+            pass
+        try:                                             # DECISION 118: S1 no-chase 60s paper rows (own table)
+            for o in c.db.rows("SELECT * FROM strat_a_s1_orders WHERE ts>=? OR closed_at>=? ORDER BY id DESC LIMIT 80",
+                               (since_t, since_t)):
+                nm = o["name"] or o["symbol"] or (o["mint"] or "")[:6]
+                if o["status"] == "skipped":
+                    A_paper.append(ev(o["ts"], "skip", f"Skipped {nm}", o["why"] or "skipped", o["mint"], o["name"], o["symbol"], tone="red"))
+                elif o["status"] in ("open", "closed"):
+                    A_paper.append(ev(o["filled_at"] or o["ts"], "buy", f"Bought {nm}",
+                                      f"${(o['size_usd'] or 0):,.2f} · {(o['chg_pct'] or 0):+.1f}% vs the pass at +60s",
+                                      o["mint"], o["name"], o["symbol"], size=o["size_usd"], tone="cyan"))
+                    if o["closed_at"]:
+                        A_paper[-1]["mode"] = "PAPER"; A_paper[-1]["label"] = "PAPER · no-chase 60s"
+                        r = o["exit_reason"] or ""
+                        stop = r in ("stop", "gstop", "floor", "backstop")
+                        import strat_a_s1
+                        A_paper.append(ev(o["closed_at"], "stop" if stop else "sell", f"{'Stopped' if stop else 'Sold'} {nm}",
+                                          strat_a_s1.REASONS.get(r, r or "closed"), o["mint"], o["name"], o["symbol"],
+                                          pnl=o["pnl_usd"], pct=o["pct"], tone="green" if (o["pnl_usd"] or 0) > 0 else "red"))
+                else:
+                    continue
+                A_paper[-1]["mode"] = "PAPER"; A_paper[-1]["label"] = "PAPER · no-chase 60s"
         except Exception:
             pass
 
@@ -784,7 +839,7 @@ class Builder:
         recent = c.db.rows("SELECT * FROM gmgn_orders ORDER BY id DESC LIMIT 20")
         live_recent = c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND status NOT IN ('refused') ORDER BY id DESC LIMIT 20")
         lam = getattr(g, "_bal", (0, None))[1] if g is not None else None
-        budgets = {k: budget_view(s, c.db, k, lam, snap.get("solUsd")) for k in ("A", "B")}      # DECISION 71
+        budgets = {k: budget_view(s, c.db, k, lam, snap.get("solUsd")) for k in ("A", "B", "A2")}      # DECISION 71 / 106
         ps = paper_snapshot(s, c.db)
         paper = {k: ps[k] for k in ("bankrollUsd", "tradeUsd", "pnlUsd", "inPositionsUsd", "freeUsd")}
         paper["since"] = iso(ps["since"]) if ps["since"] else None
@@ -798,11 +853,43 @@ class Builder:
                 "ticketsUsed": n, "ticketsMax": tickets,
                 "nightSpendUsd": round(used, 2), "nightCapUsd": round(cap * tickets, 2),
                 "reserveSol": s["gmgn.sol_reserve"],
-                "paper": paper, "copy": __import__("copytrade").status(c),
-                "bMode": s["strat_b.mode"], "budgets": budgets,
+                "paper": paper, "copy": __import__("copytrade").status(c), "group": __import__("groupwatch").status(c),
+                "bMode": s["strat_b.mode"], "bEnabled": bool(s["strat_b.enabled"]), "budgets": budgets,
+                "a2Mode": s["a2.mode"], "a2Enabled": bool(s["a2.enabled"]), "fEnabled": bool(s["f.enabled"]), "fMode": s["f.mode"], "split": self._split(budgets), "b2Visible": bool(s["strat_b2.app_visible"]),
+                "lossKill": self._loss_kill(g),
                 "open": [self.gmgn_position(r) for r in open_rows],
                 "liveOrders": [self.gmgn_order(r) for r in live_recent],
                 "orders": [self.gmgn_order(r) for r in recent]}
+
+    def _split(self, budgets):
+        """DECISION 106: the live wallet split between Strat A and Strat A2.0 (A2.0 100% while A's daily stop is tripped)."""
+        s, db = self.c.s, self.c.db
+        tripped = bool(db.meta("a_kill_tripped"))
+        a, a2 = budgets.get("A") or {}, budgets.get("A2") or {}
+        if tripped:
+            note = "Strat A stopped for the day (loss limit) · A2.0 has 100% until the 8 AM CT reset"
+        else:
+            note = f"Strat A {a.get('sharePct', 0):g}% · Strat A2.0 {a2.get('sharePct', 0):g}%"
+        return {"aPct": a.get("sharePct"), "a2Pct": a2.get("sharePct"), "aStopped": tripped, "a2Live": s["a2.mode"] == "LIVE",
+                "aMaxTicketUsd": min(a.get("budgetUsd") or 0, float(s["gmgn.cap_trade_usd"])) if a.get("budgetUsd") is not None else None,
+                "a2MaxTicketUsd": min(a2.get("budgetUsd") or 0, __import__("agents.gmgn_trader", fromlist=["x"]).a2_cap_usd(s))
+                if a2.get("budgetUsd") is not None else None, "note": note}
+
+    def _loss_kill(self, g):
+        """DECISION 103: A's real-money loss kill switch, for the Strat A tab."""
+        ak = getattr(g, "akill", None) if g is not None else None
+        if ak is None:
+            return None
+        try:
+            import a_kill
+            sn = ak.snap()
+            return {"limitUsd": a_kill.limit(self.c.s), "note": ak.note(), "armed": bool(sn) and not ak.tripped(),
+                    "since": iso(sn["since"]) if sn else None, "netUsd": sn["net"] if sn else None,
+                    "realizedUsd": sn["realized"] if sn else None, "openUsd": sn["unrealized"] if sn else None,
+                    "tripped": ak.tripped(), "lastTrip": self.c.db.meta("a_kill_last_trip")}
+        except Exception as e:
+            self.c.error("publisher", "loss_kill", str(e)[:200])
+            return None
 
     BYPASS_PREFIX = "BYPASS · "
     TAG_PREFIXES = ("BYPASS · ", "OVERRIDE · ")
@@ -888,27 +975,27 @@ class Builder:
 
         def side(mode):
             pos = c.db.rows("SELECT * FROM positions WHERE mode=? ORDER BY opened_at DESC LIMIT 60", (mode,))
-            gm = c.db.rows("SELECT * FROM gmgn_orders WHERE mode=? AND status NOT IN ('refused','failed') ORDER BY id DESC LIMIT 60", (mode,))
+            gm = c.db.rows("SELECT * FROM gmgn_orders WHERE mode=? AND status NOT IN ('refused','failed') AND COALESCE(a_kind,'') NOT IN ('a2','f') ORDER BY id DESC LIMIT 60", (mode,))   # DECISION 106: A2.0 LIVE in strat_a2.json
             rows = [pos_row(p) for p in pos] + [gm_row(o) for o in gm]
             rows.sort(key=lambda r: r.get("openedAt") or r.get("t") or "", reverse=True)
             closed = [r for r in rows if not r["open"] and r.get("pnlUsd") is not None]
             since, manual, manual_wins, seed_tonight = self._pnl_baseline(mode)
             if since is None:
                 tonight_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM positions WHERE mode=? AND night=? AND status='closed'", (mode, c.night))
-                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL", (mode, c.night))
+                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f')", (mode, c.night))
                 all_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE mode=? AND status='closed'", (mode,))
-                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL", (mode,))
+                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f')", (mode,))
                 wins = sum(1 for r in closed if (r["pnlUsd"] or 0) > 0)
                 losses = sum(1 for r in closed if (r["pnlUsd"] or 0) <= 0)
             else:
                 tonight_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM positions WHERE mode=? AND night=? AND status='closed' AND closed_at>=?", (mode, c.night, since))
-                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND closed_at>=?", (mode, c.night, since))
+                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f')", (mode, c.night, since))
                 all_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE mode=? AND status='closed' AND closed_at>=?", (mode, since))
-                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=?", (mode, since))
+                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f')", (mode, since))
                 wl = c.db.one("SELECT COALESCE(SUM(CASE WHEN pnl_usd>0 THEN 1 ELSE 0 END),0) w, "
                               "COALESCE(SUM(CASE WHEN pnl_usd<=0 THEN 1 ELSE 0 END),0) l FROM ("
                               "SELECT pnl_usd FROM positions WHERE mode=? AND status='closed' AND closed_at>=? "
-                              "UNION ALL SELECT pnl_usd FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=?)",
+                              "UNION ALL SELECT pnl_usd FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f'))",
                               (mode, since, mode, since))
                 wins = int(wl["w"] or 0) + int(manual_wins or 0)
                 losses = int(wl["l"] or 0)
@@ -920,6 +1007,16 @@ class Builder:
                     "since": (__import__("pnl_since").iso(since) if (mode == "LIVE" and since is not None) else None)}
 
         real, paper = side("LIVE"), side("PAPER")
+        try:                                             # DECISION 118: Strat A PAPER = S1 no-chase 60s (own table)
+            import strat_a_s1
+            s_open, s_closed = strat_a_s1.rows_view(c)
+            if s_open or s_closed or strat_a_s1.active(c.s):
+                paper["open"] = s_open + paper["open"]
+                paper["closed"] = sorted(s_closed + paper["closed"], key=lambda r: r.get("closedAt") or r.get("openedAt") or "",
+                                         reverse=True)[:40]
+                paper["s1"] = dict(strat_a_s1.card(c), pipeline=strat_a_s1.pipeline(c))
+        except Exception as e:
+            c.error("publisher", "s1 trades", str(e)[:200])
         paper["bypassOn"] = bool(c.s["analyst.paper_bypass"])
         paper["bypassCount"] = sum(1 for r in paper["open"] + paper["closed"] if r["tag"] == "BYPASS")
         paper["overrideCount"] = sum(1 for r in paper["open"] + paper["closed"] if r["tag"] == "OVERRIDE")
@@ -941,6 +1038,10 @@ def _a_label(s, o):
     if k == "copy":                                  # DECISION 93: 'LIVE · copying 9s4ji' once A copies live
         import copytrade
         return copytrade.label(s, o.get("mode") or "PAPER")
+    if k == "a2":                                    # DECISION 106
+        return "Strat A2.0 · LIVE"
+    if k == "f":                                     # DECISION 125
+        return "Strat F · LIVE"
     if (o.get("mode") or "") != "PAPER":
         return "LIVE · small" if k == "small" else "LIVE"
     return "PAPER · small" if k == "small" else "PAPER"
@@ -1010,8 +1111,18 @@ class Publisher:
         t0 = time.time()
         while True:
             self.c.hb("publisher", f"wait_idle count={self.count}")
-            out = await self.sh("gh", "run", "list", "-R", REPO, "--workflow", "publish.yml", "--limit", "3", "--json", "status")
-            if all(r["status"] == "completed" for r in json.loads(out)):
+            out = await self.sh("gh", "run", "list", "-R", REPO, "--workflow", "publish.yml", "--limit", "5", "--json", "status,createdAt,databaseId")
+            blocking = []
+            for r in json.loads(out):
+                if r.get("status") == "completed":
+                    continue
+                created = self._parse_ts(r.get("createdAt"))
+                age = (time.time() - created) if created else 0
+                if created and age >= STALE_RUN_S:
+                    self.log.info(f"{iso()}\tdeploy ignore stale run\tid={r.get('databaseId')}\tstatus={r.get('status')}\tageS={int(age)}")
+                    continue
+                blocking.append(r)
+            if not blocking:
                 return True
             if time.time() - t0 >= max_s:
                 return False

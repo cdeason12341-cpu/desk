@@ -1065,3 +1065,516 @@ Owner: "Its 5 dollar trades so turn that liquidity check off for 30 mins and let
 - A's LIVE $5 small trades still run every other auditor layer and the Jupiter can-it-sell check. Each logs
   `small LP …` and its quote carries `LP X% locked (UNLOCKED)` when the lock is below 99%.
 - `auditor.min_lp_locked_pct` set 99 → 0 on the droplet (hot-loaded, no restart); revert to 99 after 30 minutes.
+
+## 98. Strategy B PAPER break-even exit + new-floor buy-back loop (owner 2026-11-27 5:16, 5:18, 5:19 PM CT)
+
+Owner: "if the coin drops to where I bought it or 5 percent below it sells but if the coin is still very volatile and
+moving it buys back in after it falls lower than my origional buy in to get a better position and that repeats";
+5:19 PM CT: "But it let's it hit the new floor before buying in." Built PAPER only while all buying is off.
+
+- New module `strat_b_loop.py`, wired into StratB (exit_check, tick, _buy, _sell). Applies to `mode='PAPER'` rows only;
+  LIVE rows are never touched and there is no live switch. No GMGN call (rate gate untouched), no keys; prices come from
+  the DexScreener call B already makes each tick (watched mints are added to the same batched call).
+- Exit: once up +`strat_b.loop_lock_pct` (3%) over the paper fill, sell back at the fill ("break-even"); always sell at
+  -`strat_b.loop_stop_pct` (5%) ("break-even stop -5%"). The profile's own exits still apply; first one wins.
+  On B's research paper fills a break-even sale nets about -8% of the ticket and the -5% stop about -13%.
+- Buy-back after an exit at or under the fill: post-sell low >= `loop_dip_pct` (12%) under the last entry, no lower low
+  for `loop_floor_hold_s` (120s) (a lower low restarts the clock), bounce `loop_floor_bounce_pct` (+5%) but no more than
+  `loop_floor_chase_pct` (+8%) off the low, price `loop_better_pct` (5%) under the last entry, and still active:
+  `loop_active_window_s` (300s) range >= `loop_min_range_pct` (10%), m5 txns >= `loop_min_tx_m5` (30), m5 volume
+  >= `loop_min_vol_m5_usd` ($1,000), buys >= `loop_min_buy_ratio` (0.40) of m5 txns. A buy-back is a new PAPER row
+  (`reason='re-entry'`), never bigger than the first leg, through B's paper can_buy; the same exits apply to it.
+- Guardrails: `loop_max_reentries` (3) per coin; abandon at -`loop_hard_floor_pct` (40%) from the FIRST entry,
+  liquidity down `loop_max_liq_drop_pct` (50%), activity dead for `loop_dead_s` (180s), `loop_watch_min` (60) min without
+  a floor, or B not enabled on PAPER. Chains are kept in table `strat_b_loop`.
+- Pushes (Telegram + phone, already labelled): "Strat B sold at break-even · PAPER", "Strat B sold at -5% (break-even
+  stop) · PAPER", "Strat B bought back in · PAPER", "Strat B stopped buying back X · PAPER".
+- `strat_b.loop_enabled` defaults False in code; set True on the droplet (paper only). B itself stays off / LIVE mode, so
+  nothing runs until B runs on PAPER. Replay: `scripts/loop_replay.py` over GeckoTerminal 1-minute candles.
+- 2026-11-29 4:02 PM CT (owner "Yes"): `strat_b.loop_stop_pct` 5 -> 15 and new `strat_b.loop_stop_grace_s` (120s): the
+  loop's break-even exits do not fire in the first 120s after a paper buy. The profile's own exits checked first still
+  fire in the grace window (research -50% stop, liquidity pulled < 20% of entry, time stops). Code defaults now 15 / 120.
+  Replay fix: a leg closed on a non-loop exit was also marked again at end of data (double count); earlier replay
+  totals were wrong.
+
+## 99. Strategy A LIVE break-even exit + new-floor buy-back loop, $20 A tickets (owner 2026-11-29 4:03 PM CT t558u, re-confirmed 4:14 PM CT t564u)
+
+Owner: "Put that on a thats what I meant" -> "Run A live with real money with the loop"; re-confirmed after the corrected
+replay (loop -$28.34 vs B's normal rules -$20.55 over 17 coins): "Yes a live with real money".
+- New module `a_loop.py` (table `a_loop`), owned by GmgnTrader as `aloop` (never `loop`: that is the watcher coroutine).
+  Applies to A's own LIVE scanner rows only (no copy / group / small rows, never an adopted manual buy, so DEXDATA
+  is never touched). Reuses strat_b_loop's pure `activity`/`evaluate` rules through a key adapter (gmgn.loop_*).
+- Exit, checked in `trail_once` on the fast pool price and sold through `desk_sell` -> `safe_sell` (no 2nd sell, never with
+  0 held, nothing while the GMGN gate is closed): -`gmgn.loop_hard_floor_pct` (40%) always; after
+  `gmgn.loop_stop_grace_s` (120s) from the fill, -`gmgn.loop_stop_pct` (15%) or back to the on-chain entry after
+  +`gmgn.loop_lock_pct` (3%). A's own exits (server stop -50%, desk trail, liquidity pulled) are unchanged.
+- Buy-back after any A exit at or under the entry: B's new-floor rules with gmgn.loop_* values, through A's real buy path
+  (`on_pass(loop=...)` -> `_on_pass` -> `live_buy`): A's 50% share, 0.005 SOL reserve, every cap check, the GMGN gate,
+  the B-holds-it guard. Skips the one-buy-per-night / approval / dip steps (the loop refuses itself over
+  `gmgn.approve_above_mc_usd`). Never above the first leg. Max `gmgn.loop_max_reentries` (3); abandon on hard floor,
+  liquidity -50%, activity dead, 60 min watch, failed/unknown buy, 3 refusals, or A not LIVE on its scanner profile.
+  Watching uses one batched DexScreener call per `gmgn.loop_poll_s` (10s), heartbeat `gmgn_loop`.
+- `gmgn.a_trade_usd` (0 = old cap ladder): A's scanner ticket top, set 20 (owner 2026-11-25: A buys B's amounts).
+  Caps unchanged (gmgn.cap_trade_usd 50). Both new keys are PROTECTED.
+- Pushes: "Strat A sold at break-even" / "Strat A sold at -15% (loop stop)" / "Strat A sold at the -40% loop floor",
+  "Strat A bought back in", "Strat A stopped buying back X", all marked live.
+- The old DECISION 46 re-entry (off) never arms on a coin the loop is watching. Tests: tests/test_a_loop.py.
+
+## 100. Strat B2.0: separate 4H swing strategy on BTC / ETH / SOL, PAPER only; Strategy B snapshot + restore (owner 2026-11-29 4:09 PM CT t560u, changed 4:14 PM CT)
+
+Owner 4:09 PM CT: "Save b origional and create this in strat bs place" (attached 4H swing spec). 4:14 PM CT change of
+plan: do NOT replace Strategy B; build it as a separate strategy "Strat B2.0", own module, own settings, own wallet-share
+accounting, PAPER, own phone tab "B2.0", alerts headed "Strat B2.0". Strategy B is left exactly as it was (PAPER,
+enabled, research profile, loop -15% stop / 120s grace); nothing in strat_b*.py or strat_b.* settings was changed.
+
+- **B snapshot**: `data/strat_b_original_20261129_1611/` = every strat_b.* setting (`strat_b_settings.json`), copies of
+  strat_b*.py, config.py, main.py, publisher.py, live_api.py, tests/test_strat_b*.py, web/app.js + index.html
+  (`code/`, `SHA256SUMS`), and a full `desk_backup.db`. Restore: `scripts/restore_strat_b_original.py` (dry run),
+  `--apply` (settings, force=True, desk.db backup first), `--restart`, `--files` (copy the saved strat_b*.py back).
+- **Code**: `b2_rules.py` (pure rules + FOMC/CPI/jobs calendar 2024-12..2027-12, shared with the backtest),
+  `strat_b2.py` (StratB2 loop, job + heartbeat `strat_b2`, tables `strat_b2_orders` / `strat_b2_evals`, scorecard ->
+  `strat_b2.json`), `scripts/b2_backtest.py`, `tests/test_strat_b2.py`. Hooks: main.py (job), publisher.py + live_api.py
+  (`strat_b2.json`), notif_label.py ("Strat B2.0" label), webpush.py (B2.0 pushes use the Strategy B category, open
+  `#/stratb2`), web/ (B2.0 tab, sw cache v43), config.py (`strat_b2.*`, chat prefix "b2 ...", no bare-name aliases).
+- **Rules** (on each closed 4H candle, ~60s after close, UTC 00/04/08/12/16/20): long when close > EMA200 and EMA50 >
+  EMA200, a low touched the 21 EMA in the last 3 candles and the close is back above it, RSI(14) crosses up through 42,
+  volume >= 1.2x the prior-20 average, OKX perp funding <= +0.05%/8h (unknown = no trade), sentiment not BEARISH.
+  REGIME PAUSE (no entries) within ±2h of FOMC 2:00 PM ET / CPI 8:30 AM ET / jobs report 8:30 AM ET, on a major/critical
+  Solana or Coinbase status incident, or while the breaker is tripped. Short mirror = ALLOW_SHORT, information only.
+  Stop entry - 1.5x ATR(14); TP1 at 2R sells 50% and moves the stop to break-even; TP2 = rest on a 4H close < EMA21.
+  Stops / TP1 checked every 60s against the Binance ticker. Breaker: paper equity down >= 4.5% from its 24h peak ->
+  no new entries for 24h (open positions keep their stops).
+- **Sizing / wallet share**: size = equity x 1.5% / stop%, capped at min(strat_b2.max_trade_usd 50, gmgn.cap_trade_usd,
+  strat_b.trade_usd) and at B2.0's reference share (strat_b2.share_pct 50% of wallet USD after gmgn.sol_reserve, read
+  from A's cached wallet snapshot; reserves nothing, A/B split unchanged). Paper equity = that reference at the first
+  evaluation (meta strat_b2.base_usd) + paper P&L. Fees+slippage 0.1%/side (Jupiter-route assumption).
+- **Data**: data-api.binance.vision (spot klines + ticker; api.binance.com, Binance futures and Bybit return 451/403 from
+  the droplet), OKX public funding, alternative.me Fear & Greed (<=25 BEARISH, >=60 BULLISH), statuspage JSON.
+  No X sentiment, no news feed. Solana tokens if ever live: SOL, cbBTC `cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij`,
+  Wormhole WETH `7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs` (Jupiter 0.7 SOL round trip -0.02% / -0.04%).
+- **Safety**: no order code (never signs, never calls GMGN, no FOMO). strat_b2.mode LIVE is refused (signals logged,
+  nothing opens). strat_b2.mode / max_trade_usd (hi 50) / share_pct are PROTECTED.
+- **Backtest** (2024-11-29..2026-11-29, $100 reference, $50 cap, 0.1%/side): 15 trades, 2 wins (13.3%), -7.62%, max DD
+  12.57%, 0 breaker trips, 11 of 16 signals cap-bound. Uncapped -4.08% / DD 14.05%; at 1%/side fees -19.48%.
+
+## 101. Strat B = 15m breakout on BTC / ETH (SOL logged), LIVE with B's half of the wallet (owner 2026-11-29 4:20 PM CT t566u, LIVE 4:34 PM CT t574u)
+
+Owner: "Build that in place of strategy b" (the 15-minute breakout plan with the changes accepted in t565u), then
+"Fuck it run b live right of the start with half the wallet." t574u supersedes t570u (paper full access) and t571u
+(A full wallet): the wallet split stays 50/50 (gmgn.live_wallet_share_pct 50, strat_b.live_wallet_share_pct 50,
+0.005 SOL reserve); it was never changed. If B goes back to PAPER, A's share stays 50% until the owner says otherwise.
+- Saved first: data/strat_b_original_20261129_1611/ (B2.0 worker's snapshot) and data/strat_b_pre_breakout_20261129_1624/
+  (settings JSON with every strat_b.* key incl. loop_*, strat_b*.py + shared files, full desk.db backup). Restore:
+  `data/strat_b_original_20261129_1611/restore.sh` (= scripts/restore_strat_b.py) writes every saved strat_b.* setting
+  back (profile research, loop on, mode PAPER) and then `systemctl restart desk`. No code files are touched by default.
+  DB backup before going LIVE: data/desk_backup_pre_bo_live_20261129_1649.db.
+- New modules: bo_rules.py (pure rules), strat_b_bo.py (runtime, heartbeat strat_b_bo, log logs/strat_b_bo.log, tables
+  strat_b_bo_pos / strat_b_bo_evals), scripts/bo_backtest.py, tests/test_strat_b_bo.py. Gated on
+  strat_b.profile == 'breakout': strat_b.py then takes no meme coins (offer / watch off) and never manages breakout rows;
+  BLive.once never runs meme exits, early-stop promotion or meme settle on them (BLive.sell / check_closed are reused).
+  strat_b_loop.py is untouched; strat_b.loop_enabled set False (A's loop uses gmgn.loop_* only).
+- Rules: 1H close > 1H EMA50; 15m close above the prior 4h high on >= 1.5x 20-bar volume with RSI 55-72; entry only
+  after a retest of the level holds (4 bars); 13:00-17:00 UTC; stop 1.75x ATR(14) (1.5-2 allowed); TP1 1.5R sells 50%
+  and moves the stop to break-even; rest TP2 3R or a 15m close under the 21 EMA; 6h time stop; TP1 move must be >= 3.5x
+  the round-trip cost; max 3 trades a UTC day; stop for the day after 2 losses in a row; -3% day halts 24h; FOMC / CPI /
+  NFP +-30 min (b2_rules calendar); funding > 0.06%/8h; news / exploit veto (Solana + Coinbase status pages, DeFiLlama
+  hacks 48h, Cointelegraph + Decrypt headlines 6h). Every feed fails closed. Shorts are logged as information only.
+- Data: Binance public klines/ticker (data-api.binance.vision), Coinbase fallback. Funding: Binance / Bybit refuse the
+  droplet (451 / 403), so OKX public funding is what answers. Costs: Jupiter lite-api round-trip quote + GMGN fee x2 +
+  priority/tip x2 + token-account rent.
+- Base asset: B's share stays in SOL. LIVE buys cbBTC (cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij) and Wormhole WETH
+  (7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs) with SOL via GMGN; long SOL needs no trade. Chain P&L is in SOL terms.
+- LIVE path: A's signed GMGN client; check_caps(strategy='B') (50% share, reserve, gmgn.cap_trade_usd 50, B's slots);
+  size = 1% of B's real share / stop distance, capped at strat_b.trade_usd 50 and gmgn.cap_trade_usd 50 and what the
+  share pays after fee + rent; GMGN server-side loss_stop at the ATR stop on every buy (repair stop or market sell if
+  missing); TP1 = GMGN sell input_amount_bps 5000; break-even / TP2 / EMA / time stop = BLive.sell; GMGN rate gate on
+  every call. Caps not raised. strat_b.mode PAPER -> LIVE (force, owner-chat t574u).
+- Backtest (12 months 15m, long only): low-cost (Jupiter) paper sizing 159 trades, 36.5% wins, -25.7%, max DD 26.6%.
+  With GMGN's 1% fee each way the 3.5x cost rule blocks every setup (0 trades in 12 months), so LIVE B is expected to
+  sit out almost always.
+
+## 102. Strat B back to PAPER; breakout retuned from backtests to 1H bars, 4H trend, trailing exit (owner 2026-11-29 5:34 PM CT t576u)
+- Owner: "Switch b to paper and run backtests and make changes till you see a diffrence." strat_b.mode LIVE -> PAPER
+  (force, owner-chat t576u, change_log 221, backup data/desk_backup_pre_b_paper_20261129_1735.db). Paper sizes against the
+  full paper bankroll with no wallet-share / $50 caps (t570u); LIVE keeps its caps. LIVE refuses entries while
+  bo_exit=trail (the trailing exit has no GMGN path yet).
+- Research (Binance 15m klines 2024-09..2026-11, long only, $1,000 paper, no leverage across pairs): train = first ~8
+  months of the last year, out-of-sample test = last ~4 months, plus the prior year (never used to pick) and a 60-day
+  walk-forward. Single changes on the 15m rules (4H EMA200 / 1D regime, 2-3x volume, ATR percentile, 1.5-3 ATR stops,
+  TP structures, retest on / off, 8-24h ranges, sessions, BTC filter for alts, time stops, trailing after TP1, fewer
+  pairs) only cut trade count; none was positive in train, test and prior year. What changed the result: 1H execution
+  bars + the trend from 4H candles + no fixed targets / time stop, a 3x ATR trailing stop from entry.
+- Result (Jupiter-level costs 0.05%/side + $0.04): baseline train -9.8% / test -12.9% / prior year -14.4%; variant
+  +3.1% / +22.5% / +11.9% (pf 1.10 / 2.58 / 1.20, max DD 10.0 / 5.7 / 12.8%). 864-setting neighbourhood: 100% positive
+  in test, 73% in the prior year, 12% in train. Walk-forward re-picking from that grid every 60 days: +2.4% over 18
+  months vs baseline -23.7%. Profits come from a few long trend trades (without the top 3 trades each window is
+  negative). GMGN-level costs (1%/side + $0.32): the cost rule blocks every trade; with the rule off the variant loses
+  52-70% a year. Funding and news vetoes were not replayed.
+- Settings (force, owner-chat t576u): bo_tf 15m->1h, bo_trend_tf 1h->4h, bo_exit targets->trail, bo_trail_atr 3,
+  bo_range_bars 16->12 (12h), bo_retest_bars 4->3, bo_atr_mult 1.75->2.0, bo_session 13-17 -> 0-24 UTC. Unchanged:
+  vol 1.5x, RSI 55-72, 1% risk, 3 trades/day, 2-loss stop, -3% day halt, cost rule 3.5x, event / funding / news vetoes.
+- Code: bo_rules.py (group(), bar_s / trend_s, trailing exit), strat_b_bo.py (1H klines, trail at each bar close, paper
+  cash limit, labels), config.py (4 keys), strat_b.py label, web/app.js labels, sw v45, scripts/bo_backtest.py
+  (--compare, VARIANT, cash limit), tests (6 new). Restore the 15m rules: set the 9 settings back (snapshot
+  data/strat_b_pre_d102_*/strat_b_settings.json) and restart; code stays compatible (defaults = the 15m plan).
+
+## 103. Strat B breakout LIVE with the trailing exit on B's 50% share (owner 2026-11-29 6:04 PM CT t577u "Put it live on b")
+- strat_b.mode PAPER -> LIVE (force, owner-chat t577u). Same DECISION 102 rules (1H bars, 4H EMA50 trend, 2x ATR first
+  stop, 3x ATR trail from entry, no targets / time stop). Caps unchanged (strat_b.trade_usd 50, gmgn.cap_trade_usd 50),
+  B's 50% share after the 0.005 SOL reserve, cost rule 3.5x unchanged. Base stays SOL: cbBTC / WETH bought with SOL,
+  SOL setups logged only.
+- LIVE trail: the GMGN buy carries a loss_stop at the initial ATR stop (if no server-side stop can be found or created,
+  market sell + alert, as before). It is never moved (GMGN 400s on editing a buy's condition_orders); it is the disaster
+  backstop. The desk raises the trail at each closed 1H bar (highest close - 3x ATR, never lower) and sells through
+  BLive.sell (rate gate, one sell per row, GMGN strategies cancelled after the sell) when the 15s Binance price check is
+  at or under it - the backtest's rule (trail set at the close, hit intrabar). Close and P&L from the chain.
+- Removed the DECISION 102 guard that refused LIVE entries with bo_exit=trail. Tests: 4 new LIVE mock tests.
+
+## DECISION 103 — Strat A real-money loss kill switch (owner 2026-11-30 11:46 AM CT, t585u; armed under t587u)
+- gmgn.a_max_loss_usd (protected, 0 = off; set to 20). a_kill.py, checked every A watcher tick and before every A LIVE buy.
+- Counter starts when A is first seen LIVE with the switch armed (meta a_kill_since) and is cleared whenever A is not
+  LIVE, so each switch-on starts at $0 (last night's -$20.79 does not count). A restart while LIVE keeps the counter.
+- net = realized pnl_usd (chain SOL in/out, fees included) of A's LIVE rows (not copy / group) opened since the start
+  + mark-to-market of A's open LIVE rows. At net <= -$20: meta a_kill_tripped, gmgn.mode -> PAPER (force, source
+  "a-loss-kill (owner-chat t585u)"), "Strat A stopped: hit the -$20 real-money loss limit" alert. Open LIVE positions
+  are not dumped: they keep the GMGN server-side stop + desk loop stop / floor / trail (those run on LIVE rows whatever
+  gmgn.mode says). Headroom: an A LIVE ticket is shrunk so open tickets at the -15% loop stop fit under the limit, and
+  refused when under gmgn.min_trade_usd. Slippage past the stop can still carry the total a few dollars past -$20.
+- Supersedes scripts/a_loss_kill.py (Nov 25 one-shot timer, disabled; it would have failed: "copy.wallet can't be empty").
+- Startup line (desk start ... losskill=...), gmgn heartbeat, Telegram status and the Strat A tab show the state.
+
+## DECISION 104 — Stop-loss audit of A's 4 LIVE loop trades (Nov 29-30) + quick-exit options + realistic paper costs
+- Audit: every desk sell fired on the first price tick after the trigger (fast pool feed, 1.5s); the GMGN server-side
+  stop existed on all 4 but sat at -50% (grace stop; trades closed before the 5-min grace ended). Losses ran past -15%
+  because the 120s loop grace only allows the -40% floor (Bian -26% and SHILLR -22% at grace end) and the sells filled
+  3-9% under the trigger price (fee + slippage). No buy-backs happened (each chain hit the -40% from-first-entry floor).
+- Fix: cancel-exits log line after a loop / desk sell was mislabelled "surge top" (now "exit sell"). No order-logic bug.
+- New optional A loop exits (0 = off, A unchanged): gmgn.loop_tp_pct, gmgn.loop_stale_min + gmgn.loop_stale_gain_pct,
+  gmgn.loop_max_hold_min. A's PAPER scanner rows now run the same loop exits as LIVE. gmgn.paper_slip_pct (0 = old
+  paper math; >0 adds slippage each way + priority fee and tip).
+
+## DECISION 105 — Strategy B retired; Strat A2.0 in its slot (owner 2026-11-30 12:02 PM CT, t587u; app t589u / t590u)
+- B (breakout, was LIVE, no open positions) -> strat_b.enabled=false, strat_b.mode=PAPER. Code kept; settings
+  snapshot in data/strat_b_retired_20261130/. strat_b.json / strat_b_live.json are no longer published.
+- Strat A2.0 (strat_a2.py, a2.* settings, table strat_a2_orders, kind strat_a2, label "Strat A2.0"), PAPER only:
+  same scanner passes as A (executor), entries need DexScreener m5 >= -5% and liquidity >= $12k, $50 paper tickets,
+  max 4 open; exits -40% floor any time, -15% stop after 120s, trail armed at +20% selling 15% under the peak (never
+  under +5%), 15-min max hold, no buy-backs. Paper costs: 2% slippage each way + 1% fee each way + priority fee + tip.
+- Backtest (scripts/a2_backtest/, GeckoTerminal 1-min candles for 298 of A's real signals Nov 15-30, 60/40 time split,
+  calibrated costs): A as-is held-out 143 trades, 18% wins, -$892; A2.0 held-out 30 trades, 47% wins, +$137,
+  avg hold 5.8 min, max drawdown $56. Selection on the in-sample part only. Small sample; paper only.
+- App: Strat A2.0 tab replaces Strat B (old B routes open it), Wallet shows Strat A (LIVE) + Strat A2.0 (PAPER) + B2.0
+  (PAPER) cards, B split / B cards removed, shell v46, app.js v39. Original Strategy A unchanged, gmgn.mode LIVE (t587u).
+
+## DECISION 106 — Strat A2.0 LIVE, A/A2.0 50/50 split, A's $20 loss limit becomes a daily stop (owner 2026-11-30 12:29 PM CT, t591u)
+Owner: "Yeah let's do a2.0 on real money and a on real money if a goes down more that 20 dollars it shuts off for the day and the whole wallet goes to a2.0".
+- a2.mode LIVE (force, source owner-chat t591u). A2.0 LIVE buys go through `GmgnTrader.a2_buy` → A's `live_buy` (same lock, check_caps,
+  GMGN rate gate, signed swap, settle, chain close / P&L, `safe_sell` one-sell guard). Rows are gmgn_orders `a_kind='a2'`, `no_surge=1`,
+  `exits_phase=NULL` (never promoted to A's server trail). Server-side backstop: GMGN loss_stop at -a2.floor_pct (40%). The desk sells
+  on `strat_a2.exit_check` (-15% stop after 120 s, -40% floor, trail +20%/15% with +5% floor, 15 min max hold) in `trail_once` via `desk_sell`
+  (reasons "a2 stop/floor/trail/max hold"). Size = min(a2.trade_usd $50, gmgn.cap_trade_usd $50, A2.0 budget, pool cap) via pick_size.
+  Skips coins over gmgn.approve_above_mc_usd (no approval flow for A2.0). Pushes on A2.0 rows read "Strat A2.0 … · LIVE" (kind strat_a2).
+- One coin, one strategy: the executor runs A2.0's handler first when A2.0 is LIVE, then A's on_pass; any ACTIVE gmgn_orders row on a
+  mint blocks the other, and A2.0 skips a coin A (or A2.0) already traded that night. A's existing one-buy-per-coin-per-night rule
+  skips coins A2.0 traded. So when both want the same coin, A2.0 gets it.
+- Budget: new protected `a2.live_wallet_share_pct`=50 (A keeps gmgn.live_wallet_share_pct=50). `budget_lamports` counts every other
+  strategy's open cost; avail never exceeds on-chain free SOL (minus 0.005 reserve and in-flight buys), and buys are serialized by the
+  trader lock, so the same SOL can't be spent twice. `share_pct`: while meta a_kill_tripped is set, A=0% and A2=100%.
+- A's loss limit (gmgn.a_max_loss_usd $20) is daily: on trip A stays gmgn.mode LIVE, every A buy is refused, "Strat A stopped for the day"
+  + "Desk wallet handoff" alerts. Open A positions keep their stops (no force-sell). At the 8 AM CT night change (`ctx.night`) the trip is
+  archived, the counter restarts at $0, "Strat A resumed LIVE" + "Desk wallet split back to 50/50" alerts. The counter also restarts each
+  night without a trip. A2.0 rows never count toward A's limit. A2.0 has NO loss limit (risk accepted by owner instruction).
+- App: A2.0 tab shows LIVE real-money P&L (strat_a2.json `live`, from gmgn_orders a2 rows, chain P&L) above the paper history; Wallet tab
+  shows the A / A2.0 split, max tickets, A's daily-stop state. A's trades.json real side, strat_feed A and pnl_since.a_live exclude a2 rows.
+
+## DECISION 107 — Strat A relaunch with a falling filter and a $20 first ticket; A2.0 scanner steps (owner 2026-11-30 3:34 PM CT, t593u / t594u)
+Owner t593u: "Yeah make that change to a and send it back live until it loses 20" (after ALLIN: bought at m5 -48%, rugged, -$49.50; A's
+daily stop tripped at 1:51 PM CT at -$51.35).
+- `gmgn.a_max_m5_drop_pct`=5 (protected, 0 = off): A LIVE fresh entries (not loop buy-backs / re-entries) fetch DexScreener m5 with
+  A2.0's `strat_a2.m5_of` and skip when `strat_a2.falling` says m5 < -5%. No m5 data = skip (real money, fail closed).
+- `gmgn.a_first_trade_usd`=20 (protected, 0 = off): while A has no LIVE buy since the loss counter started (8 AM CT reset or a relaunch),
+  A's ticket is capped at $20 (sizing in _on_pass, enforced again in live_buy). After that, headroom sizing as before, up to the $50 cap.
+- Relaunch: meta `a_kill_relaunch` = source; the desk's next AKill.check() archives the trip, restarts the counter at $0 from now,
+  split back to 50/50, alerts "Strat A resumed LIVE…" + "Desk wallet split back to 50/50…". Daily $20 stop, A2.0 100% handoff and
+  8 AM reset unchanged. Heartbeat/startup note shows `m5filter=-5% firstcap=$20 pending|used`.
+- t594u ("Update app so I can see scanner steps on 2.0"): strat_a2.json `pipeline` = per coin tonight: Scanner / Auditor / Analyst
+  (time, score), A2.0 filters (m5, liquidity, market cap for LIVE, not traded or held), result + reason. A2.0 tab section
+  "A2.0 scanner steps tonight". One push per coin per night "Strat A2.0 · <coin> passed the scanner, audit and analyst (score N) ·
+  bought|skipped: reason" via stage_pings (kind stage_a2: Telegram follows alerts.stage_pings, phone follows the Pipeline toggle, own tag).
+  Fix: labelled "Strat A2.0 …" trade pushes now use the Strat A2.0 category (were landing in Alerts); A2.0 alerts stay in Alerts.
+
+## DECISION 108 — Exit-price speed after YEET (owner 2026-11-30 4:00 PM CT "Yeah try it" t596u; 4:06 PM CT t597u "What is the fastest price checks we can have")
+- YEET (A2.0 LIVE, $50): peak +91.5%, trail line ~+63%, sold +20.9% (+$9.69). Trail math correct; the desk had no usable exit
+  price for ~60 s+ while the coin fell through the line (21:40-21:41 UTC). Cause: exit getMultipleAccounts shared the 4-slot RPC
+  semaphore (unbounded wait) with the scanner's slow getProgramAccounts during 429s, RPC backoff could climb to 60 s, and a
+  no-price gap was silent.
+- Fixes: net.rpc_exit = own 2-slot RPC lane (fastprice pool reads + token_balance); RPC 429 backoff max 60 s -> 15 s;
+  "NO exit price #id for Ns" / "exit price back" log; A2.0 LIVE "a2 px" sample log every 5 s; strat_a2 pipeline query by night.
+- Push feed: fastprice.ws_loop subscribes (accountSubscribe, confirmed) to the pool accounts of open LIVE positions on the RPC
+  websocket; pushed state is priced locally (no RPC call) while < 3 s old; the exit watcher then ticks every risk.ws_tick_s (0.5 s);
+  HTTP polling every risk.fast_poll_s stays the fallback. Pool spec resolution still checks DexScreener / Jupiter.
+  Settings (owner-chat t597u): risk.pool_ws false -> true; risk.fast_poll_s 1.5 -> 1.0.
+- Exit-rule variants backtested (faster fills above +30%, tiered floors, 50%/33% partial at +50/+75%, combos, trail 20%): none clearly
+  beat current out-of-sample without cutting the biggest winner or in-sample; no exit-rule change.
+- Undo: risk.pool_ws false; risk.fast_poll_s 1.5; code tar data/code_backup_pre_exit_speed_20261130_1611 (DB: data/desk_backup_pre_exit_speed_20261130_1611.db)/code.tar.
+
+## DECISION 109 — A2.0 tab empty in the app (owner 2026-11-30 4:22 PM CT, t601u "Nothing shows up for 2.0 in the app")
+- Cause (two parts): live_api's file-name filter REL_RE was [a-z_] only, so the phone's requests for strat_a2 / strat_b2 were
+  silently dropped; and live_api.parts() never built strat_a2.json. Background: the app reads its light files from the droplet live API (DECISION 75) and only falls back to Pages when that fails.
+  live_api.parts() never built strat_a2.json (DECISION 105 put A2.0 in strat_a2.json but only the Pages publisher wrote it), so
+  the phone never had the file and the tab said "Strat A2.0 hasn't published yet". The Pages copy was complete.
+- Fix: live_api serves strat_a2.json; indexes scans/audits/analyses(mint, ts) cut strat_a2 build 1.23 s -> 0.014 s (it now runs
+  every 2 s on the live path); app reads a light file once from Pages if the droplet doesn't send it. App v42, shell v49.
+- Found while checking: the desk process sat at ~92% CPU with the event loop blocked for 30-50 s stretches (all heartbeats
+  frozen; A2.0 #414 price samples stopped). py-spy: 80% of main-thread time in Scanner.runners(), an unindexed scan of the
+  60k-row coins table (0.09 s) called once PER COIN in the room (~980 coins) = ~90 s of blocking per scanner poll. This also
+  explains exit ticks going missing (YEET, DECISION 108). Fix: runners() once per poll (plus coins that turn runner in that
+  poll), index coins(runner, first_seen), and a yield every 20 coins.
+
+## DECISION 110 — Strat A profit display reset; B2.0 off the app (owner 2026-11-30 4:39 PM CT t603u "reset a profit cause it looks terrible lol"; 4:40 PM CT t604u "take b 2.0 off the app for now")
+- A: gmgn.pnl_since (DECISION 72 display baseline) moved from 2026-11-20T23:34:13Z to 2026-11-30T22:43:33Z. A's tonight P&L,
+  "Since reset" total, wins/losses and the Wallet A card count only closes after it. Nothing deleted; earlier trades stay under
+  "Before the reset". strat_feed pnl.A now also carries allTimeUsd / allTimeClosed / allTimeWins / allTimeLosses (the real
+  all-time A LIVE figure) and the app prints "real all-time $X" beside the since-reset total. Display only: the 8 AM night, A's
+  $20 loss kill (a_kill SINCE), caps and sizing don't read it. A2.0 / B2.0 unchanged.
+- B2.0: new strat_b2.app_visible (default true) set false: the B2.0 tab and Wallet card are hidden, #/stratb2 opens the Wallet,
+  B2.0 phone pushes are dropped (Telegram and the night report keep it). B2.0 keeps running on PAPER. App v43, shell v50.
+- Undo: settings gmgn.pnl_since 2026-11-20T23:34:13Z (or ""), strat_b2.app_visible true.
+
+## DECISION 111 — Strat A to PAPER; Strat A2.0 LIVE with the whole wallet and a tiered ticket (owner 2026-11-30 5:17 PM CT, t609u "Run a on paper and increase 2.0 buy amount to 100 if wallet can support then 75 then 50 then whatever the wallet can support")
+- gmgn.mode LIVE -> PAPER (A trades its paper bankroll, never the wallet; its $20 loss kill goes to standby on PAPER and
+  clears its counter; copy / group / loop LIVE buys all require gmgn.mode LIVE). A2.0's LIVE path checks a2.mode only.
+- Wallet: gmgn.live_wallet_share_pct 50 -> 0, a2.live_wallet_share_pct 50 -> 100, gmgn.sol_reserve 0.005 kept. The 8 AM
+  reset and the A-trip handoff read these keys, so they stay 0/100.
+- New protected a2.ticket_tiers (default "50", set "100,75,50") and a2.min_trade_usd (default/set $10): pick_a2_size takes
+  the first tier A2.0's free SOL covers (share - reserve - in-flight buys, with fees and rent), else the most it covers down
+  to $10, else skip; never above executor.max_pool_pct (2%) of pool liquidity. check_caps uses A2.0's top tier as its
+  per-trade cap (A keeps gmgn.cap_trade_usd $50, unchanged). a2.trade_usd 50 -> 100 (display / marker rows). a2.max_open 4.
+- A2.0 dex-vs-pool skips now log as LIVE rows. App v44 / shell v51: Wallet shows "Strat A2.0 (LIVE) · Strat A is PAPER",
+  A2.0 100% card with the tier text; A2.0 tab shows the tiers. Heartbeat strat_a2: tiers=$100/75/50>min$10.
+- Risk noted, not changed: A2.0 has no daily loss limit (a $30 daily stop was suggested; owner didn't ask for it).
+- Undo: gmgn.mode LIVE, gmgn.live_wallet_share_pct 50, a2.live_wallet_share_pct 50, a2.ticket_tiers 50, a2.trade_usd 50
+  (force, owner command) and restart.
+
+## DECISION 112 — Strat A2.0 LIVE ticket back to a flat $50 (owner 2026-11-30 5:39 PM CT, t611u "Go back to 50")
+- a2.ticket_tiers "100,75,50" -> "50", a2.trade_usd 100 -> 50 (force, owner-chat t611u). a2.min_trade_usd stays $10: if A2.0's
+  free SOL can't cover $50 it buys what it covers down to $10, else skips (before DECISION 111 the $50 fell back to $20 and then
+  down to $1 via A's ladder; the $10 floor is the tighter of the two). Nothing else changed: A PAPER, A2.0 LIVE 100% share,
+  no A2.0 loss limit, B2.0 paper and hidden.
+- Undo: a2.ticket_tiers "100,75,50", a2.trade_usd 100 (force, owner command) and restart.
+
+## DECISION 113 — Strat A2.0 daily real-money loss kill at -$150 (owner 2026-11-30 6:15 PM CT, t614u "2.0 shuts off if we loose 150", t615u "Starting now")
+- New protected a2.max_loss_usd (default 0 = off) set to 150 (force, owner-chat t614u/t615u). a2_kill.py: counted = realized
+  pnl_usd of A2.0 LIVE rows (a_kind='a2') of the current night closed at/after the window start. Tonight the start is the
+  explicit meta a2_kill_start (set at deploy, "starting now"; tonight's earlier -$67.71 not counted); from the next night on
+  it is the night's own 8 AM CT start. At counted <= -$150: meta a2_kill_tripped, every new A2.0 LIVE buy refused (checked in
+  _a2_buy and again in live_buy before the swap) until the 8 AM CT night change, one "Strat A2.0 ALERT shut off for the day"
+  push + Telegram (Alerts category). Open positions keep all exits. No wallet handoff, no mode flip.
+- Heartbeat strat_a2 shows "a2kill=armed -$150 net=$… closed=N"; strat_a2.json live.lossKill drives the A2.0 tab card and the
+  Wallet A2.0 line (app v45, shell v52).
+- Undo: a2.max_loss_usd 0 (force, owner command) and restart; meta a2_kill_tripped null clears a trip.
+
+## DECISION 114 — Mute Strat A trade alerts while A is PAPER (owner 2026-11-30 6:20 PM CT, t618u "turn off notifications for a if its on paper")
+- New gmgn.notify_when_paper (default false, not protected, source owner-chat t618u). While gmgn.mode is PAPER and this
+  flag is false, Strat A sends no Telegram trade/pipeline alerts and no app pushes: buys, sells, skips, copy trades,
+  scanner/audit/analyst passes, and other per-trade events. They come back automatically when A goes LIVE, or if the
+  flag is set true.
+- Unchanged: Strat A2.0, Strat B / B2.0 Telegram alerts, Desk system alerts, and A's daily-kill / resume / relaunch
+  alerts (those still go out even if they fire while A is PAPER).
+- Gate is in Telegram.push and webpush.mirror (covers stage pings that go straight to the phone when Telegram stage
+  pings are off). Trading is unchanged.
+- Undo: set gmgn.notify_when_paper true (no force). The flag hot-loads, so a restart is not required.
+
+## DECISION 115 — Strat A2.0 rug filters (owner 2026-11-30 6:22 PM CT, t617u "Any ideas to filter rugs" / t618u "Yeah add it to 2.0 and backtest it and see how it does keep 2.0 live whike doing that")
+- Backtest (data/a2_rugfilter_backtest.json; box /workspace/rugbt): 483 desk scanner+audit+analyst passes Nov 15-30, 173 A2.0-eligible
+  (m5 >= -5%, liq >= $12k, mc <= $300k; the desk's own A2.0 decision where one exists), GeckoTerminal 1-min candles, A2.0 exits,
+  calibrated costs, $50 ticket, 60/40 time split (split Nov 23 11:42 AM CT). Baseline IS +$310.65 (103) / OOS +$213.02 (70).
+  Signals come from the Auditor's own record at signal time (RugCheck + RPC); no GMGN calls (no GMGN token-security endpoint wired;
+  GMGN's current data would be look-ahead).
+- Already enforced on every coin by the Auditor (0 of 173 would change): LP locked >= 99% (L5), mint and freeze authority revoked
+  (L1/L2), top 10 < 30% (L4), dev wallet under auditor.max_dev_pct (L3), bundles <= 20% (L7), analyst score >= 40.
+- Results (net change from blocking, IS | OOS): top10 <= 25% -152 | -110 (blocks Halo); dev <= 2.5% -68 | +67 (blocks NVIDIA);
+  dev = 0 -157 | +76; bundles <= 5% -5 | +80 (blocks PQC; 17 of 173 trades); bundles = 0 +63 | -91 (blocks geeg); score >= 45
+  -191 | -75; score >= 55 -306 | -138 (blocks 171 of 173 incl. geeg/Halo/YEET); liq/mc >= 0.30 -186 | -90 (blocks geeg/YEET);
+  creator with an earlier coin -2 | -6 (only 3 cases); extra: m5 pump cap +100% -150 | +75 (blocks NVIDIA, m5 +112%).
+  Only bundles <= 5% is ~flat in-sample and positive out-of-sample (5-fold by time: +4.8, -6.2, -3.7, +16.0, +52.1).
+- Added (source owner-chat t618u, not protected, hot-load): a2.max_bundle_pct = 5 (ON): skip when RugCheck "held by bundles" > 5%.
+  a2.max_dev_pct = 0 (OFF) and a2.max_m5_pct = 0 (OFF): built and tested, off because in-sample says no. 0 = off for all three.
+  Data comes from the latest audits row for the mint. Missing data never skips (fail open) and logs "rug-nodata" in strat_a2.log.
+  Skip reason "rug filter: bundles hold N% > 5%"; A2.0 scanner steps show a "Rug filter: bundles <= 5%" row with the value
+  (rows since meta a2_rugfilter_since). A2.0 entry text and step ping list the rug filters. No app version change (steps are generic).
+- Unchanged: a2.mode LIVE, $50 ticket, a2.max_loss_usd $150, A PAPER, exits, all other settings.
+- Undo: a2.max_bundle_pct 0 (hot); code: data/code_backup_pre_a2_rugfilter_20261130_1833/code.tar (DB data/desk_backup_pre_a2_rugfilter_20261130_1833.db).
+
+## DECISION 116 — A2.0 $75 ticket with automatic step-down to $50 after −$100 (owner t632u, Dec 1 2026 4:21 AM CT)
+Owner: "Do 75 and if we loose 100 switch back to 50". `a2.ticket_tiers` 50→75 and `a2.trade_usd` 50→75 (force, owner-chat t632u);
+`a2.min_trade_usd` stays $10 (fallback = what free SOL covers). New protected settings `a2.stepdown_loss_usd`=100 and
+`a2.stepdown_ticket_usd`=50 (defaults 0 = off / 50). `a2_kill.py` counts A2.0 realized LIVE net (wins offset losses) from its own
+start meta `a2_step_start` (deploy time) for the current night, then the normal 8 AM–8 AM CT night. At net ≤ −$100 the ticket is
+$50 (`a2_kill.ticket_tiers`) for the rest of the night; resets to $75 at the 8 AM CT night change. One push+Telegram alert
+"Strat A2.0 dropped to $50 trades: down $X today". Cap stays at top tier ($75). The $150 kill (D113) is unchanged with its own window.
+Shown on the A2.0 tab and heartbeat (`a2step=...`). A stays PAPER, B2.0 paper/hidden, bundle filter on, stop −15%.
+Undo: set `a2.stepdown_loss_usd` 0 (off) and/or `a2.ticket_tiers` 50 + `a2.trade_usd` 50 with force, restart.
+
+## DECISION 117 — A2.0 separate GMGN -15% server-side stop placed 120 s after each LIVE buy (owner t637u, Dec 1 2026 4:36 AM CT)
+Owner: "Yeah add it". New protected settings `a2.gmgn_stop_pct` (0 = off, set 15) and `a2.gmgn_stop_delay_s` (120), set with
+force, source owner-chat t637u. For every open A2.0 LIVE row (`a_kind='a2'`) at `filled_at` (new column, set at settle; older rows
+use `ts`) + delay, `GmgnTrader.a2_gstop_once` (kicked in the background from `trail_once`, never blocking an exit check) creates a
+separate GMGN `limit_order`/`stop_loss` for 100% of the held raw amount via `stop_strategy_body(..., stop_pct=15)` +
+`_create_strategy` (the path A's grace swap uses; GMGN refuses edits to a buy's condition orders, D103, and a second
+smart_trade on a held coin, D52). The -40% loss_stop from the buy stays on.
+- Trigger basis: GMGN measures from its own market fill, so the USD check_price = market fill x 0.85, where market fill =
+  chain entry (SOL paid incl. GMGN fee, priority/tip, rent / tokens) x input lamports / buy_cost_lamports (snowfall: 6.25e-5
+  desk basis vs 6.16e-5 pool, -1.4%); a GMGN-reported entry is used as is. `gmgn_orders.gstop_price` stores it.
+- Skipped while the price is already at/below the trigger (state `below`, re-checked each tick; the desk stop handles it), when
+  0 tokens are held, while the GMGN gate is closed (rate gate: create weight 5, cancels 2, lists 1, all through gmgn.GATE).
+- Stored: `gstop_id`, `gstop_state` (set | below | failed | fired | cancelled), `gstop_at`.
+- Create fails 3x (15 s apart): log, state `failed`, ONE alert "Desk ALERT: A2.0 GMGN -15% stop failed on <coin>"; the desk
+  stop and the -40% backstop still cover it.
+- Exits: after a desk sell `_cancel_mint_strategies` cancels the gstop (limit_order) first, then the backstop and any open
+  STMix/LimitOrder for the mint. On the chain close of an A2.0 row with a gstop, remaining groups are cancelled too.
+  If GMGN's stop sold first: a desk sell that hits InsufficientBalance on such a row returns 'none_held' (no "sell failed"
+  alert); the chain close finds the gstop filled in the LimitOrder history -> exit 'server-side stop', P&L from the real
+  on-chain fill, `gstop_state='fired'`.
+- Restart: each process verifies a stored gstop is still open on GMGN once; gone/cancelled (not filled) -> re-attached.
+  Open A2.0 rows older than the delay with no gstop get one.
+- App: A2.0 LIVE position rows show "GMGN stop -15% set" / "failed (desk stop covers it)" / "not placed: price already below" /
+  "goes on at 120s". App v47, shell v54.
+- Unchanged: desk exits (-15% stop armed at 120 s, -40% floor, trail, 15-min max hold), A PAPER, B2.0 paper/hidden, $75 ticket
+  with the D116 step-down, $150 kill. Tests: tests/test_a2_gmgnstop.py (10).
+Undo: set `a2.gmgn_stop_pct` 0 with force, restart (any live gstop is still cancelled on exit because the id is stored).
+
+## DECISION 118 — Strat A PAPER track = S1 "no-chase 60s"; A PAPER may shadow A2.0 coins (owner t641u, Dec 1 2026 5:30 AM CT)
+Owner: "Yeah thats fine" (to: put S1 from the Strat A research, strat_a_next.json, on A's PAPER track, shadowing coins A2.0
+holds). New module `strat_a_s1.py`, own table `strat_a_s1_orders`, job/heartbeat `strat_a_s1`. PAPER ONLY: the module has
+no order code (no GMGN trade/strategy calls, no signing, no FOMO), every buy passes `_paper_guard` (refuses unless
+`gmgn.mode`=PAPER), and `active()` = `a.s1_enabled` and `gmgn.mode`=PAPER.
+- Entry: desk Scanner/Auditor/Analyst passes (any m5), liquidity ≥ $12k, market cap ≤ $300k, RugCheck bundles ≤ 5% (Auditor
+  json; missing = fail open + log). Row `waiting`; 60 s later (`a.s1_delay_s`) the DexScreener price must be ≤ the pass price
+  (`a.s1_max_up_pct` 0) or the row is skipped "no-chase: price up X% at +60s". One row per coin per night, no buy-backs.
+  After a restart, waiting rows are checked on time / late ≤ 120 s, else skipped "restart: missed the +60s check".
+- Exits (A2.0's, simulated, DexScreener every 5 s): GMGN −40% backstop from the market fill from 0 s, −40% floor, after 120 s the
+  desk −15% stop and the GMGN −15% stop (from the fill, at 120 s), trail from +20% at 15% under the peak (floor +5%), 15 min max
+  hold. Paper costs = A2.0's: 2% slippage each way, gmgn.fee_pct each way, priority fee + tip each way.
+- Size: $75 paper; $50 once tonight's realized S1 paper net ≤ −$100; no new buys at ≤ −$150; the desk's 8 AM CT night resets it.
+- Routing: `Executor._a_then` still calls A2.0 first (unchanged), then S1 instead of `GmgnTrader.on_pass` while active;
+  `GmgnTrader.on_pass` returns None while active, so A's old scanner/loop/re-entry/dip paper buys stop (code kept).
+  A LIVE (`gmgn.mode` LIVE) makes active() false: S1 stops buying and A's LIVE path is exactly as before.
+- Shadow rule: S1 never reads gmgn_orders / strat_a2_orders (it may buy a coin A2.0 holds or traded), and nothing in A2.0's or
+  A's LIVE path reads strat_a_s1_orders, so S1 can never block A2.0. A2.0 code, settings and LIVE behaviour unchanged ($75,
+  D116 step-down, $150 kill, GMGN −15% stop, bundle filter). Side effect: A's old paper rows no longer land in gmgn_orders, so
+  they no longer block A2.0 ("already traded tonight").
+- Alerts: S1 pushes only when `gmgn.notify_when_paper` is true (false now), and the D114 mute applies too.
+- App v48 / shell v55: A's tab says "Strat A · no-chase 60s (paper)", shows the S1 rules/size/today card and "A scanner steps
+  tonight" (Scanner, Auditor, Analyst, liquidity, market cap, bundles, no-chase +60s, result + skip reason). trades.json
+  paper side carries S1 rows + `paper.s1`; strat_feed A_paper carries S1 buys/sells/skips. `pnl_since.a_paper` (while active)
+  counts S1 + gmgn PAPER closes since `gmgn.pnl_since`, set to the deploy time (force, owner-chat t641u); `allTime*` keeps every
+  A paper close for the small print ("paper all-time" now, was "real all-time").
+- Settings (all new; `a.s1_enabled` protected, set true with force, source owner-chat t641u): a.s1_delay_s 60, max_up_pct 0,
+  min_liq_usd 12000, max_mc_usd 300000, max_bundle_pct 5, trade_usd 75, stepdown_loss_usd 100, stepdown_ticket_usd 50,
+  max_loss_usd 150, backstop_pct 40, gstop_pct 15, gstop_delay_s 120, stop_pct 15, grace_s 120, floor_pct 40, trail_start_pct 20,
+  trail_pct 15, trail_floor_pct 5, max_hold_min 15, slip_pct 2, poll_s 5.
+- Tests: tests/test_strat_a_s1.py (10): no-chase timing, filters, PAPER-only guard, old path off / undo, shadow rule vs A2.0 LIVE,
+  sizing + daily stop + night reset, exits, muted alerts + app views, executor routing.
+Backups: data/desk_backup_pre_a_s1_20261201_052339.db, data/code_backup_pre_a_s1_20261201_052339/code.tar.
+Undo: set `a.s1_enabled` false with force and restart (A's old paper path returns; S1 rows stay in their own table);
+optionally set `gmgn.pnl_since` back to "2026-11-30T22:43:33Z".
+
+## DECISION 119 — A2.0 desk -15% stop and GMGN gstop both arm at 180s (owner t642s2112, Dec 1 2026 1:48 PM CT)
+Owner approved (answer to card t642s2112): move A2.0's stop arming from 120s to 180s on BOTH the desk -15% stop
+(`a2.grace_s` 120→180) and the GMGN -15% gstop (`a2.gmgn_stop_delay_s` 120→180). Defaults in config.py match.
+Force, source owner-chat t642s2112. `a2.grace_s` is A2.0-only (A uses `gmgn.loop_stop_grace_s`, S1 uses `a.s1_grace_s`
+/ `a.s1_gstop_delay_s`, both left at 120). Unchanged: -15%, -40% floor/backstop, trail, 15-min max hold, $75 ticket
+with the D116 step-down, $150 kill, A PAPER, B2.0 paper/hidden.
+If both come due at 180s and the price is already under the desk -15%, `trail_once` sells first and the gstop is not
+left live (skipped / cancelled). If the price is still above -15%, the gstop is placed and can fire later between ticks.
+Heartbeat: `gstop=-15%@180s`. Tests: test_a2_gmgnstop (default 180; no fire at 121s; desk-sells-first at 180s),
+test_a2_live and test_strat_a2 grace timing.
+Undo: set `a2.grace_s` 120 and `a2.gmgn_stop_delay_s` 120 with force, restart.
+
+## DECISION 120 — A2.0 LIVE sells 50% once at +25% vs the desk entry (owner t644s2129, Dec 1 2026 2:34 PM CT)
+Owner approved (card t644s2129): when an A2.0 LIVE price first reaches +25% vs the desk (fee-included) entry, the desk
+market-sells 50% of the held tokens once (`sell_frac_body` / input_amount_bps 5000, the same GMGN swap path as a full
+sell, through the rate gate). The remaining 50% keeps the current exits: +20/-15% trail with the +5% floor, the -15%
+desk stop at 180s, the -40% floor/backstop, 15-min max hold. The half-sell is not gated by the 180s stop grace.
+New protected settings `a2.partial_tp_pct` (0 = off, set 25) and `a2.partial_tp_frac` (default 0.5), force, source
+owner-chat t644s2129.
+- One-shot: state sold|failed on the same gmgn_orders row (`partial_tp_state`, `partial_tp_at`, `partial_tp_oid`,
+  `partial_tp_price`). Never sets sell_order_id / exiting, so a later desk sell of the rest still works.
+- After a successful half-sell, a live gstop is cancelled and re-placed for the remaining raw amount (same USD
+  trigger). If the gstop is not live yet, the later place uses the current balance. The buy's -40% condition order
+  cannot be edited (D103); GMGN sells min(order, balance), and a later desk sell that hits InsufficientBalance after
+  a half-sell or a gstop is treated as already sold (chain close + real fills).
+- P&L: the chain close already sums every sell since the buy (`wallet_sells` + `chain.result`), so the one row's
+  pnl_usd / fees include both legs. The $150 kill and $100 step-down count that one closed net (the still-open row
+  after a half-sell is not counted).
+- Push: headline "Strat A2.0 sold half", details underneath. On failure: mark failed, log, do not retry; desk exits
+  still cover the full bag. A closed gate is skipped (tried again when it opens), not marked failed.
+- Heartbeat `tp=50%@+25%`. App (v49 / shell v56): "Sells" lists the half-take, and open LIVE rows show "sold 50% at +X%".
+- Unchanged: A PAPER / S1, B2.0, $75 ticket with the D116 step-down, $150 kill, gstop -15% at 180s.
+Tests: tests/test_a2_partial_tp.py (9).
+Undo: set `a2.partial_tp_pct` 0 with force, restart.
+
+## DECISION 121 — A2.0 LIVE adaptive bounce-aware stop (owner t649u, Dec 1 2026 5:15 PM CT)
+Owner approved (card t649u): "At this point we're already losing money, go ahead and run it live on 2.0 until it loses 100."
+A logistic P(bounce) model (static coefficients in `a2_adaptive_model.json`, fitted off-box on all 366 first-touch -15% events from the 506 analyst-pass coins with candles; no training in the droplet loop) is scored on every A2.0 LIVE stop check once the trade is at least 180s old. Features are live-only, no lookahead (path: age, ret, peak, last-minute range/volume, last-60s/120s drop, time since peak, etc.; entry: analyst alive_6h / organic / chase / flush / score, auditor top10 / dev / bundle, scan m5 / h1 / liq / mc / mc-liq / token age).
+Policy: if P >= 0.70, widen BOTH the desk stop and the GMGN gstop to -30% for that trade (cancel and re-place a live gstop at -30%, or place it at -30% if it is not on yet). If P < 0.70, keep -15%. Never auto-tighten (a widened row stays at -30% even if later P drops). Never "floor only". If the model errors or the score is unusually slow, fall back to -15%.
+Unchanged: the -40% floor/backstop, the +20/-15 trail with the +5% floor, half at +25%, the 15-min max hold, the $75 ticket with the D116 step-down, and the $150 daily kill (do not change the kill).
+New protected settings (force, source owner-chat t649u): `a2.adaptive_stop_enabled` (default false, armed true), `a2.adaptive_p_min` (0.70), `a2.adaptive_widen_pct` (30), `a2.adaptive_budget_usd` (100). Meta `a2_adaptive_since` is the deploy timestamp. The budget is the realized net of A2.0 LIVE rows closed at or after that time (wins offset losses). When the cumulative net reaches <= -$100, the desk sets `a2.adaptive_stop_enabled=false` and sends a push/Telegram alert, headline "Desk: smart stop turned off", with the details underneath. Already-widened open trades keep -30%; new trades go back to -15%. The budget does not reset at 8 AM CT (it is "closed after deploy time") and is independent of the $150 daily kill and the $100 step-down.
+Per-trade state lives on the `gmgn_orders` row (`adapt_stop_pct`, `adapt_widened_at`, `adapt_entry`, last P). Review snapshots go to `a2_adapt_log` at 30/60/120/180s (once each), at each first -15% touch, and on a widen, including P, the decision, and cheap live extras when available (refreshed pool liquidity, DexScreener m5 buy/sell counts; unique buyers over 1-2 min are not available cheaply and are logged as null; holders/top10 refresh at most about once a minute and back off on RPC 429).
+Heartbeat: `adapt=on p>=0.70->-30% used=$0/-$100` (or `adapt=off` after auto-off). App (v50 / shell v57): A2.0 tab shows "smart stop on, $X of $100 used"; a trade that widened is marked "smart stop widened to -30%".
+Backup: `/opt/desk/data/code_backup_pre_a2_adaptive_20261201_172755` and `desk_backup_pre_a2_adaptive_20261201_172755.db`.
+Tests: tests/test_a2_adaptive.py (threshold, both stops widened, gstop re-place or place-at-30, never tighten, model-error fallback, budget auto-off + one alert, $150 kill unaffected, age/touch logging).
+Undo: set `a2.adaptive_stop_enabled` false with force, restart. Already-widened open trades keep their -30% until they close. To roll the code back, restore from `code_backup_pre_a2_adaptive_20261201_172755` and restart.
+
+## DECISION 122 — A2.0 resume tonight at $50 with a further -$50 kill until 8 AM CT (owner t653u, Dec 1 2026 7:49 PM CT)
+Owner approved (card t653u): "Gut it to 50 for the night and start it back up if we lose another 50 it shuts down until reset."
+A2.0's $150 daily kill had already tripped (about -$158.92 over 8 trades). This resume does not rewrite today's P&L, does not clear a2_kill_tripped, and does not change a2.max_loss_usd.
+Tonight's ticket stays $50 because the D116 step-down is already ON until the 8 AM CT reset. a2.trade_usd and a2.ticket_tiers stay $75; after 8 AM CT the existing step-down logic returns the ticket to $75 and will drop it to $50 again only if the new day's net reaches -$100.
+New protected setting a2.resume_loss_usd (0 = off, set 50) plus meta a2_kill_resume_since / a2_kill_resume_night (force, source owner-chat t653u). While the resume night is still the current night, new A2.0 buys are allowed even if the $150 daily kill is tripped. The resume counter is the realized net of A2.0 LIVE rows closed at or after the resume timestamp (wins offset losses), not the day's total. At <= -$50, meta a2_kill_resume_tripped; no new buys until 8 AM CT; one push/Telegram, headline "Desk: A2.0 kill hit", with the details underneath. Open positions keep their exits.
+At the 8 AM CT night change the resume window expires, the day's $150 trip is already cleared by the existing reset, and the normal $150 daily kill starts fresh from the new night's start. The 8 AM profit reset and the app's tonight figures are unchanged (they still include every close of the night).
+Heartbeat: `a2kill=armed -$50 resume net=$+0.00 closed=0 (until 8 AM CT, then -$150)` plus the existing `a2step=ON $50 (... until 8 AM CT)`. App (v51 / shell v58): the A2.0 tab says A2.0 was resumed tonight with a further -$50 stop.
+Unchanged: 180s desk and GMGN stops, half-sell at +25%, the adaptive bounce stop and its $100 budget, the -40% floor, trail, max hold, filters, and Strat A PAPER.
+Backup: `/opt/desk/data/code_backup_pre_a2_resume_20261201_195313` and `desk_backup_pre_a2_resume_20261201_195313.db`.
+Tests: tests/test_a2_resume.py (unblocks without rewriting today's P&L or the $150 trip; wins offset; trips at -$50 with one "Desk: A2.0 kill hit" alert; 8 AM returns the $150 kill and the $75 ticket).
+Undo: set `a2.resume_loss_usd` 0 with force (and optionally clear a2_kill_resume_since / a2_kill_resume_night), restart. The $150 daily trip for tonight comes back into force, so A2.0 stays off until 8 AM CT. To roll the code back, restore from `code_backup_pre_a2_resume_20261201_195313` and restart.
+
+## DECISION 123 — A2.0 stays LIVE at $50 tickets with a $50 daily kill (owner t656s2187, Dec 2 2026 5:12 AM CT)
+Owner approved (card t656s2187): "Stay live at $50 tickets with a $50 daily kill."
+Protected settings (force, source owner-chat t656s2187): `a2.trade_usd` 75 → 50, `a2.ticket_tiers` "75" → "50", `a2.max_loss_usd` 150 → 50. The $50 daily kill is the standing 8 AM-to-8 AM CT limit (same window as before, new amount). The D116 step-down logic is unchanged but now moot (the ticket is already $50; a step-down would also be $50).
+The DECISION 122 tonight-only resume window (`a2.resume_loss_usd`) had already tripped ($-72.56 over 4 trades after the 7:55 PM CT resume) and would expire at 8 AM anyway. It is set to 0 so the expired resume setting cannot interfere after the reset. Until 8 AM CT Dec 2, A2.0 stays off (today's kill already hit). After 8 AM it trades fresh at $50 with a fresh $50 daily kill.
+Also fixed a notification bug: last night's "Desk: A2.0 kill hit" (kind gmgn_alert) was logged `muted` in telegram.log at 3:34 AM CT Dec 2, and the phone push was skipped with it. Cause: `notif_label.who()` treated any `gmgn_*` kind as Strat A before looking at a "Desk:" headline, so DECISION 114's Strat A PAPER mute dropped a Desk/A2.0 alert (Strat A is PAPER and notify_when_paper is false). Intended policy is that Strat A2.0, B, B2.0, Desk, and kill alerts are never muted. Fix: classify "Desk:" / "Desk ·" headlines as Desk regardless of transport kind, and treat "Desk:" as already labelled so the headline is not rewritten. Owner preference is live push with Telegram backup; this was a bug, not a user setting.
+Unchanged: exits, 180s stops, half-sell, adaptive stop and its $100 budget, filters, a2.mode LIVE, 100% share, Strat A PAPER.
+Heartbeat after 8 AM CT: `tiers=$50>min$10 a2kill=armed -$50 net=$+0.00 closed=0`. App v52 / shell v59: the A2.0 tab uses the live daily limit (no hardcoded $150).
+Backup: `/opt/desk/data/code_backup_pre_a2_50kill_20261202_051513` and `desk_backup_pre_a2_50kill_20261202_051513.db`.
+Tests: tests/test_a2_limits50.py (fresh 8 AM $50 ticket + $50 kill, resume off); tests/test_a_paper_mute.py (Desk kill-hit with kind gmgn_alert is not muted).
+Undo: set `a2.trade_usd` 75, `a2.ticket_tiers` "75", `a2.max_loss_usd` 150, and (if you want the resume window back) `a2.resume_loss_usd` 50, with force, then restart. To roll the mute fix and app, restore from `code_backup_pre_a2_50kill_20261202_051513` and restart.
+
+## DECISION 124 — A2.0 turned off, no new LIVE buys (owner t659u, Dec 2 2026 9:04 AM CT)
+Owner approved (card t659u): "Turn off 2.0."
+Used the existing off switch `a2.enabled=false` (force, source owner-chat t659u). `a2.mode` stays LIVE so it can be turned back on later without a mode flip. Not switched to PAPER. New entries are blocked in StratA2.on_signal and in GmgnTrader._a2_buy / live_buy. The exit loop, GMGN gstops, and the -40% backstop keep running for any open A2.0 LIVE rows (none were open at deploy).
+Unchanged: Strat A PAPER, B2.0 PAPER, the $50 ticket, $50 daily kill, exits, 180s stops, half-sell, and the adaptive-stop settings (currently auto-off after its $100 budget).
+Heartbeat: `off (no new buys) open=0 …`. App (v53 / shell v60): A2.0 tab, home card, and tab badge show OFF. One-shot push/Telegram, headline "Desk: A2.0 turned off", with the details underneath (meta a2_off_announce).
+Backup: `/opt/desk/data/code_backup_pre_a2_off_20261202_091045` and `desk_backup_pre_a2_off_20261202_091045.db`.
+Tests: tests/test_a2_off.py (enabled=false blocks on_signal and a2_buy, mode stays LIVE, one-shot Desk alert).
+Undo: set `a2.enabled` true with force, source as appropriate, and restart (or wait for the hot-load of this non-protected key). Mode is already LIVE.
+
+## DECISION 125 — Strat F surge breakout, LIVE on real money via GMGN (owner t663u, Dec 2 2026 11:30 AM CT; t664u 11:43 AM CT)
+Owner approved (card t663u): "Send it live on real money." Warned it is untested on paper. t664u: "Make sure it has notifications and live scanner feed."
+Spec = the research backtest (/workspace/stopbt wr_steady.py `mc>=1M | no steady filter | stop30@60s hold120 TP15`, fss_bt.signals + est_bt exits). `strat_f.signal_at` / `clean_bars` were checked bar-for-bar against fss_bt.signals on the 754 cached coins: 61 signals, 0 mismatches.
+- Feed: the `surges` table; each surge coin watched 6 h. DexScreener price/mc every minute; GeckoTerminal 1-minute candles (the backtest's own candles) only for coins in the filter window whose price could be breaking out (within 8% of the 15m high and +5% over the 60m low, from DexScreener + earlier candles). The droplet's IP gets frequent Gecko 429s, so calls are spaced 3 s, capped f.gecko_rpm, retried twice on 429, and stop 45 s into the minute. Missed minutes are evaluated on the next fetch (logged; old signals skipped as stale).
+- Filters: mc $1M-$100M, est. liq (backtest formula) >= $100K, top10 < 50% if known, bundles <= 15%.
+- Entry: up >= 15% from the 60m low, pullback >= 5% from the 15m high, green close above the 15m high on >= 1.5x avg volume, >= 50% of the last 5 bars' volume on up-candles; buy right after the candle closes. 1 h cooldown per coin (survives restarts via strat_f_signals). Stale signals (> f.max_signal_age_s) are skipped.
+- Exits: resting GMGN `profit_stop` on the buy, 100% at +15% net (price_scale adjusted for fees, ~+16.5%), desk backup sell if price stays over it f.tp_backup_s; desk stop -30% after 60 s under; GMGN `loss_stop` backstop -40%; max hold 120 min.
+- Limits: $50 ticket, 3 open, $50 net daily kill 8 AM-8 AM CT with one-shot "Desk: Strat F kill hit".
+- Isolation: gmgn_orders a_kind='f'; own caps (`F`), never counted in A/A2.0 caps, kills, P&L. F refuses a mint any other strategy holds or A2.0 traded tonight (A2.0 priority); F rows never block A2.0. Existing wallet. A2.0 / Strat A / B2.0 settings untouched.
+- Settings (protected, force): f.enabled (hot-loads: the off switch), f.mode LIVE, f.trade_usd 50, f.max_loss_usd 50, f.max_open 3, plus the rule knobs.
+- Notifications: kind strat_f, headlines "Strat F · X passed the scanner", "Strat F buying/bought X", "Strat F selling/sold X ±%", "Desk: Strat F kill hit", "Strat F online"; live push (trades/alerts, #/strf) + Telegram backup; never muted.
+- Logging: strat_f_signals (every signal: bought/paper/skipped + reason + features); strat_f_evals (every evaluated closed bar of near coins: px, mc, liq, rise, pullback, vol x, up share, ok/why; kept 21 days); gmgn_orders.f_info at buy (dex liq, buys/sells m5/h1, mint/freeze/LP when known, fill vs signal price).
+- App (first Pages publish is v55 / shell v62; v54 / v61 was on the droplet only): Strat F tab (#/strf) + home card: LIVE status, today's P&L (8 AM CT reset), small all-time, open/closed, signals, and the live scanner feed (every watched coin: state watching / waiting for rise / pullback / breakout / signal / bought / cooldown / skipped + reason, mc, liq, watched time, refreshes with the app's live poll). Heartbeat `strat_f` line.
+- Tests: tests/test_strat_f.py (12) + full suite.
+
+## DECISION 126 — Strat F ticket tiers $50 > $20 > wallet down to $10 (owner t667u + t668u, Dec 2 2026 ~11:58 AM CT)
+Owner: "Make the buy amounts follow the same rules as the old strategy... like 50 then 20 then whatever the wallet can support."
+A2.0's tier code (pick_a2_size, now with a `low` argument) sizes Strat F: `f.ticket_tiers` "50,20" and `f.min_trade_usd` 10 (protected, force, source owner-chat t668u). $50 if F's free wallet SOL covers it with fees, rent and the gmgn.sol_reserve; else $20; else whatever it covers down to $10; below that the buy is skipped and logged. Pool cap (executor.max_pool_pct) still applies. `f.trade_usd` is only the fallback if the tier list is empty. $50 net daily kill unchanged.
+Heartbeat `tiers=$50>$20>min$10`; app Strat F tab shows the same. Tests: test_strat_f.py tier tests. Undo: set f.ticket_tiers back to "50" with force.

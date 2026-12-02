@@ -31,9 +31,15 @@ HB_JOBS = {
     "gmgn_trail": ("gmgn_trail",),
     "gmgn_dip": ("gmgn_dip",),
     "gmgn_copy": ("gmgn_copy",),
+    "gmgn_loop": ("gmgn_loop",),
     "strat_b": ("strat_b",),
     "strat_b_live": ("strat_b_live",),
     "strat_b_feed": ("strat_b_feed",),
+    "strat_b2": ("strat_b2",),
+    "strat_b_bo": ("strat_b_bo",),
+    "strat_a2": ("strat_a2",),
+    "strat_a_s1": ("strat_a_s1",),
+    "strat_f": ("strat_f",),
 }
 
 
@@ -57,6 +63,8 @@ class Desk:
         self.ctx.gmgn = self.gmgn if self.gmgn.client else None
         from copytrade import CopyWatcher                           # DECISION 92: A copies one wallet (PAPER)
         self.copy = CopyWatcher(self.ctx, self.gmgn)
+        from groupwatch import GroupWatcher                         # t511u: A group buys (2+ watched wallets, 10 min)
+        self.group = GroupWatcher(self.ctx, self.gmgn)
         self.gmgn.record_gate_rule()
         if with_telegram:                                           # real run: pool-reserve exit prices (DECISION 57)
             from fastprice import FastPrice
@@ -71,6 +79,21 @@ class Desk:
         self.ctx.strat_b = self.strat_b
         from strat_b_feed import BFeed                              # B's own older-coin feed (DECISION 63), paper only
         self.strat_b_feed = BFeed(self.strat_b)
+        from strat_b2 import StratB2                                # Strat B2.0 4H swing, PAPER only (DECISION 100)
+        self.strat_b2 = StratB2(self.ctx, log_files=log_files)
+        self.ctx.strat_b2 = self.strat_b2
+        from strat_b_bo import StratBBo                             # Strat B 15m breakout, profile 'breakout' (DECISION 101)
+        self.strat_b_bo = StratBBo(self.ctx, log_files=log_files)
+        self.ctx.strat_b_bo = self.strat_b_bo
+        from strat_a2 import StratA2                                # Strat A2.0, tuned A in B's old slot, PAPER only (DECISION 105)
+        self.strat_a2 = StratA2(self.ctx, log_files=log_files)
+        self.ctx.strat_a2 = self.strat_a2
+        from strat_a_s1 import StratAS1                             # Strat A PAPER track 'no-chase 60s', PAPER only (DECISION 118)
+        self.strat_a_s1 = StratAS1(self.ctx, log_files=log_files)
+        self.ctx.strat_a_s1 = self.strat_a_s1
+        from strat_f import StratF                                  # Strat F, surge breakout, LIVE via GmgnTrader.f_buy (DECISION 125)
+        self.strat_f = StratF(self.ctx, log_files=log_files)
+        self.ctx.strat_f = self.strat_f
         from overrides import Overrides
         self.overrides = Overrides(self)
         from reentry import ReEntry
@@ -402,7 +425,7 @@ class Desk:
 
     async def run(self, with_watchdog=True):
         self.log.info(f"{iso()}\tdesk start\tpid={os.getpid()}\tmode={self.ctx.mode()}\tgmgn={self.settings['gmgn.mode']}"
-                      f"{'' if self.ctx.gmgn else ' (no client)'}\tgmgn_paper_since={iso(self.gmgn.paper_since())}")
+                      f"{'' if self.ctx.gmgn else ' (no client)'}\tgmgn_paper_since={iso(self.gmgn.paper_since())}\t{self.gmgn.akill.note()}")
         self.ctx.record_balance()
         try:
             rolled = await self.rollover_if_due()             # catch up a rollover missed while down/paused (calls night_start)
@@ -418,12 +441,18 @@ class Desk:
                 "analyst": self.analyst.loop, "executor": self.executor.loop, "risk": self.risk.loop,
                 "events": self.events_loop, "heartbeat": self.heartbeat_loop, "night": self.night_loop,
                 "publisher": self.publisher.loop, "strat_b": self.strat_b.loop, "strat_b_live": self.strat_b.live.loop,
-                "strat_b_feed": self.strat_b_feed.loop, "gmgn_dip": self.dip.loop}
+                "strat_b_feed": self.strat_b_feed.loop, "gmgn_dip": self.dip.loop,
+                "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
+                "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop
             jobs["gmgn_trail"] = self.gmgn.trail_loop
+            if getattr(self.gmgn, "fast", None) is not None:
+                jobs["pool_ws"] = self.gmgn.fast.ws_loop         # DECISION 108: pool accounts pushed over the RPC websocket
             jobs["gmgn_copy"] = self.copy.loop
+            jobs["gmgn_group"] = self.group.loop
+            jobs["gmgn_loop"] = self.gmgn.aloop.run          # DECISION 99: A LIVE buy-back watch
         if self.tg:
             jobs["telegram"] = self.tg.loop
         if self.webpush:

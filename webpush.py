@@ -151,11 +151,14 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
     kind = kind or "info"
     text = (text or "").strip()
     first = _first(text)
-    route = {"pipeline": "#/alive", "stratb": "#/stratb", "paper": "#/paper"}   # DECISION 72: pipeline = A's feed
+    route = {"pipeline": "#/alive", "stratb": "#/stra2", "paper": "#/paper"}   # DECISION 72: pipeline = A's feed; DECISION 105: stratb category = A2.0 tab
     n = lambda cat, title, body="", tag=None, url=None, **kw: dict(cat=cat, title=_clip(title, 70), body=_clip(body, 160),
                                                                       tag=tag, url=url or route.get(cat, "#/wallet"),
                                                                       renotify=kw.pop("renotify", True), **kw)
     # ---- pipeline (one notification per coin, updated in place)
+    if kind == "stage_a2":                               # DECISION 107: Strat A2.0 steps, own tag, never replaces A's pipeline note
+        return n("pipeline", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 150),
+                 f"a2pipe-{mint}" if mint else None, url="#/stra2", renotify=False)
     if kind.startswith("stage_"):
         stage = kind[6:]
         t, surge = _strip_surge(first)
@@ -231,6 +234,11 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
         if m:
             return n("approvals", f"{m.group(1)}: approval expired", "Nothing was bought", tag=None, renotify=False)
         return n("approvals", first.replace("GMGN · ", ""), "")
+    # ---- DECISION 105: Strat A2.0 (PAPER), in B's old notification category
+    if kind == "strat_f":                                # DECISION 125
+        return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"f-{mint}" if mint else None, url="#/strf")
+    if kind == "strat_a2":
+        return n("stratb", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"a2-{mint}" if mint else None)
     # ---- strategy B LIVE (real money, DECISION 66)
     if kind == "strat_b" and first.startswith("B LIVE · "):
         t = first[len("B LIVE · "):]
@@ -329,6 +337,19 @@ def labelled(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | 
     text = (text or "").strip()
     if notif_label.is_labelled(text):                    # already labelled (e.g. a test note)
         first, _, rest = text.partition("\n")
+        if first.startswith("Strat A2.0 ") and kind == "stage_a2":     # DECISION 107: A2.0 steps -> Pipeline toggle
+            return render(kind, text, mint, ctx)
+        if first.startswith("Strat A2.0 ") and kind not in ("gmgn_alert", "alert", "risk", "gmgn_refused"):
+            return dict(cat="stratb", title=_clip(first, 70), body=_clip(rest, 160), tag=f"a2-{mint}" if mint else None,
+                        url="#/stra2", renotify=True)        # DECISION 107: A2.0 trades ride the Strat A2.0 toggle
+        if first.startswith("Strat F "):                 # DECISION 125: Strat F LIVE trades -> Trades, opens the F tab
+            return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
+                        title=_clip(first, 70), body=_clip(rest, 160), tag=f"f-{mint}" if mint else None,
+                        url="#/strf", renotify=True)
+        if first.startswith("Strat B2.0 "):              # DECISION 100: B2.0 swing alerts ride the Strategy B category
+            if ctx is not None and not ctx.s["strat_b2.app_visible"]:
+                return None                              # t604u: B2.0 is off the app; Telegram still gets it
+            return dict(cat="stratb", title=_clip(first, 70), body=_clip(rest, 160), tag=None, url="#/stratb2", renotify=True)
         return dict(cat="alerts", title=_clip(first, 70), body=_clip(rest, 160), tag=None, url="#/wallet", renotify=True)
     who, title = notif_label.headline(kind, text)
     note = render(kind, text, mint, ctx)
@@ -402,6 +423,12 @@ class WebPush:
     # ---- desk -> phone
     def mirror(self, kind, text, mint=None):
         """Called for every Telegram push. Never blocks, never raises."""
+        try:
+            import notif_label
+            if notif_label.mute_paper_a(self.c.s, kind, text):
+                return None
+        except Exception as e:
+            self.c.error("webpush", "mute", str(e)[:200])
         try:
             note = labelled(kind, text, mint, self.c)
         except Exception as e:

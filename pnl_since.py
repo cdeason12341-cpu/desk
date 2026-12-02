@@ -62,11 +62,21 @@ def a_live(db, s, night: str) -> dict:
     app's real side). No baseline = all time."""
     ts = since(s, "A")
     t0 = ts if ts is not None else 0.0
-    gm = db.rows("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND closed_at>=?", (t0,))
+    gm = db.rows("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND closed_at>=?"
+                 " AND COALESCE(a_kind,'') NOT IN ('a2','f')", (t0,))   # DECISION 106: Strat A2.0 LIVE rows are A2.0's, not A's
     pos = db.rows("SELECT pnl_usd, night FROM positions WHERE mode='LIVE' AND status='closed' AND closed_at>=?", (t0,))
     rows = list(gm) + list(pos)
     out = summarize([r["pnl_usd"] or 0 for r in rows], [r["pnl_usd"] or 0 for r in rows if r["night"] == night])
     out.update(strategy="A", mode="LIVE", since=iso(ts), sinceLabel=label(ts))
+    # t603u: the real all-time figure always travels with the since-reset numbers (shown in small print, never hidden)
+    if ts is not None:
+        ga = db.rows("SELECT pnl_usd FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f')")
+        pa = db.rows("SELECT pnl_usd FROM positions WHERE mode='LIVE' AND status='closed'")
+        allp = [r["pnl_usd"] or 0 for r in list(ga) + list(pa)]
+        out.update(allTimeUsd=round(sum(allp), 2), allTimeClosed=len(allp),
+                   allTimeWins=len([p for p in allp if p > 0]), allTimeLosses=len([p for p in allp if p <= 0]))
+    else:
+        out.update(allTimeUsd=out["pnlUsd"], allTimeClosed=out["closed"], allTimeWins=out["wins"], allTimeLosses=out["losses"])
     return out
 
 
@@ -85,7 +95,34 @@ def paper_since(db) -> float | None:
 def a_paper(db, s, night: str) -> dict:
     """Strategy A PAPER realized results: GMGN PAPER orders only. Not real money, not FOMO paper, not B.
     Tonight is the current 8 AM CT night. Total is since the paper-bankroll reset, or all paper closes if
-    there is no reset. Display only (DECISION 90)."""
+    there is no reset. Display only (DECISION 90).
+    DECISION 118: while S1 (strat_a_s1) runs A's PAPER track, S1 paper closes count too and the total starts at
+    gmgn.pnl_since (the S1 deploy); allTime* keeps every A paper close (old A paper + S1) for the small print."""
+    try:
+        import strat_a_s1
+        s1_on = strat_a_s1.active(s)
+    except Exception:
+        s1_on = False
+    if s1_on:
+        ts = since(s, "A")
+        t0 = ts if ts is not None else 0.0
+        q = ("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='PAPER' AND closed_at IS NOT NULL AND closed_at>=? "
+             "UNION ALL SELECT pnl_usd, night FROM strat_a_s1_orders WHERE status='closed' AND closed_at>=?")
+        try:
+            rows = db.rows(q, (t0, t0))
+        except Exception:
+            rows = db.rows("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='PAPER' AND closed_at IS NOT NULL AND closed_at>=?", (t0,))
+        out = summarize([r["pnl_usd"] or 0 for r in rows], [r["pnl_usd"] or 0 for r in rows if r["night"] == night])
+        out.update(strategy="A", mode="PAPER", since=iso(ts), sinceLabel=label(ts), strategyLabel=strat_a_s1.STRATEGY)
+        if ts is not None:
+            try:
+                allr = db.rows(q, (0.0, 0.0))
+            except Exception:
+                allr = []
+            allp = [r["pnl_usd"] or 0 for r in allr]
+            out.update(allTimeUsd=round(sum(allp), 2), allTimeClosed=len(allp),
+                       allTimeWins=len([p for p in allp if p > 0]), allTimeLosses=len([p for p in allp if p <= 0]))
+        return out
     ts = paper_since(db)
     t0 = ts if ts is not None else 0.0
     gm = db.rows("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='PAPER' AND closed_at IS NOT NULL AND closed_at>=?", (t0,))

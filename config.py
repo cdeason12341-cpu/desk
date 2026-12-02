@@ -125,6 +125,10 @@ SPECS: list[Spec] = [
     # RPC -> GMGN sell quote -> DexScreener; dex = DexScreener only (the old feed). Poll used while a LIVE position is open.
     _s("risk.price_source", "pool", kind="choice", choices=("pool", "dex"), aliases=("price source", "exit price source")),
     _s("risk.fast_poll_s", 1.5, 0.5, 10, aliases=("fast poll", "exit poll", "price poll"), fmt="{v:g}s"),
+    # DECISION 108: push pool-account updates over the RPC websocket (accountSubscribe) for open LIVE positions; the
+    # exit watcher then ticks every risk.ws_tick_s off pushed state, HTTP polling at risk.fast_poll_s stays the fallback.
+    _s("risk.pool_ws", False, aliases=("pool ws", "price websocket")),
+    _s("risk.ws_tick_s", 0.5, 0.25, 5, aliases=("ws tick",), fmt="{v:g}s"),
     # desk
     _s("desk.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("mode",)),
     _s("desk.paper_start_stack", 200.0, 10, 1_000_000, aliases=("paper stack", "paper start"), fmt="${v:,.2f}"),
@@ -140,6 +144,8 @@ SPECS: list[Spec] = [
     # gmgn hands-off mode (GMGN Agent API, main wallet only). mode/caps/gate are PROTECTED: see PROTECTED below.
     _s("gmgn.enabled", True, aliases=("gmgn", "hands off")),
     _s("gmgn.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("gmgn mode",)),
+    # DECISION 114 (owner t618u): Strat A trade/pipeline alerts off while PAPER; on automatically when LIVE.
+    _s("gmgn.notify_when_paper", False, aliases=("a paper notify", "a notify when paper", "notify when paper")),
     _s("gmgn.cap_trade_usd", 50.0, 5, 10000, aliases=("gmgn cap", "cap trade"), fmt="${v:,.2f}"),
     _s("gmgn.max_tickets_night", 4, 1, 50, aliases=("gmgn tickets", "cap tickets"), fmt="{v}"),
     # DECISION 84 (owner 2026-11-18 5:21 PM CT): step between the top size and the fallback ($75 -> $50 -> $20 -> shrink). 0 = off.
@@ -232,7 +238,42 @@ SPECS: list[Spec] = [
     _s("strat_b.net_fee_usd", 0.25, 0, 10, aliases=("b network fee",), fmt="${v:,.2f}"),
     _s("strat_b.poll_s", 10, 3, 120, aliases=("b poll",), fmt="{v}s"),
     # DECISION 87: GTA profile (not protected except kill-switch restore of standard B, which uses force=True)
-    _s("strat_b.profile", "default", kind="choice", choices=("default", "gta", "research"), aliases=("b profile", "strategy b profile")),
+    _s("strat_b.profile", "default", kind="choice", choices=("default", "gta", "research", "breakout"), aliases=("b profile", "strategy b profile")),
+    # DECISION 101 (owner 2026-11-29 t566u / t574u): Strat B 15m breakout (strat_b_bo.py, bo_rules.py), profile 'breakout'.
+    _s("strat_b.bo_pairs", "SOL,BTC,ETH", kind="str", aliases=("bo pairs",)),
+    _s("strat_b.bo_session_start_utc", 13.0, 0, 24, aliases=("bo session start",), fmt="{v:g}:00 UTC"),
+    _s("strat_b.bo_session_end_utc", 17.0, 0, 24, aliases=("bo session end",), fmt="{v:g}:00 UTC"),
+    _s("strat_b.bo_range_bars", 16, 4, 96, aliases=("bo range bars",), fmt="{v}"),
+    _s("strat_b.bo_vol_mult", 1.5, 0.5, 10, aliases=("bo volume",), fmt="{v:g}x"),
+    _s("strat_b.bo_rsi_lo", 55.0, 0, 100, aliases=("bo rsi low",), fmt="{v:g}"),
+    _s("strat_b.bo_rsi_hi", 72.0, 0, 100, aliases=("bo rsi high",), fmt="{v:g}"),
+    _s("strat_b.bo_atr_mult", 1.75, 1.5, 2.0, aliases=("bo atr",), fmt="{v:g}x"),
+    _s("strat_b.bo_retest_bars", 4, 1, 16, aliases=("bo retest bars",), fmt="{v}"),
+    _s("strat_b.bo_retest_tol_pct", 0.15, 0, 2, aliases=("bo retest tolerance",), fmt="{v:g}%"),
+    _s("strat_b.bo_fail_pct", 0.25, 0, 5, aliases=("bo fail",), fmt="{v:g}%"),
+    _s("strat_b.bo_level", "range", kind="choice", choices=("range", "vwap", "either"), aliases=("bo level",)),
+    _s("strat_b.bo_tp1_r", 1.5, 0.5, 10, aliases=("bo tp1",), fmt="{v:g}R"),
+    _s("strat_b.bo_tp1_frac_pct", 50.0, 10, 100, aliases=("bo tp1 size",), fmt="{v:g}%"),
+    _s("strat_b.bo_tp2_r", 3.0, 1, 20, aliases=("bo tp2",), fmt="{v:g}R"),
+    _s("strat_b.bo_time_stop_h", 6.0, 0.5, 48, aliases=("bo time stop",), fmt="{v:g}h"),
+    _s("strat_b.bo_risk_pct", 1.0, 0.1, 3, aliases=("bo risk",), fmt="{v:g}%"),
+    _s("strat_b.bo_max_trades_day", 3, 1, 20, aliases=("bo max trades",), fmt="{v}"),
+    _s("strat_b.bo_max_loss_streak", 2, 1, 10, aliases=("bo loss streak",), fmt="{v}"),
+    _s("strat_b.bo_daily_loss_pct", 3.0, 0.5, 20, aliases=("bo daily loss",), fmt="-{v:g}%", neg=True),
+    _s("strat_b.bo_halt_h", 24.0, 1, 168, aliases=("bo halt",), fmt="{v:g}h"),
+    _s("strat_b.bo_cost_mult", 3.5, 1, 10, aliases=("bo cost multiple",), fmt="{v:g}x"),
+    _s("strat_b.bo_cost_floor_pct", 0.05, 0, 5, aliases=("bo cost floor",), fmt="{v:g}%"),
+    _s("strat_b.bo_net_fee_usd", 0.04, 0, 5, aliases=("bo network fee",), fmt="${v:,.2f}"),
+    _s("strat_b.bo_funding_max_pct", 0.06, 0, 1, aliases=("bo funding",), fmt="{v:g}%/8h"),
+    _s("strat_b.bo_event_window_min", 30.0, 0, 240, aliases=("bo event window",), fmt="±{v:g} min"),
+    _s("strat_b.bo_news_veto", True, aliases=("bo news veto",), fmt="{v}"),
+    _s("strat_b.bo_poll_s", 15, 5, 120, aliases=("bo poll",), fmt="{v}s"),
+    _s("strat_b.bo_eval_delay_s", 20, 0, 600, aliases=("bo eval delay",), fmt="{v}s"),
+    # DECISION 102 (owner 2026-11-29 5:34 PM CT t576u): bar / trend timeframe and exit style for the breakout rules.
+    _s("strat_b.bo_tf", "15m", kind="choice", choices=("15m", "1h"), aliases=("bo timeframe",)),
+    _s("strat_b.bo_trend_tf", "1h", kind="choice", choices=("1h", "4h"), aliases=("bo trend timeframe",)),
+    _s("strat_b.bo_exit", "targets", kind="choice", choices=("targets", "trail"), aliases=("bo exit",)),
+    _s("strat_b.bo_trail_atr", 3.0, 1, 10, aliases=("bo trail",), fmt="{v:g}x ATR"),
     _s("strat_b.gta_stop_pct", 30.0, 1, 90, aliases=("gta stop", "b gta stop"), fmt="-{v:g}%", neg=True),
     _s("strat_b.gta_tp_pct", 20.0, 1, 1000, aliases=("gta tp", "b gta take profit"), fmt="+{v:g}%"),
     _s("strat_b.gta_profit_hold_s", 60, 1, 3600, aliases=("gta profit hold", "b gta hold"), fmt="{v}s"),
@@ -258,6 +299,53 @@ SPECS: list[Spec] = [
     _s("strat_b.rs_min_lp_locked_pct", 99.0, 0, 100, aliases=("research lp locked",), fmt="{v:g}%"),   # DECISION 97: B's own LP guard
     _s("strat_b.rs_book_small_usd", 34.0, 1, 1_000_000, aliases=("research small book",), fmt="${v:,.2f}"),
     _s("strat_b.rs_book_large_usd", 500.0, 1, 1_000_000, aliases=("research large book",), fmt="${v:,.2f}"),
+    # DECISION 98: PAPER-only break-even exit + new-floor buy-back loop (strat_b_loop.py). No LIVE path exists.
+    _s("strat_b.loop_enabled", False, aliases=("buy back loop", "buyback loop", "break even loop")),
+    _s("strat_b.loop_lock_pct", 3.0, 0, 100, aliases=("loop lock", "break even lock"), fmt="+{v:g}%"),
+    _s("strat_b.loop_stop_pct", 15.0, 0.5, 50, aliases=("loop stop", "break even stop"), fmt="-{v:g}%", neg=True),
+    _s("strat_b.loop_stop_grace_s", 120, 0, 3600, aliases=("loop grace", "loop stop grace"), fmt="{v}s"),   # owner 2026-11-29 4:02 PM CT
+    _s("strat_b.loop_dip_pct", 12.0, 1, 90, aliases=("loop dip", "buy back dip"), fmt="-{v:g}%", neg=True),
+    _s("strat_b.loop_floor_hold_s", 120, 5, 3600, aliases=("loop floor hold", "floor hold"), fmt="{v}s"),
+    _s("strat_b.loop_floor_bounce_pct", 5.0, 0, 100, aliases=("loop bounce", "floor bounce"), fmt="+{v:g}%"),
+    _s("strat_b.loop_floor_chase_pct", 8.0, 0.5, 100, aliases=("loop chase", "floor chase"), fmt="+{v:g}%"),
+    _s("strat_b.loop_better_pct", 5.0, 0, 90, aliases=("loop better",), fmt="{v:g}%"),
+    _s("strat_b.loop_max_reentries", 3, 0, 10, aliases=("loop max", "max buy backs", "max buybacks"), fmt="{v}"),
+    _s("strat_b.loop_hard_floor_pct", 40.0, 5, 95, aliases=("loop hard floor", "loop floor"), fmt="-{v:g}%", neg=True),
+    _s("strat_b.loop_watch_min", 60, 5, 1440, aliases=("loop watch",), fmt="{v}m"),
+    _s("strat_b.loop_active_window_s", 300, 30, 3600, aliases=("loop window",), fmt="{v}s"),
+    _s("strat_b.loop_min_range_pct", 10.0, 0, 1000, aliases=("loop range", "loop volatility"), fmt="{v:g}%"),
+    _s("strat_b.loop_min_tx_m5", 30, 0, 100000, aliases=("loop txns",), fmt="{v}"),
+    _s("strat_b.loop_min_vol_m5_usd", 1000.0, 0, 100_000_000, aliases=("loop volume",), fmt="${v:,.0f}"),
+    _s("strat_b.loop_min_buy_ratio", 0.40, 0, 1, aliases=("loop buy ratio",), fmt="{v:g}"),
+    _s("strat_b.loop_dead_s", 180, 30, 3600, aliases=("loop dead",), fmt="{v}s"),
+    _s("strat_b.loop_max_liq_drop_pct", 50.0, 1, 100, aliases=("loop liq drop",), fmt="{v:g}%"),
+    # Strat B2.0 (owner 2026-11-29 4:09 / 4:14 PM CT, t560u, DECISION 100): separate 4H swing strategy on BTC/ETH/SOL,
+    # PAPER only. Keys are prefixed "b2 ..." in chat; strat_b2.mode / max_trade_usd / share_pct are protected (force only).
+    _s("strat_b2.enabled", True, aliases=("b2", "strat b2", "strategy b2"), fmt="{v}"),
+    _s("strat_b2.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("b2 mode",)),
+    _s("strat_b2.app_visible", True, aliases=("b2 app", "show b2")),   # t604u: false = B2.0 tab, card and phone pushes hidden (still runs)
+    _s("strat_b2.assets", "BTC,ETH,SOL", kind="str", aliases=("b2 assets",)),
+    _s("strat_b2.share_pct", 50.0, 0, 100, aliases=("b2 share",), fmt="{v:g}%"),
+    _s("strat_b2.max_trade_usd", 50.0, 1, 50, aliases=("b2 max trade",), fmt="${v:,.2f}"),
+    _s("strat_b2.min_trade_usd", 5.0, 1, 50, aliases=("b2 min trade",), fmt="${v:,.2f}"),
+    _s("strat_b2.max_open", 3, 1, 3, aliases=("b2 max open",), fmt="{v}"),
+    _s("strat_b2.risk_pct", 1.5, 0.1, 5, aliases=("b2 risk",), fmt="{v:g}%"),
+    _s("strat_b2.atr_mult", 1.5, 0.5, 5, aliases=("b2 atr",), fmt="{v:g}x"),
+    _s("strat_b2.tp1_r", 2.0, 0.5, 10, aliases=("b2 tp1",), fmt="{v:g}R"),
+    _s("strat_b2.tp1_frac_pct", 50.0, 10, 100, aliases=("b2 tp1 size",), fmt="{v:g}%"),
+    _s("strat_b2.rsi_cross", 42.0, 10, 90, aliases=("b2 rsi",), fmt="{v:g}"),
+    _s("strat_b2.vol_mult", 1.2, 0.5, 5, aliases=("b2 volume",), fmt="{v:g}x"),
+    _s("strat_b2.pullback_bars", 3, 1, 10, aliases=("b2 pullback bars",), fmt="{v}"),
+    _s("strat_b2.funding_max_pct", 0.05, 0.001, 1, aliases=("b2 funding",), fmt="{v:g}%/8h"),
+    _s("strat_b2.event_window_h", 2.0, 0, 24, aliases=("b2 event window",), fmt="±{v:g}h"),
+    _s("strat_b2.cb_dd_pct", 4.5, 0.5, 50, aliases=("b2 breaker",), fmt="{v:g}%"),
+    _s("strat_b2.cb_halt_h", 24.0, 1, 168, aliases=("b2 breaker halt",), fmt="{v:g}h"),
+    _s("strat_b2.fg_bear", 25.0, 0, 100, aliases=("b2 bearish at",), fmt="{v:g}"),
+    _s("strat_b2.fg_bull", 60.0, 0, 100, aliases=("b2 bullish at",), fmt="{v:g}"),
+    _s("strat_b2.fee_pct", 0.1, 0, 5, aliases=("b2 fee",), fmt="{v:g}%"),
+    _s("strat_b2.poll_s", 60, 15, 600, aliases=("b2 poll",), fmt="{v}s"),
+    _s("strat_b2.eval_delay_s", 60, 0, 1800, aliases=("b2 eval delay",), fmt="{v}s"),
+    _s("strat_b2.status_check", True, aliases=("b2 status check",), fmt="{v}"),
     # DECISION 92: Strategy A profile. scanner = the old A (default, restorable); copy = only copy a wallet's trades;
     # hybrid = scanner buys at a tiny fixed PAPER size until the copied wallet buys, then copy it too. Owner command only.
     _s("gmgn.profile", "scanner", kind="choice", choices=("scanner", "copy", "hybrid"), aliases=("a profile", "strategy a profile")),
@@ -279,6 +367,161 @@ SPECS: list[Spec] = [
     _s("copy.flat_usd", 20.0, 1, 10000, aliases=("copy size", "copy flat"), fmt="${v:,.2f}"),
     _s("copy.first_buy_only", True, aliases=("copy first buy only",)),
     _s("copy.every_n", 1, 1, 10, aliases=("copy every",), fmt="every {v}"),   # DECISION 94: per coin, copy his 1st, (1+n)th, ... buy of that coin
+    # owner 2026-11-20 2:59 PM CT (t496u): a LIVE copy held this long that never reached +gain_pct is sold the first
+    # time it is in profit after fees (0 = off). His sells and the -backstop stay as they are.
+    _s("copy.profit_timeout_min", 60.0, 0, 10080, aliases=("copy profit timeout", "copy timeout"), fmt="{v:g} min"),
+    _s("copy.profit_timeout_gain_pct", 20.0, 1, 1000, aliases=("copy profit timeout gain",), fmt="+{v:g}%"),
+    # t511u group buys (A): buy when group.min_buyers watched wallets first-buy a mint within group.window_min
+    _s("group.enabled", False, aliases=("group buys",), fmt="{v}"),
+    _s("group.wallets", "[]", aliases=("group wallets",), fmt="{v}"),
+    _s("group.min_buyers", 2, 2, 10, aliases=("group min buyers",), fmt="{v:g} wallets"),
+    _s("group.window_min", 10.0, 1, 120, aliases=("group window",), fmt="{v:g} min"),
+    _s("group.flat_usd", 20.0, 1, 50, aliases=("group size",), fmt="${v:g}"),
+    _s("group.max_open", 4, 1, 20, aliases=("group max open",), fmt="{v:g}"),
+    _s("group.max_tickets_night", 20, 1, 200, aliases=("group tickets",), fmt="{v:g}"),
+    _s("group.stop_pct", 35.0, 5, 90, aliases=("group stop",), fmt="-{v:g}%"),
+    _s("group.profit_timeout_min", 60.0, 0, 10080, aliases=("group profit timeout",), fmt="{v:g} min"),
+    _s("group.profit_timeout_gain_pct", 20.0, 1, 1000, aliases=("group profit timeout gain",), fmt="+{v:g}%"),
+    _s("group.dead_min", 180.0, 10, 10080, aliases=("group dead money",), fmt="{v:g} min"),
+    _s("group.min_sol", 0.05, 0.001, 100, aliases=("group min sol",), fmt="{v:g} SOL"),
+    _s("group.poll_gap_s", 2.0, 0.5, 60, aliases=("group poll gap",), fmt="{v:g}s"),
+    # DECISION 99 (owner 2026-11-29 4:03 PM CT, t558u): Strategy A LIVE break-even exit + new-floor buy-back loop (a_loop.py).
+    _s("gmgn.loop_enabled", False, aliases=("a loop", "a buy back loop", "strat a loop")),
+    _s("gmgn.a_trade_usd", 0.0, 0, 10000, aliases=("a trade size", "strat a size"), fmt="${v:,.2f}"),   # 0 = cap ladder; owner 2026-11-25: A buys B's amounts
+    _s("gmgn.a_max_loss_usd", 0.0, 0, 10000, aliases=("a max loss", "a loss limit", "strat a loss limit"), fmt="${v:,.2f}"),   # DECISION 103, 0 = off
+    # DECISION 107 (owner t593u): A LIVE skips coins down more than this over 5 min (DexScreener m5; 0 = off), and caps the
+    # first A LIVE ticket after each loss-counter start (8 AM CT reset or relaunch) at gmgn.a_first_trade_usd (0 = off).
+    _s("gmgn.a_max_m5_drop_pct", 0.0, 0, 100, aliases=("a max m5 drop", "a falling filter"), fmt="{v:g}%"),
+    _s("gmgn.a_first_trade_usd", 0.0, 0, 10000, aliases=("a first trade", "a first ticket"), fmt="${v:,.2f}"),
+    # DECISION 105: Strat A2.0 (tuned A, B's old slot). a2.mode is protected; LIVE buys go through GmgnTrader.a2_buy (DECISION 106).
+    _s("a2.enabled", True, aliases=("a2", "strat a2", "a2.0")),
+    _s("a2.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("a2 mode",)),
+    _s("a2.trade_usd", 50.0, 1, 10000, aliases=("a2 size",), fmt="${v:,.2f}"),
+    # DECISION 106 (owner t591u): A2.0's share of the real wallet while LIVE (A keeps gmgn.live_wallet_share_pct).
+    # While A's daily loss stop is tripped, A2.0 gets 100% (gmgn_trader.share_pct) until the 8 AM CT reset.
+    _s("a2.live_wallet_share_pct", 50.0, 0, 100, aliases=("a2 share",), fmt="{v:g}%"),
+    # DECISION 111 (owner t609u): A2.0 LIVE ticket = the first tier its free SOL covers (fees, rent, reserve, in-flight buys),
+    # else whatever it covers down to a2.min_trade_usd, else skip. The top tier is A2.0's per-trade cap.
+    _s("a2.ticket_tiers", "50", kind="str", aliases=("a2 tiers", "a2 ticket tiers")),
+    _s("a2.min_trade_usd", 10.0, 1, 1000, aliases=("a2 min ticket",), fmt="${v:,.2f}"),
+    # DECISION 113 (owner t614u/t615u): A2.0 stops new LIVE buys for the day at this realized loss (0 = off). a2_kill.py
+    _s("a2.max_loss_usd", 0.0, 0, 10000, aliases=("a2 loss limit", "a2 max loss"), fmt="${v:,.2f}"),
+    # DECISION 122 (owner t653u): tonight-only resume kill. 0 = off. When a2_kill_resume_night matches the current
+    # night, new buys are allowed even if the $150 daily kill already tripped; realized net of rows closed at or after
+    # a2_kill_resume_since is compared to this limit. Expires at the 8 AM CT night change; the $150 daily kill returns.
+    _s("a2.resume_loss_usd", 0.0, 0, 10000, aliases=("a2 resume loss", "a2 resume kill"), fmt="${v:,.2f}"),
+    # DECISION 116 (owner t632u): at this realized A2.0 LIVE net loss the ticket drops to a2.stepdown_ticket_usd until 8 AM CT
+    _s("a2.stepdown_loss_usd", 0.0, 0, 10000, aliases=("a2 stepdown loss",), fmt="${v:,.2f}"),
+    _s("a2.stepdown_ticket_usd", 50.0, 1, 10000, aliases=("a2 stepdown ticket",), fmt="${v:,.2f}"),
+    # DECISION 117 (owner t637u): separate GMGN server-side limit stop at -X% from the market fill, placed N s after an A2.0 LIVE buy. 0 = off
+    _s("a2.gmgn_stop_pct", 0.0, 0, 90, aliases=("a2 gmgn stop",), fmt="-{v:g}%", neg=True),
+    _s("a2.gmgn_stop_delay_s", 180, 0, 3600, aliases=("a2 gmgn stop delay",), fmt="{v}s"),  # DECISION 119: 120s -> 180s
+    # DECISION 120 (owner t644s2129): sell this fraction of an A2.0 LIVE bag once, the first time price is +X% vs desk entry. 0% = off
+    _s("a2.partial_tp_pct", 0.0, 0, 1000, aliases=("a2 partial tp", "a2 take profit"), fmt="+{v:g}%"),
+    _s("a2.partial_tp_frac", 0.5, 0.05, 0.95, aliases=("a2 partial frac", "a2 take profit frac"), fmt="{v:.0%}"),
+    # DECISION 121 (owner t649u): A2.0 LIVE adaptive bounce-aware stop. Off until armed; a -$100 realized budget
+    # auto-disables it. Never changes the $150 daily kill. p_min / widen / budget are protected.
+    _s("a2.adaptive_stop_enabled", False, aliases=("a2 adaptive", "a2 smart stop")),
+    _s("a2.adaptive_p_min", 0.70, 0.5, 0.99, aliases=("a2 adaptive p", "a2 bounce p"), fmt="{v:g}"),
+    _s("a2.adaptive_widen_pct", 30.0, 16, 39, aliases=("a2 adaptive widen",), fmt="-{v:g}%", neg=True),
+    _s("a2.adaptive_budget_usd", 100.0, 0, 10000, aliases=("a2 adaptive budget",), fmt="${v:,.2f}"),
+    _s("a2.max_open", 4, 1, 20, aliases=("a2 max open",), fmt="{v}"),
+    _s("a2.min_m5_pct", -5.0, -100, 1000, aliases=("a2 min m5",), fmt="{v:+g}%"),
+    _s("a2.min_liq_usd", 12000.0, 0, 100_000_000, aliases=("a2 min liq",), fmt="${v:,.0f}"),
+    # DECISION 115 (owner-chat t618u): A2.0 rug filters on the Auditor's own numbers at signal time. 0 = off. Missing data = fail open + log.
+    _s("a2.max_bundle_pct", 5.0, 0, 100, aliases=("a2 max bundle", "a2 bundle limit"), fmt="{v:g}%"),
+    _s("a2.max_dev_pct", 0.0, 0, 100, aliases=("a2 max dev",), fmt="{v:g}%"),
+    _s("a2.max_m5_pct", 0.0, 0, 100000, aliases=("a2 max m5", "a2 max pump"), fmt="+{v:g}%"),
+    _s("a2.stop_pct", 15.0, 1, 90, aliases=("a2 stop",), fmt="-{v:g}%", neg=True),
+    _s("a2.grace_s", 180, 0, 3600, aliases=("a2 grace",), fmt="{v}s"),  # DECISION 119: A2.0 desk stop arms at 180s (A and S1 keep their own 120s keys)
+    _s("a2.floor_pct", 40.0, 5, 95, aliases=("a2 floor",), fmt="-{v:g}%", neg=True),
+    _s("a2.trail_start_pct", 20.0, 0, 1000, aliases=("a2 trail start",), fmt="+{v:g}%"),
+    _s("a2.trail_pct", 15.0, 1, 90, aliases=("a2 trail",), fmt="{v:g}%"),
+    _s("a2.trail_floor_pct", 5.0, -50, 1000, aliases=("a2 trail floor",), fmt="+{v:g}%"),
+    _s("a2.max_hold_min", 15.0, 0, 1440, aliases=("a2 max hold",), fmt="{v:g}m"),
+    _s("a2.slip_pct", 2.0, 0, 50, aliases=("a2 slippage",), fmt="{v:g}%"),
+    _s("a2.poll_s", 5.0, 2, 120, aliases=("a2 poll",), fmt="{v:g}s"),
+    # DECISION 118 (owner-chat t641u): Strat A PAPER track 'S1 no-chase 60s' (strat_a_s1.py, own table, PAPER only)
+    _s("a.s1_enabled", False, aliases=("a s1", "a no chase")),
+    _s("a.s1_delay_s", 60, 10, 600, aliases=("a s1 delay",), fmt="{v}s"),
+    _s("a.s1_max_up_pct", 0.0, -50, 100, aliases=("a s1 max up",), fmt="{v:+g}%"),
+    _s("a.s1_min_liq_usd", 12000.0, 0, 100_000_000, aliases=("a s1 min liq",), fmt="${v:,.0f}"),
+    _s("a.s1_max_mc_usd", 300000.0, 0, 1_000_000_000, aliases=("a s1 max mc",), fmt="${v:,.0f}"),
+    _s("a.s1_max_bundle_pct", 5.0, 0, 100, aliases=("a s1 max bundle",), fmt="{v:g}%"),
+    _s("a.s1_trade_usd", 75.0, 1, 10000, aliases=("a s1 trade",), fmt="${v:,.2f}"),
+    _s("a.s1_stepdown_loss_usd", 100.0, 0, 10000, aliases=("a s1 stepdown loss",), fmt="${v:,.2f}"),
+    _s("a.s1_stepdown_ticket_usd", 50.0, 1, 10000, aliases=("a s1 stepdown ticket",), fmt="${v:,.2f}"),
+    _s("a.s1_max_loss_usd", 150.0, 0, 100000, aliases=("a s1 max loss",), fmt="${v:,.2f}"),
+    _s("a.s1_backstop_pct", 40.0, 0, 95, aliases=("a s1 backstop",), fmt="-{v:g}%", neg=True),
+    _s("a.s1_gstop_pct", 15.0, 0, 90, aliases=("a s1 gmgn stop",), fmt="-{v:g}%", neg=True),
+    _s("a.s1_gstop_delay_s", 120, 0, 3600, aliases=("a s1 gmgn stop delay",), fmt="{v}s"),
+    _s("a.s1_stop_pct", 15.0, 1, 90, aliases=("a s1 stop",), fmt="-{v:g}%", neg=True),
+    _s("a.s1_grace_s", 120, 0, 3600, aliases=("a s1 grace",), fmt="{v}s"),
+    _s("a.s1_floor_pct", 40.0, 5, 95, aliases=("a s1 floor",), fmt="-{v:g}%", neg=True),
+    _s("a.s1_trail_start_pct", 20.0, 0, 1000, aliases=("a s1 trail start",), fmt="+{v:g}%"),
+    _s("a.s1_trail_pct", 15.0, 1, 90, aliases=("a s1 trail",), fmt="{v:g}%"),
+    _s("a.s1_trail_floor_pct", 5.0, -50, 1000, aliases=("a s1 trail floor",), fmt="+{v:g}%"),
+    _s("a.s1_max_hold_min", 15.0, 0, 1440, aliases=("a s1 max hold",), fmt="{v:g}m"),
+    _s("a.s1_slip_pct", 2.0, 0, 50, aliases=("a s1 slippage",), fmt="{v:g}%"),
+    _s("a.s1_poll_s", 5.0, 2, 120, aliases=("a s1 poll",), fmt="{v:g}s"),
+    # DECISION 125 (owner t663u "Send it live on real money"): Strat F, surge-coin consolidation breakout (strat_f.py).
+    # Entries/exits match /workspace/stopbt wr_steady "mc>=1M | no steady filter | stop30@60s hold120 TP15".
+    # f.enabled is the off switch: protected (owner command, force) but hot-loaded (config.HOTLOAD_PROTECTED).
+    _s("f.enabled", False, aliases=("strat f",)),
+    _s("f.mode", "PAPER", kind="choice", choices=("PAPER", "LIVE"), aliases=("f mode",)),
+    _s("f.trade_usd", 50.0, 1, 10000, aliases=("f size", "f ticket"), fmt="${v:,.2f}"),
+    _s("f.ticket_tiers", "50,20", kind="str", aliases=("f tiers", "f ticket tiers")),             # DECISION 126 (t668u)
+    _s("f.min_trade_usd", 10.0, 1, 1000, aliases=("f min ticket",), fmt="${v:,.2f}"),
+    _s("f.max_loss_usd", 50.0, 0, 10000, aliases=("f loss limit", "f max loss"), fmt="${v:,.2f}"),   # 0 = off; 8 AM-8 AM CT
+    _s("f.max_open", 3, 1, 20, aliases=("f max open",), fmt="{v}"),
+    _s("f.max_tickets_night", 40, 1, 500, aliases=("f tickets",), fmt="{v}"),
+    _s("f.live_wallet_share_pct", 100.0, 0, 100, aliases=("f share",), fmt="{v:g}%"),
+    _s("f.watch_h", 6.0, 0.5, 48, aliases=("f watch",), fmt="{v:g}h"),
+    _s("f.min_mc_usd", 1_000_000.0, 0, 1e12, aliases=("f min mc",), fmt="${v:,.0f}"),
+    _s("f.max_mc_usd", 100_000_000.0, 0, 1e12, aliases=("f max mc",), fmt="${v:,.0f}"),
+    _s("f.min_liq_usd", 100_000.0, 0, 1e12, aliases=("f min liq",), fmt="${v:,.0f}"),
+    _s("f.max_top10_pct", 50.0, 0, 100, aliases=("f max top10",), fmt="{v:g}%"),
+    _s("f.max_bundle_pct", 15.0, 0, 100, aliases=("f max bundle",), fmt="{v:g}%"),
+    _s("f.min_age_min", 15.0, 0, 100000, aliases=("f min age",), fmt="{v:g}m"),
+    _s("f.rise_pct", 15.0, 0, 10000, aliases=("f rise",), fmt="+{v:g}%"),
+    _s("f.rise_win_min", 60, 5, 1440, aliases=("f rise window",), fmt="{v}m"),
+    _s("f.pull_pct", 5.0, 0, 90, aliases=("f pullback",), fmt="{v:g}%"),
+    _s("f.brk_win_min", 15, 4, 240, aliases=("f breakout window",), fmt="{v}m"),
+    _s("f.vol_x", 1.5, 0, 100, aliases=("f volume x",), fmt="{v:g}x"),
+    _s("f.buy_share", 0.5, 0, 1, aliases=("f up share",), fmt="{v:g}"),
+    _s("f.cooldown_s", 3600, 0, 86400, aliases=("f cooldown",), fmt="{v}s"),
+    _s("f.tp_pct", 15.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),
+    _s("f.tp_backup_s", 4.0, 0, 120, aliases=("f tp backup",), fmt="{v:g}s"),
+    _s("f.stop_pct", 30.0, 1, 90, aliases=("f stop",), fmt="-{v:g}%", neg=True),
+    _s("f.stop_confirm_s", 60, 0, 3600, aliases=("f stop confirm",), fmt="{v}s"),
+    _s("f.backstop_pct", 40.0, 5, 95, aliases=("f backstop",), fmt="-{v:g}%", neg=True),
+    _s("f.max_hold_min", 120.0, 1, 1440, aliases=("f max hold",), fmt="{v:g}m"),
+    _s("f.gecko_rpm", 20, 1, 30, aliases=("f gecko rpm",), fmt="{v}/min"),
+    _s("f.max_signal_age_s", 90, 30, 600, aliases=("f signal age",), fmt="{v}s"),
+    _s("gmgn.loop_tp_pct", 0.0, 0, 1000, aliases=("a take profit", "a loop tp"), fmt="+{v:g}%"),          # DECISION 104, 0 = off
+    _s("gmgn.loop_stale_min", 0.0, 0, 1440, aliases=("a stale", "a loop stale"), fmt="{v:g}m"),            # DECISION 104, 0 = off
+    _s("gmgn.loop_stale_gain_pct", 0.0, -100, 1000, aliases=("a stale gain",), fmt="{v:+g}%"),
+    _s("gmgn.loop_max_hold_min", 0.0, 0, 1440, aliases=("a max hold", "a loop max hold"), fmt="{v:g}m"),   # DECISION 104, 0 = off
+    _s("gmgn.paper_slip_pct", 0.0, 0, 50, aliases=("a paper slippage", "paper slippage"), fmt="{v:g}%"),  # DECISION 104: >0 also charges priority+tip
+    _s("gmgn.loop_lock_pct", 3.0, 0, 100, aliases=("a loop lock",), fmt="+{v:g}%"),
+    _s("gmgn.loop_stop_pct", 15.0, 0.5, 50, aliases=("a loop stop",), fmt="-{v:g}%", neg=True),
+    _s("gmgn.loop_stop_grace_s", 120, 0, 3600, aliases=("a loop grace",), fmt="{v}s"),
+    _s("gmgn.loop_dip_pct", 12.0, 1, 90, aliases=("a loop dip",), fmt="-{v:g}%", neg=True),
+    _s("gmgn.loop_floor_hold_s", 120, 5, 3600, aliases=("a loop floor hold",), fmt="{v}s"),
+    _s("gmgn.loop_floor_bounce_pct", 5.0, 0, 100, aliases=("a loop bounce",), fmt="+{v:g}%"),
+    _s("gmgn.loop_floor_chase_pct", 8.0, 0.5, 100, aliases=("a loop chase",), fmt="+{v:g}%"),
+    _s("gmgn.loop_better_pct", 5.0, 0, 90, aliases=("a loop better",), fmt="{v:g}%"),
+    _s("gmgn.loop_max_reentries", 3, 0, 10, aliases=("a loop max", "a max buy backs"), fmt="{v}"),
+    _s("gmgn.loop_hard_floor_pct", 40.0, 5, 95, aliases=("a loop hard floor",), fmt="-{v:g}%", neg=True),
+    _s("gmgn.loop_watch_min", 60, 5, 1440, aliases=("a loop watch",), fmt="{v}m"),
+    _s("gmgn.loop_active_window_s", 300, 30, 3600, aliases=("a loop window",), fmt="{v}s"),
+    _s("gmgn.loop_min_range_pct", 10.0, 0, 1000, aliases=("a loop range",), fmt="{v:g}%"),
+    _s("gmgn.loop_min_tx_m5", 30, 0, 100000, aliases=("a loop txns",), fmt="{v}"),
+    _s("gmgn.loop_min_vol_m5_usd", 1000.0, 0, 100_000_000, aliases=("a loop volume",), fmt="${v:,.0f}"),
+    _s("gmgn.loop_min_buy_ratio", 0.40, 0, 1, aliases=("a loop buy ratio",), fmt="{v:g}"),
+    _s("gmgn.loop_dead_s", 180, 30, 3600, aliases=("a loop dead",), fmt="{v}s"),
+    _s("gmgn.loop_max_liq_drop_pct", 50.0, 1, 100, aliases=("a loop liq drop",), fmt="{v:g}%"),
+    _s("gmgn.loop_poll_s", 10.0, 3, 120, aliases=("a loop poll",), fmt="{v:g}s"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
@@ -286,13 +529,29 @@ CAP_KEYS = ("gmgn.cap_trade_usd", "gmgn.step_trade_usd", "gmgn.max_tickets_night
 PROTECTED = {"desk.mode", "gmgn.mode", "gmgn.live_gate_h", "strat_b.mode", *CAP_KEYS,
              # DECISION 71: wallet split + B's own LIVE caps are money limits too (owner command, force=True)
              "gmgn.live_wallet_share_pct", "strat_b.live_wallet_share_pct", "strat_b.live_max_open", "strat_b.live_max_tickets_night",
-             "gmgn.profile"}   # strat_b.mode: PAPER|LIVE, owner command only (DECISION 66)
+             "gmgn.profile", "strat_b2.mode", "strat_b2.max_trade_usd", "strat_b2.share_pct"}   # strat_b.mode: PAPER|LIVE, owner command only (DECISION 66)
+PROTECTED |= {"gmgn.loop_enabled", "gmgn.a_trade_usd"}   # DECISION 99: A LIVE loop switch + A ticket are money settings
+PROTECTED |= {"gmgn.a_max_loss_usd", "a2.mode", "a2.trade_usd"}   # DECISION 103: A real-money loss kill switch
+PROTECTED |= {"a2.live_wallet_share_pct"}   # DECISION 106: A2.0 LIVE wallet share
+PROTECTED |= {"gmgn.a_max_m5_drop_pct", "gmgn.a_first_trade_usd"}   # DECISION 107: A falling filter + first-ticket cap
+PROTECTED |= {"f.ticket_tiers", "f.min_trade_usd"}   # DECISION 126: Strat F tiered ticket
+PROTECTED |= {"a2.ticket_tiers", "a2.min_trade_usd"}   # DECISION 111: A2.0 LIVE tiered ticket
+PROTECTED |= {"a2.max_loss_usd"}   # DECISION 113: A2.0 daily real-money loss kill
+PROTECTED |= {"a2.resume_loss_usd"}   # DECISION 122: A2.0 tonight-only resume kill
+PROTECTED |= {"a2.stepdown_loss_usd", "a2.stepdown_ticket_usd"}   # DECISION 116: A2.0 automatic ticket step-down
+PROTECTED |= {"a2.gmgn_stop_pct", "a2.gmgn_stop_delay_s"}   # DECISION 117 / 119: A2.0 GMGN -15% stop at 180s
+PROTECTED |= {"a2.partial_tp_pct", "a2.partial_tp_frac"}   # DECISION 120: A2.0 LIVE sell 50% at +25%
+PROTECTED |= {"a2.adaptive_stop_enabled", "a2.adaptive_p_min", "a2.adaptive_widen_pct", "a2.adaptive_budget_usd"}  # DECISION 121
+PROTECTED |= {"f.enabled", "f.mode", "f.trade_usd", "f.max_loss_usd", "f.max_open", "f.max_tickets_night",
+              "f.live_wallet_share_pct", "f.stop_pct", "f.tp_pct", "f.backstop_pct", "f.max_hold_min"}   # DECISION 125: Strat F LIVE money settings
+HOTLOAD_PROTECTED = {"f.enabled"}   # DECISION 125: protected, but the running desk picks it up without a restart (off switch)
+PROTECTED |= {"a.s1_enabled"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "copy.")):   # Strategy B / copy (DECISION 92) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = "strat b " if _sp.key.startswith("strat_b.") else "copy "
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)
@@ -375,6 +634,14 @@ def parse_value(spec: Spec, raw) -> object:
                 raise SettingError("rpc_url must start with https://")
             if spec.key == "scanner.recheck_minutes":
                 return normalize_recheck_minutes(raw)
+            if spec.key in ("a2.ticket_tiers", "f.ticket_tiers"):    # DECISION 111 / 126: "100,75,50"
+                try:
+                    v = [float(x.strip().lstrip("$")) for x in str(raw).split(",") if x.strip()]
+                except ValueError:
+                    raise SettingError(f"{spec.key} must be dollar amounts like 100,75,50")
+                if not v or any(x <= 0 or x > 1000 for x in v):
+                    raise SettingError(f"{spec.key}: each tier must be between $0 and $1,000")
+                return ",".join(f"{x:g}" for x in sorted(set(v), reverse=True))
             if spec.key in ("gmgn.pnl_since", "strat_b.pnl_since"):
                 import pnl_since
                 if pnl_since.parse(r) is None:
@@ -431,7 +698,7 @@ class Settings:
         rows = dict(self.db.q("SELECT key, value FROM settings"))
         changed = []
         for sp in SPECS:
-            if sp.key in PROTECTED:
+            if sp.key in PROTECTED and sp.key not in HOTLOAD_PROTECTED:
                 continue
             new = json.loads(rows[sp.key]) if sp.key in rows else sp.default
             old = self._cache.get(sp.key)

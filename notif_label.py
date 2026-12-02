@@ -9,14 +9,24 @@ from __future__ import annotations
 import re
 
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
-LABELS = ("Strat A", "Strat B", "Desk")
+LABELS = ("Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Strat F", "Desk")   # Strat F: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
 
 def who(kind: str, text: str) -> str:
     kind = kind or "info"
     first = (text or "").split("\n", 1)[0]
+    if kind == "strat_b2" or first.startswith("Strat B2.0 "):   # DECISION 100
+        return "Strat B2.0"
+    if kind == "strat_a2" or first.startswith("Strat A2.0 "):   # DECISION 105
+        return "Strat A2.0"
+    if kind == "strat_f" or first.startswith("Strat F "):       # DECISION 125: never muted (not Strat A)
+        return "Strat F"
     if kind == "strat_b" or first.startswith(("B LIVE · ", "STRATEGY B · ", "B PAPER · ")):
         return "Strat B"
+    # A "Desk:" / "Desk ·" headline must stay Desk even when the transport kind is gmgn_alert.
+    # Otherwise mute_paper_a would drop A2.0 resume/daily-kill alerts while Strat A is PAPER (DECISION 123).
+    if first.startswith(("Desk:", "Desk · ", "Desk ")):
+        return "Desk"
     if kind.startswith(("gmgn", "stage_")) or first.startswith(("GMGN · ", "PAPER · GMGN · ")):
         return "Strat A"
     return "Desk"
@@ -127,7 +137,10 @@ def headline(kind: str, text: str) -> tuple[str, str]:
 
 
 def is_labelled(text: str) -> bool:
-    return (text or "").startswith(tuple(f"{l} " for l in LABELS))
+    t = text or ""
+    if t.startswith(tuple(f"{l} " for l in LABELS)):
+        return True
+    return t.startswith("Desk:")                     # "Desk: A2.0 kill hit" is already the headline
 
 
 def telegram(kind: str, text: str) -> str:
@@ -139,3 +152,20 @@ def telegram(kind: str, text: str) -> str:
     core, _ = strip_tags(first)
     body = core if core and not title.endswith(core) else ""
     return "\n".join(x for x in (title, body, rest) if x)
+
+
+def mute_paper_a(s, kind: str, text: str) -> bool:
+    """DECISION 114 (owner t618u): True = drop this Strat A trade/pipeline alert.
+    Mute only while gmgn.mode is PAPER and gmgn.notify_when_paper is false.
+    Strat A2.0, B, B2.0, Desk, and A's daily-kill / resume / relaunch alerts are never muted."""
+    try:
+        if not s or s["gmgn.notify_when_paper"] or s["gmgn.mode"] != "PAPER":
+            return False
+    except Exception:
+        return False
+    if who(kind, text) != "Strat A":
+        return False
+    first = (text or "").split("\n", 1)[0]
+    if first.startswith(("Strat A stopped for the day", "Strat A resumed LIVE")):
+        return False
+    return True

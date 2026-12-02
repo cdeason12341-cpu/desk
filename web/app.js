@@ -4,7 +4,7 @@
   "use strict";
   const POLL_S = 30, LIVE_POLL_S = 15, SALT = "grok-bot-desk/v1/salt", ITER = 200000;
   const AGENTS = ["scanner", "auditor", "analyst", "executor", "risk"];
-  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", ...AGENTS.map(a => `agents/${a}.json`)];
+  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = new TextEncoder();
@@ -168,7 +168,7 @@
   const L = { boot: null, seq: {}, heavyAt: 0, builtAtMs: 0, okAt: 0, failAt: 0, src: null, bearer: null, bearerFor: null };
   window.__deskLive = L;
   // small files every poll; the big, constantly changing ones only for the view on screen (+ all of them every 2 min)
-  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json"];
+  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json"];
   const HEAVY_ALL = ["feed.json", "scanner.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const VIEW_HEAVY = { alive: ["feed.json"], scores: ["feed.json"], scanner: ["scanner.json"], 
     agents: AGENTS.map(a => `agents/${a}.json`), coin: ["feed.json", "agents/analyst.json"], audit: ["feed.json", "agents/analyst.json"] };
@@ -266,8 +266,8 @@
   // Owner 2026-11-17 5:59 PM CT: paper views hidden (data kept); old paper routes land on the LIVE views.
   // Owner 2026-11-17 6:20 PM CT (DECISION 72): Wallet / Strat A / Strat B tabs, each strategy with its own feed. Home folds into Wallet.
   // DECISION 105 (owner t587u): Strategy B is retired; its old routes open the Strat A2.0 tab
-  const ALIAS = { home: "wallet", live: "stra2", stratblive: "stra2", paper: "strata", apaper: "strata", bpaper: "stra2", stratb: "stra2", bfeed: "stra2", bwatch: "stra2", a2: "stra2" };
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1 };   // 15s polls: wallet + budgets stay fresh
+  const ALIAS = { home: "wallet", live: "stra2", stratblive: "stra2", paper: "strata", apaper: "strata", bpaper: "stra2", stratb: "stra2", bfeed: "stra2", bwatch: "stra2", a2: "stra2", stratf: "strf", f: "strf" };
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -371,6 +371,13 @@
     document.querySelectorAll(".tabs a[data-tab=strata] .tabbadge").forEach(el => { el.textContent = aOn ? "LIVE" : aPaper ? "PAPER" : "OFF"; el.classList.toggle("off", !aOn && !aPaper); });
     document.querySelectorAll(".tabs a[data-tab=stratb2]").forEach(el => el.classList.toggle("hidden", !b2Shown()));   // t604u
     { const b2 = F("strat_b2.json"); document.querySelectorAll(".tabs a[data-tab=stratb2] .tabbadge").forEach(el => { const on2 = b2 && b2.enabled !== false; el.textContent = on2 ? (b2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
+    { const f = F("strat_f.json") || {}, st = (F("state.json") || {}).gmgn || F("state.json") || {};
+      const enabled = f.enabled != null ? !!f.enabled : !!st.fEnabled;
+      const mode = f.mode || st.fMode || "PAPER";
+      const live = f.live != null ? !!f.live : (enabled && mode === "LIVE");
+      document.querySelectorAll(".tabs a[data-tab=strf] .tabbadge").forEach(el => {
+        el.textContent = live ? "LIVE" : enabled ? mode : "OFF"; el.classList.toggle("off", !enabled);
+      }); }   // DECISION 125 / 126: badge follows the API (LIVE when F is live), not the HTML default
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -730,6 +737,7 @@
     const a2 = F("strat_a2.json"), b2 = F("strat_b2.json");
     h += `<h1>Strategies</h1><div class="grid2">` + stratCard("#/strata", `Strat A (${aIsPaper() ? "PAPER" : gm.mode === "LIVE" ? "LIVE" : "OFF"})`, aBadge(gm.mode), aPnl, bg.A, aOpen, aIsPaper())
       + a2Card(a2, bg.A2) + `</div>`;
+    h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
     if (b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
     const hint = aIsPaper() ? "Strat A is paper trading — its profit is not real money and does not change this wallet." + (a2L ? " Strat A2.0 trades real money." : " Strat A2.0 and B2.0 are paper only.")
@@ -889,6 +897,41 @@
     return h + `<div class="sub" style="margin:8px 4px">This app is read-only.</div>`;
   }
   // DECISION 100: Strat B2.0, the 4H swing strategy on BTC / ETH / SOL. PAPER only, never real money.
+  // DECISION 125 (owner t663u): Strat F, surge breakout, LIVE real money via GMGN
+  function fCard(f) {
+    if (!f) return `<a class="card tap scard paper" href="#/strf"><div class="rowx"><div class="t1">Strat F</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
+    const on = !!f.live, lab = f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {};
+    return `<a class="card tap scard${on ? "" : " paper"}" href="#/strf"><div class="rowx"><div class="t1">Strat F (${esc(lab)})</div><span class="badge${on ? " live" : ""}">${esc(lab)}</span></div>
+      <div class="sv ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+      <div class="sub">today · ${t.trades || 0} closed · ${(f.open || []).length} open</div>
+      <div class="sub" style="font-size:11px">all time ${money(all.netUsd || 0)} · ${all.trades || 0} trades</div></a>`;
+  }
+  function stratF() {
+    const g = gate(); if (g) return g;
+    const f = F("strat_f.json");
+    let h = pushBanner();
+    if (!f) return h + emptyBox("Strat F hasn't published yet", "It shows up after the desk's next publish.");
+    const lab = f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {};
+    h += `<h1>Strat F · surge breakout <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
+      <div class="card real"><div class="rowx"><div class="sub">Today (resets 8 AM CT)${f.live ? " · real money" : ""}</div><span class="badge${f.live ? " live" : ""}">${esc(lab)}</span></div>
+      <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+      <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(f.open || []).length}/${f.maxOpen} open · tickets ${esc(f.tiers || money(f.tradeUsd))}</div>
+      <div class="sub">Daily loss limit ${k.limitUsd ? money(-k.limitUsd) : "off"}${k.tripped ? ' · <b class="red">hit, off until 8 AM CT</b>' : ` · used ${money(k.netUsd || 0)}`}</div>
+      <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>
+      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub">Buys: ${esc(f.entry)}.</div><div class="sub">Sells: ${esc(f.exits)}.</div><div class="sub">${esc(f.note || "")}</div></div>`;
+    const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)}</div>
+      <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
+      <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
+    h += `<h1>Open</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Strat F position open", "It buys only when a surge coin breaks out of a pullback."));
+    const stCls = s => s === "bought" ? "green" : s && s.startsWith("signal") ? "green" : s && s.startsWith("waiting for b") ? "amber" : "";
+    const feedRow = x => `<a class="row" href="#/coin/${encodeURIComponent(x.mint)}"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · <span class="${stCls(x.state)}">${esc(x.state)}</span></div>
+      <div class="s" style="white-space:normal">${esc(x.why || "")}</div></div>
+      <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left</div></div></a>`;
+    h += `<h1>Live scanner feed · ${f.watching || 0} surge coins · ${f.near || 0} near the window</h1>` + ((f.feed || []).length ? `<div class="card list">${f.feed.map(feedRow).join("")}</div>` : emptyBox(f.enabled ? "No surge coins in the last 6 hours" : "Strat F is off", "Coins from the surge feed show here while Strat F watches them (up to 6 hours)."));
+    h += `<h1>Closed</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Strat F trades yet", "Results show here with on-chain P&L."));
+    if ((f.signals || []).length) h += `<h1>Latest signals</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
+    return h;
+  }
   function stratB2() {
     const g = gate(); if (g) return g;
     const b = F("strat_b2.json");
@@ -1412,7 +1455,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "stra2" ? stratA2() : r.name === "stratb2" ? (b2Shown() ? stratB2() : wallet())
+      : r.name === "stra2" ? stratA2() : r.name === "strf" ? stratF() : r.name === "stratb2" ? (b2Shown() ? stratB2() : wallet())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

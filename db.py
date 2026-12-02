@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY, ts REAL, kind TEXT, 
   mint TEXT, agent TEXT, tone TEXT, night TEXT);
 CREATE TABLE IF NOT EXISTS prices(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, price REAL, vol_m5 REAL, src TEXT);
 CREATE INDEX IF NOT EXISTS prices_mint ON prices(mint, ts);
+CREATE INDEX IF NOT EXISTS scans_mint ON scans(mint, ts);
+CREATE INDEX IF NOT EXISTS coins_runner ON coins(runner, first_seen);
+CREATE INDEX IF NOT EXISTS audits_mint ON audits(mint, ts);
+CREATE INDEX IF NOT EXISTS analyses_mint ON analyses(mint, ts);
 CREATE TABLE IF NOT EXISTS skips(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, agent TEXT, reason TEXT, night TEXT);
 CREATE TABLE IF NOT EXISTS heartbeats(agent TEXT PRIMARY KEY, ts REAL, note TEXT);
 CREATE TABLE IF NOT EXISTS pushes(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, kind TEXT, text TEXT, ok INTEGER, night TEXT);
@@ -59,6 +63,11 @@ CREATE TABLE IF NOT EXISTS gmgn_dips(
   start_price REAL, start_liq REAL, status TEXT, reason TEXT, expires REAL, updated REAL,
   want_gmgn INTEGER DEFAULT 0, fomo_item TEXT, result TEXT);
 CREATE TABLE IF NOT EXISTS errors(id INTEGER PRIMARY KEY, ts REAL, agent TEXT, kind TEXT, note TEXT, night TEXT);
+CREATE TABLE IF NOT EXISTS a2_adapt_log(
+  id INTEGER PRIMARY KEY, ts REAL, order_id INTEGER, mint TEXT, name TEXT, night TEXT,
+  kind TEXT, age_s REAL, p REAL, decision TEXT, ret REAL, peak_pct REAL, stop_pct REAL,
+  liq REAL, buys INTEGER, sells INTEGER, unique_buyers INTEGER, holders INTEGER,
+  top10 REAL, dev REAL, note TEXT, feat TEXT);
 """
 
 
@@ -79,6 +88,19 @@ class DB:
                   ("gmgn_orders", "no_surge", "INTEGER"),
                   # DECISION 92: A profile kind ('small' | 'copy') and the copied trade's details (JSON)
                   ("gmgn_orders", "a_kind", "TEXT"), ("gmgn_orders", "copy_src", "TEXT"),
+                  # DECISION 117: A2.0 separate GMGN limit stop (order id, state set|failed|skipped|cancelled, trigger USD, fill time)
+                  ("gmgn_orders", "gstop_id", "TEXT"), ("gmgn_orders", "gstop_state", "TEXT"), ("gmgn_orders", "gstop_price", "REAL"),
+                  ("gmgn_orders", "gstop_at", "REAL"), ("gmgn_orders", "filled_at", "REAL"),
+                  # DECISION 120: A2.0 LIVE one-shot partial take-profit (state sold|failed, GMGN order id, mark price)
+                  ("gmgn_orders", "partial_tp_state", "TEXT"), ("gmgn_orders", "partial_tp_at", "REAL"),
+                  ("gmgn_orders", "partial_tp_oid", "TEXT"), ("gmgn_orders", "partial_tp_price", "REAL"),
+                  # DECISION 121: A2.0 adaptive bounce stop (per-trade widen, entry snapshot, log markers)
+                  ("gmgn_orders", "adapt_entry", "TEXT"), ("gmgn_orders", "adapt_stop_pct", "REAL"),
+                  ("gmgn_orders", "adapt_widened_at", "REAL"), ("gmgn_orders", "adapt_p", "REAL"),
+                  ("gmgn_orders", "adapt_p_at", "REAL"), ("gmgn_orders", "adapt_logged_ages", "TEXT"),
+                  ("gmgn_orders", "adapt_touched_15", "INTEGER"),
+                  # DECISION 125: Strat F buy-time facts (signal, liquidity, txns, mint/freeze/LP, fill vs signal)
+                  ("gmgn_orders", "f_info", "TEXT"),
                   ("strat_b_watch", "checks", "TEXT"), ("strat_b_watch", "eval_at", "REAL"), ("strat_b_watch", "evals", "INTEGER"),
                   ("strat_b_watch", "source", "TEXT"), ("strat_b_evals", "source", "TEXT"),
                   # Strategy B LIVE (DECISION 66): real GMGN orders share strat_b_orders, told apart by mode
@@ -102,6 +124,11 @@ class DB:
             cols = {r[1] for r in self.c.execute(f"PRAGMA table_info({table})").fetchall()}
             if col not in cols:
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        self.c.execute("CREATE TABLE IF NOT EXISTS a2_adapt_log("
+                       "id INTEGER PRIMARY KEY, ts REAL, order_id INTEGER, mint TEXT, name TEXT, night TEXT, "
+                       "kind TEXT, age_s REAL, p REAL, decision TEXT, ret REAL, peak_pct REAL, stop_pct REAL, "
+                       "liq REAL, buys INTEGER, sells INTEGER, unique_buyers INTEGER, holders INTEGER, "
+                       "top10 REAL, dev REAL, note TEXT, feat TEXT)")
         self.c.execute("UPDATE strat_b_orders SET mode='PAPER' WHERE mode IS NULL")      # rows from before DECISION 66
 
     def x(self, sql, args=()):

@@ -9,3 +9,4 @@ data/
 logs/
 shots/
 .moved_to_droplet
+.local/
