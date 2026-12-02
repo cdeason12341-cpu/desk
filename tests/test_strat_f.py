@@ -582,7 +582,7 @@ def test_wide_dip_name_everywhere_and_hot_dip_untouched():
     assert "<span>Wide Dip</span>" in html and "Strat F" not in html and "Strat F" not in js
     assert notif_label.who("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE") == "Wide Dip"
     assert notif_label.who("alert", "Hot Dip: bought Cat") != "Wide Dip"
-    assert notif_label.is_labelled("Wide Dip: bought Cat") and not notif_label.is_labelled("Hot Dip: bought Cat")
+    assert notif_label.is_labelled("Wide Dip: bought Cat") and notif_label.who("alert", "Hot Dip: bought Cat") == "Hot Dip"   # DECISION 129
     w = webpush.labelled("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE\nexits", "M")
     assert w["url"] == "#/strf" and w["title"].startswith("Wide Dip: bought")
 
@@ -697,7 +697,7 @@ def test_buy_checks_atr_gate_only_when_present():
     assert "atr" not in {r["id"] for r in SF.buy_checks(cur, P)}
     P2 = dict(P, atr_min=5)
     by = {r["id"]: r for r in SF.buy_checks(dict(cur, atr=7.2), P2)}
-    assert by["atr"]["pass"] is True and by["atr"]["needText"] == "at least 5" and by["atr"]["value"] == "7.2"
+    assert by["atr"]["pass"] is True and by["atr"]["needText"] == "at least 5%" and by["atr"]["value"] == "7.2%"
     assert {r["id"]: r for r in SF.buy_checks(dict(cur, atr=3), P2)}["atr"]["pass"] is False
     miss = {r["id"]: r for r in SF.buy_checks(cur, P2)}
     assert miss["atr"]["pass"] is None and "not known" in miss["atr"]["value"]

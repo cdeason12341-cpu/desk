@@ -44,6 +44,7 @@ PREARM_AT_S = 47.0                # DECISION 127: fetch armed coins' in-progress
 PREARM_MAX = 3                    # ...at most this many coins (Gecko answers take 4-7 s on a cache miss)
 PRE_UNDER_HI = 0.04               # armed = price within 4% of the 15m high (or above it) and >= +10% over the 60m low
 PRE_RISE = 0.10
+SHARE_TTL_S = 8.0                 # DECISION 129: one engine reuses the other's candles fetched < 8 s ago in the same minute
 TICK_BUDGET_S = 45.0              # candle fetches stop 45 s into the minute; the rest go next minute
 PREFILTER_UNDER_HI = 0.08         # fetch candles only within 8% of the 15m high...
 PREFILTER_RISE = 0.05             # ...and at least +5% over the 60m close low (signal needs >= +15% over the low)
@@ -52,6 +53,82 @@ KILL_SQL = "mode='LIVE' AND a_kind='f' AND status='closed' AND closed_at IS NOT 
 GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/ohlcv/minute"
 REASON = {"tp": "f tp", "stop": "f stop", "maxhold": "f max hold"}
 EXIT_TEXT = {"f tp": "take profit", "f stop": "stop", "f max hold": "max hold time"}
+
+
+# ---------------- DECISION 129 (owner t678u/t681u): two engines share this module. Wide Dip = Inst F (f.* settings,
+# a_kind 'f', strat_f_* tables). Hot Dip = Inst HD (hd.* settings, a_kind 'hd', strat_hd_* tables) in Strat A's old slot:
+# the same entry/exit code with its own numbers (mc $300k+, liq $100k+ from DexScreener, 30-bar ATR >= 5%), kill and feed.
+class Inst:
+    def __init__(self, key, label, kind, a_kind, tbl, meta, hb, attr, strategy, reason):
+        self.key, self.label, self.kind, self.a_kind, self.tbl = key, label, kind, a_kind, tbl
+        self.meta, self.hb, self.attr, self.strategy, self.reason = meta, hb, attr, strategy, reason
+        self.sp = key + "."
+        self.tripped, self.last = f"{meta}_kill_tripped", f"{meta}_kill_last_trip"
+        self.kill_sql = f"mode='LIVE' AND a_kind='{a_kind}' AND status='closed' AND closed_at IS NOT NULL"
+
+    def schema(self) -> str:
+        return SCHEMA.replace("strat_f_", self.tbl + "_")
+
+
+F = Inst("f", LABEL, "strat_f", "f", "strat_f", "f", "strat_f", "strat_f", "F", REASON)
+HD = Inst("hd", "Hot Dip", "strat_hd", "hd", "strat_hd", "hd", "hot_dip", "strat_hd", "HD",
+          {"tp": "hd tp", "stop": "hd stop", "maxhold": "hd max hold"})
+INSTS = {"f": F, "hd": HD}
+A_KINDS = ("f", "hd")                      # gmgn_orders rows run by this module's exits
+EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time"})
+
+
+def inst_of(x) -> Inst:
+    """Inst for an a_kind / key string, a gmgn_orders row, or an Inst (default Wide Dip)."""
+    if isinstance(x, Inst):
+        return x
+    if isinstance(x, dict):
+        x = x.get("a_kind")
+    return INSTS.get(x or "f", F)
+
+
+class View:
+    """Settings seen by one engine: 'f.<x>' reads '<prefix>.<x>' (Hot Dip reads hd.*). Everything else passes through."""
+    def __init__(self, s, sp):
+        self._s, self._sp = s, sp
+
+    def _k(self, k):
+        return self._sp + k[2:] if isinstance(k, str) and k.startswith("f.") else k
+
+    def __getitem__(self, k):
+        return self._s[self._k(k)]
+
+    def __contains__(self, k):
+        return self._k(k) in self._s
+
+    def get(self, k, d=None):
+        try:
+            return self[k]
+        except KeyError:
+            return d
+
+    def __getattr__(self, n):
+        return getattr(self._s, n)
+
+
+def sv(s, inst=None):
+    i = inst_of(inst)
+    if i.key == "f" or isinstance(s, View):
+        return s
+    return View(s, i.sp)
+
+
+def atr30(bars, i) -> float | None:
+    """DECISION 129 (sf2.py 'atr'): mean of (high-low)/close over the 30 bars before bar i, in %."""
+    w = [x for x in bars[max(0, i - 30):i] if x[4] > 0]
+    return 100.0 * sum((x[2] - x[3]) / x[4] for x in w) / len(w) if w else None
+
+
+def liq_of(coin, mc, P) -> float:
+    """Liquidity the gate uses: DexScreener's pool liquidity when f.liq_source is 'dex' and it is known, else the estimate."""
+    if P.get("liq_src") == "dex" and coin.get("dex_liq"):
+        return float(coin["dex_liq"])
+    return liq_est(coin.get("liq0"), coin.get("mc_from"), mc)
 
 
 def num(v):
@@ -68,7 +145,8 @@ def params(s) -> dict:
                 liq_mc=0.0, top10_max=float(s["f.max_top10_pct"]), bp_max=float(s["f.max_bundle_pct"]),
                 age_min=float(s["f.min_age_min"]), age_max=10 ** 9, valid_rise=float(s["f.rise_pct"]),
                 valid_win=int(s["f.rise_win_min"]), pull=float(s["f.pull_pct"]), brk_win=int(s["f.brk_win_min"]),
-                vol_x=float(s["f.vol_x"]), buy_share=float(s["f.buy_share"]), cooldown=float(s["f.cooldown_s"]))
+                vol_x=float(s["f.vol_x"]), buy_share=float(s["f.buy_share"]), cooldown=float(s["f.cooldown_s"]),
+                atr_min=float(s["f.min_atr_pct"] or 0), liq_src=str(s["f.liq_source"] or "est"))
 
 
 def clean_bars(raw) -> list:
@@ -110,7 +188,7 @@ def signal_at(bars, i, P, coin, last_signal=-1e18) -> tuple[dict | None, str]:
     px = b[i][4]; mc = px * coin["k_mc"]
     if not (P["mc_lo"] <= mc <= P["mc_hi"]):
         return None, f"mc ${mc:,.0f}"
-    lq = liq_est(coin.get("liq0"), coin.get("mc_from"), mc)
+    lq = liq_of(coin, mc, P)
     if lq < P["liq_min"] or lq / mc < P["liq_mc"]:
         return None, f"liq est ${lq:,.0f}"
     if coin.get("top10") is not None and coin["top10"] >= P["top10_max"]:
@@ -139,15 +217,18 @@ def signal_at(bars, i, P, coin, last_signal=-1e18) -> tuple[dict | None, str]:
     upv = sum(x[5] for x in last5 if x[4] >= x[1]); tv = sum(x[5] for x in last5) or 1
     if upv / tv < P["buy_share"]:
         return None, f"up share {upv / tv:.2f}"
+    atr = atr30(b, i)
+    if P.get("atr_min", 0) > 0 and (atr is None or atr < P["atr_min"]):      # DECISION 129: Hot Dip skips calm coins
+        return None, f"atr {atr or 0:.1f}%"
     return dict(bar_ts=ts, tclose=tclose, px=px, mc=mc, liq=lq, age=age, rise=100 * (px / lo - 1),
-                pull=100 * (1 - low_after / hi), hi=hi, volx=(b[i][5] / avgv if avgv else None), up=upv / tv), ""
+                pull=100 * (1 - low_after / hi), hi=hi, volx=(b[i][5] / avgv if avgv else None), up=upv / tv, atr=atr), ""
 
 
 def features(bars, i, P, coin) -> dict:
     """Every entry feature for bar i, without gating (logged to strat_f_evals so live data can tune the rules)."""
     b = bars; ts = b[i][0]; px = b[i][4]
     mc = px * (coin.get("k_mc") or 0)
-    out = {"bar_ts": ts, "px": px, "mc": mc, "liq": liq_est(coin.get("liq0"), coin.get("mc_from"), mc) if mc else None,
+    out = {"bar_ts": ts, "px": px, "mc": mc, "liq": liq_of(coin, mc, P) if mc else None, "atr": atr30(b, i),
            "age": (ts + 60 - coin["born"]) / 60, "rise": None, "pull": None, "above": None, "green": int(b[i][4] > b[i][1]),
            "volx": None, "up": None}
     win = [x for x in b[:i] if x[0] >= ts - P["valid_win"] * 60]
@@ -185,6 +266,8 @@ def why_text(why, P) -> str:
         return f"est. liquidity {w[8:]} under ${P['liq_min']/1e3:g}K"
     if w == "cooldown":
         return "1 h cooldown after a signal"
+    if w.startswith("atr "):
+        return f"too calm: 1-minute range averages {w[4:]} over 30 min (needs {P.get('atr_min', 0):g}%)"
     return w
 
 
@@ -201,6 +284,8 @@ def state_of(why) -> str:
         return "waiting for rise"
     if w.startswith("cooldown"):
         return "cooldown"
+    if w.startswith("atr "):
+        return "too calm"
     return "skipped"
 
 
@@ -270,58 +355,64 @@ def _meta_dict(db, key):
     return v if isinstance(v, dict) else None
 
 
-def counted(c) -> dict:
+def counted(c, inst=None) -> dict:
+    I = inst_of(inst)
     r = c.db.one("SELECT started_at FROM nights WHERE id=?", (c.night,))
     since = float((r or {}).get("started_at") or 0)
-    rows = c.db.rows(f"SELECT pnl_usd FROM gmgn_orders WHERE {KILL_SQL} AND night=? AND closed_at>=?", (c.night, since))
+    rows = c.db.rows(f"SELECT pnl_usd FROM gmgn_orders WHERE {I.kill_sql} AND night=? AND closed_at>=?", (c.night, since))
     return {"net": round(sum(float(x["pnl_usd"] or 0) for x in rows), 2), "closed": len(rows), "since": since}
 
 
-def tripped(c) -> dict | None:
-    t = _meta_dict(c.db, TRIPPED)
+def tripped(c, inst=None) -> dict | None:
+    I = inst_of(inst)
+    t = _meta_dict(c.db, I.tripped)
     if t and t.get("night") != c.night:
-        c.db.set_meta(LAST, t)
-        c.db.set_meta(TRIPPED, None)
+        c.db.set_meta(I.last, t)
+        c.db.set_meta(I.tripped, None)
         return None
     return t
 
 
-def buy_block(c) -> str | None:
-    lim = limit(c.s)
+def buy_block(c, inst=None) -> str | None:
+    I = inst_of(inst)
+    lim = limit(sv(c.s, I))
     if lim <= 0:
         return None
-    t = tripped(c)
+    t = tripped(c, I)
     if t:
-        return f"Wide Dip is off for the day: lost ${-float(t.get('net', 0)):,.2f} of its ${lim:,.0f} daily limit (resets 8 AM CT)"
-    n = counted(c)["net"]
+        return f"{I.label} is off for the day: lost ${-float(t.get('net', 0)):,.2f} of its ${lim:,.0f} daily limit (resets 8 AM CT)"
+    n = counted(c, I)["net"]
     if n <= -lim:
-        return f"Wide Dip hit its ${lim:,.0f} daily loss limit (${n:+,.2f})"
+        return f"{I.label} hit its ${lim:,.0f} daily loss limit (${n:+,.2f})"
     return None
 
 
-def kill_note(c) -> str:
-    lim = limit(c.s)
+def kill_note(c, inst=None) -> str:
+    I = inst_of(inst)
+    lim = limit(sv(c.s, I))
     if lim <= 0:
-        return "fkill=off"
-    t = tripped(c)
+        return f"{I.key}kill=off"
+    t = tripped(c, I)
     if t:
-        return f"fkill=TRIPPED ${float(t.get('net', 0)):+,.2f}/-${lim:g} (off until 8 AM CT)"
-    k = counted(c)
-    return f"fkill=armed -${lim:g} net=${k['net']:+,.2f} closed={k['closed']}"
+        return f"{I.key}kill=TRIPPED ${float(t.get('net', 0)):+,.2f}/-${lim:g} (off until 8 AM CT)"
+    k = counted(c, I)
+    return f"{I.key}kill=armed -${lim:g} net=${k['net']:+,.2f} closed={k['closed']}"
 
 
-async def kill_check(c, push=None) -> str | None:
-    lim = limit(c.s)
-    if lim <= 0 or tripped(c):
+async def kill_check(c, push=None, inst=None) -> str | None:
+    I = inst_of(inst)
+    lim = limit(sv(c.s, I))
+    if lim <= 0 or tripped(c, I):
         return None
-    k = counted(c)
+    k = counted(c, I)
     if k["net"] > -lim:
         return None
-    c.db.set_meta(TRIPPED, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
-    text = (f"Desk: Wide Dip kill hit\n"
-            f"Wide Dip lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
-            "No new Wide Dip buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
-            "and max hold. A2.0, Strat A and B2.0 are not affected.")
+    c.db.set_meta(I.tripped, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
+    others = "Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip, A2.0 and B2.0"
+    text = (f"Desk: {I.label} kill hit\n"
+            f"{I.label} lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
+            f"No new {I.label} buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
+            f"and max hold. {others} are not affected.")
     if push is not None:
         try:
             await push(text)
@@ -339,10 +430,14 @@ def _tiers(s) -> str:
 class StratF:
     name = "strat_f"
 
-    def __init__(self, ctx, log_files=True, clock=None):
+    def __init__(self, ctx, log_files=True, clock=None, inst=None, share=None):
+        """inst: F (Wide Dip, default) or HD (Hot Dip). share: another engine whose GeckoTerminal rate gate and candle
+        cache this one uses (DECISION 129: both engines together stay inside f.gecko_rpm and fetch a pool once a minute)."""
         self.c = ctx
-        self.log = make_logger("strat_f", log_files)
-        ctx.db.c.executescript(SCHEMA)
+        self.I = inst_of(inst)
+        self.name = self.I.hb if self.I.key != "f" else "strat_f"
+        self.log = make_logger(self.I.hb if self.I.key != "f" else "strat_f", log_files)
+        ctx.db.c.executescript(self.I.schema())
         self.last_note = ""
         self.watch: dict = {}            # mint -> coin dict
         self.last_eval: dict = {}        # mint -> last evaluated bar ts
@@ -360,10 +455,15 @@ class StratF:
         self._sleep = asyncio.sleep
         self._wall = clock or time.time
         self.first_signals: list = []
+        self.shared = None                                    # set only while two engines share (a lone engine fetches as before)
+        if share is not None:
+            share.shared = share.shared or {"bars": {}, "inflight": {}}
+            self.shared = share.shared
+            self.gecko_stamps = share.gecko_stamps            # the same list object: one rate gate for both engines
 
     @property
     def s(self):
-        return self.c.s
+        return sv(self.c.s, self.I)
 
     def _log(self, *parts):
         self.log.info("\t".join([iso()] + [str(p) for p in parts]))
@@ -374,17 +474,18 @@ class StratF:
     def opens(self):
         from agents.gmgn_trader import ACTIVE
         ph = ",".join("?" * len(ACTIVE))
-        return self.c.db.rows(f"SELECT * FROM gmgn_orders WHERE a_kind='f' AND mode='LIVE' AND status IN ({ph}) ORDER BY id", ACTIVE)
+        return self.c.db.rows(f"SELECT * FROM gmgn_orders WHERE a_kind='{self.I.a_kind}' AND mode='LIVE' AND status IN ({ph}) ORDER BY id", ACTIVE)
 
     def hb_note(self) -> str:
         n = len(self.opens())
         state = (f"on {self.s['f.mode']}" if self.enabled() else "off (no new buys)")
-        return (f"Wide Dip {state} open={n}/{int(self.s['f.max_open'])} tiers={_tiers(self.s)} {kill_note(self.c)} "
+        return (f"{self.I.label} {state} open={n}/{int(self.s['f.max_open'])} tiers={_tiers(self.s)} {kill_note(self.c, self.I)} "
                 f"watch={len(self.watch)} near={self.near} tp=+{float(self.s['f.tp_pct']):g}%(gmgn) "
                 f"stop=-{float(self.s['f.stop_pct']):g}%@{int(float(self.s['f.stop_confirm_s']))}s "
                 f"backstop=-{float(self.s['f.backstop_pct']):g}% hold={float(self.s['f.max_hold_min']):g}m"
                 + f" slip<={float(self.s['f.max_entry_slip_pct']):g}%(swap {float(self.s['f.swap_slippage_pct']):g}%)"
                 + f" prearm={'on' if self.s['f.prearm'] else 'off'}" + (f" {self.last_lag}" if self.last_lag else "")
+                + self._gate_note()
                 + f" candles={self.fetched} g429={self.gecko_429}"
                 + (f" gecko_err={self.last_gecko_err[:40]}" if self.last_gecko_err else ""))
 
@@ -394,11 +495,17 @@ class StratF:
         self._bg.add(f)
         f.add_done_callback(self._bg.discard)
 
-    async def push(self, text, mint=None, kind="strat_f"):
+    def _gate_note(self) -> str:
+        """DECISION 129: the entry floors differ per engine, so the heartbeat says which ones this engine uses."""
+        P = params(self.s)
+        out = f" mc>=${P['mc_lo']/1e3:g}k liq>=${P['liq_min']/1e3:g}k({P['liq_src']})"
+        return out + (f" atr>={P['atr_min']:g}%" if P["atr_min"] > 0 else "")
+
+    async def push(self, text, mint=None, kind=None):
         try:
-            await self.c.notifier.push(text, None, kind=kind, mint=mint)
+            await self.c.notifier.push(text, None, kind=kind or self.I.kind, mint=mint)
         except Exception as e:
-            self.c.error("strat_f", "push", str(e)[:200])
+            self.c.error(self.name, "push", str(e)[:200])
 
     # ---- watch list from the surge feed
     def refresh_watch(self, now):
@@ -427,7 +534,7 @@ class StratF:
                 self.last_eval.pop(m, None)
         if keep:                                             # cooldown survives a restart: last signal close per mint
             ph = ",".join("?" * len(keep))
-            for r in self.c.db.rows(f"SELECT mint, MAX(bar_ts) b FROM strat_f_signals WHERE mint IN ({ph}) GROUP BY mint", tuple(keep)):
+            for r in self.c.db.rows(f"SELECT mint, MAX(bar_ts) b FROM {self.I.tbl}_signals WHERE mint IN ({ph}) GROUP BY mint", tuple(keep)):
                 if r["b"] is not None:
                     self.last_sig[r["mint"]] = max(self.last_sig.get(r["mint"], -1e18), float(r["b"]) + 60)
         self.watch = keep
@@ -441,7 +548,7 @@ class StratF:
             return False
         if not (0.7 * P["mc_lo"] <= mc <= 1.3 * P["mc_hi"]):
             return False
-        if liq_est(c.get("liq0"), c.get("mc_from"), mc) < 0.7 * P["liq_min"]:
+        if liq_of(c, mc, P) < 0.7 * P["liq_min"]:
             return False
         if c.get("top10") is not None and c["top10"] >= P["top10_max"]:
             return False
@@ -452,7 +559,7 @@ class StratF:
         return True
 
     def _held(self, mint) -> bool:
-        return bool(self.c.db.one("SELECT id FROM gmgn_orders WHERE mint=? AND a_kind='f' AND status IN ('submitting','pending','open','exiting')", (mint,)))
+        return bool(self.c.db.one(f"SELECT id FROM gmgn_orders WHERE mint=? AND a_kind='{self.I.a_kind}' AND status IN ('submitting','pending','open','exiting')", (mint,)))
 
     def _far_why(self, c) -> str:
         P = params(self.s); mc = c.get("dex_mc")
@@ -470,7 +577,7 @@ class StratF:
             return f"bundles {c['bp']:.0f}%"
         if self.c.clock() - self.last_sig.get(c["mint"], -1e18) < P["cooldown"]:
             return "cooldown after a signal"
-        return f"est. liq ${liq_est(c.get('liq0'), c.get('mc_from'), mc)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
+        return f"{'liq' if P['liq_src'] == 'dex' and c.get('dex_liq') else 'est. liq'} ${liq_of(c, mc, P)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
 
     def _cur_of(self, c, now, P) -> dict:
         """Current numbers for the app checklist: last Gecko features, else a DexScreener preview."""
@@ -482,10 +589,10 @@ class StratF:
             return v if v is not None else prev.get(key)
 
         mc = c.get("dex_mc") if c.get("dex_mc") is not None else feat.get("mc")
-        liq = liq_est(c.get("liq0"), c.get("mc_from"), mc) if mc else feat.get("liq")
+        liq = liq_of(c, mc, P) if mc else feat.get("liq")       # DECISION 129: Hot Dip shows DexScreener liquidity
         last = self.last_sig.get(c["mint"])
         left = (P["cooldown"] - (now - last)) if last is not None else 0
-        atr = feat.get("atr") if feat.get("atr") is not None else c.get("atr")
+        atr = (feat.get("atr") if feat.get("atr") is not None else c.get("atr")) if P.get("atr_min") else None   # ATR row: Hot Dip only
         return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
                 "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
                 "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
@@ -499,7 +606,9 @@ class StratF:
         ru = rules_of(self.s)
         if ru.get("atrMin") is not None:
             P["atr_min"] = ru["atrMin"]
-        desk = desk_gate(self.c, n_open=len(self.opens()))
+        if not P.get("atr_min"):                              # DECISION 129: no ATR gate (Wide Dip) = no ATR row
+            P.pop("atr_min", None)
+        desk = desk_gate(self.c, n_open=len(self.opens()), inst=self.I)
         out = []
         for c in self.watch.values():
             held = self._held(c["mint"])
@@ -564,7 +673,7 @@ class StratF:
         rpm = int(self.s["f.gecko_rpm"])
         while True:
             now = self._wall()
-            self.gecko_stamps = [t for t in self.gecko_stamps if now - t < 60]
+            self.gecko_stamps[:] = [t for t in self.gecko_stamps if now - t < 60]
             gap = (now - self.gecko_stamps[-1]) if self.gecko_stamps else 1e9
             if len(self.gecko_stamps) < rpm and gap >= GECKO_GAP_S:
                 break
@@ -572,6 +681,37 @@ class StratF:
         self.gecko_stamps.append(self._wall())
 
     async def gecko_bars(self, pool, bust=True) -> list:
+        """DECISION 129: Wide Dip and Hot Dip share one fetch per pool: a fetch already in flight is awaited, and an answer
+        fetched in this same minute less than SHARE_TTL_S ago is reused (both engines run their phases at the same seconds)."""
+        sh = self.shared
+        if sh is None:
+            return await self._gecko_fetch(pool, bust)
+        now = self._wall()
+        hit = sh["bars"].get(pool)
+        if hit and int(hit[0] // 60) == int(now // 60) and now - hit[0] < SHARE_TTL_S:
+            return [b[:] for b in hit[1]]
+        fut = sh["inflight"].get(pool)
+        if fut is not None and not fut.done():
+            return [b[:] for b in await asyncio.shield(fut)]
+        fut = asyncio.get_event_loop().create_future()
+        sh["inflight"][pool] = fut
+        try:
+            bars = await self._gecko_fetch(pool, bust)
+        except BaseException as e:
+            if not fut.done():
+                fut.set_exception(e)
+                fut.exception()                               # retrieved: no "never retrieved" warning
+            sh["inflight"].pop(pool, None)
+            raise
+        sh["bars"][pool] = (self._wall(), bars)
+        if len(sh["bars"]) > 400:
+            for k in sorted(sh["bars"], key=lambda k: sh["bars"][k][0])[:200]:
+                sh["bars"].pop(k, None)
+        fut.set_result(bars)
+        sh["inflight"].pop(pool, None)
+        return [b[:] for b in bars]
+
+    async def _gecko_fetch(self, pool, bust=True) -> list:
         """bust: a changing query value. Cloudflare caches this endpoint (s-maxage=60), so a plain call can return candles
         up to a minute old and miss the bar that just closed (measured 12-02: age 52-55 s HITs)."""
         net = self.c.net
@@ -632,31 +772,31 @@ class StratF:
     def _confirm_early(self, c, e, sig2, why2):
         e["confirmed"] = bool(sig2)
         try:
-            self.c.db.x("UPDATE strat_f_signals SET info=json_set(COALESCE(info,'{}'),'$.confirmed',?,'$.confirmWhy',?) WHERE mint=? AND bar_ts=?",
+            self.c.db.x(f"UPDATE {self.I.tbl}_signals SET info=json_set(COALESCE(info,'{{}}'),'$.confirmed',?,'$.confirmWhy',?) WHERE mint=? AND bar_ts=?",
                         (1 if sig2 else 0, why2 or "", c["mint"], e["bar_ts"]))
         except Exception as ex:
-            self.c.error("strat_f", "confirm", str(ex)[:200])
+            self.c.error(self.name, "confirm", str(ex)[:200])
         self._log("early confirm", c["mint"], c["name"], "closed bar confirms the signal" if sig2 else f"closed bar did NOT confirm: {why2}")
 
     def _eval_row(self, c, bars, i, P, why, ok):
         try:
             f = features(bars, i, P, c)
             c["feat"] = f
-            self.c.db.x("INSERT INTO strat_f_evals(ts,night,mint,name,bar_ts,px,mc,liq_est,dex_liq,age_min,rise_pct,pull_pct,above_hi_pct,"
+            self.c.db.x(f"INSERT INTO {self.I.tbl}_evals(ts,night,mint,name,bar_ts,px,mc,liq_est,dex_liq,age_min,rise_pct,pull_pct,above_hi_pct,"
                         "green,vol_x,up_share,top10,bp,ok,why) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (self.c.clock(), self.c.night, c["mint"], c["name"], f["bar_ts"], f["px"], f["mc"], f["liq"], c.get("dex_liq"),
                          f["age"], f["rise"], f["pull"], f["above"], f["green"], f["volx"], f["up"], c.get("top10"), c.get("bp"),
                          int(ok), why or "signal"))
         except Exception as e:
-            self.c.error("strat_f", "eval log", str(e)[:200])
+            self.c.error(self.name, "eval log", str(e)[:200])
 
     def prune(self, now):
         if now - getattr(self, "_pruned", 0) > 3600:
             self._pruned = now
-            self.c.db.x("DELETE FROM strat_f_evals WHERE ts<?", (now - EVAL_KEEP_S,))
+            self.c.db.x(f"DELETE FROM {self.I.tbl}_evals WHERE ts<?", (now - EVAL_KEEP_S,))
 
     def _signal_row(self, c, sig, action, reason, oid=None, info=None):
-        self.c.db.x("INSERT INTO strat_f_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,age_min,rise_pct,pull_pct,hi,vol_x,up_share,"
+        self.c.db.x(f"INSERT INTO {self.I.tbl}_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,age_min,rise_pct,pull_pct,hi,vol_x,up_share,"
                     "lag_s,mode,action,reason,order_id,info) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (self.c.clock(), self.c.night, c["mint"], c["name"], sig["bar_ts"], sig["px"], sig["mc"], sig["liq"], sig["age"],
                      sig["rise"], sig["pull"], sig["hi"], sig["volx"], sig["up"], sig.get("lag"), self.s["f.mode"], action, reason,
@@ -686,18 +826,19 @@ class StratF:
             return self._signal_row(c, sig, "off", "f.enabled is false")
         if s["f.mode"] != "LIVE":
             return self._signal_row(c, sig, "paper", "f.mode PAPER: signal only, nothing bought", info=self.buy_info(c, sig))
-        why = buy_block(self.c)
+        why = buy_block(self.c, self.I)
         if why:
             return self._signal_row(c, sig, "refused", why)
         if len(self.opens()) >= int(s["f.max_open"]):
-            return self._signal_row(c, sig, "refused", f"{int(s['f.max_open'])} Wide Dip positions already open")
+            return self._signal_row(c, sig, "refused", f"{int(s['f.max_open'])} {self.I.label} positions already open")
         g = getattr(self.c, "gmgn", None)
         if g is None:
             return self._signal_row(c, sig, "refused", "no GMGN client")
         info = self.buy_info(c, sig)
         info["early"] = bool(sig.get("early"))
         info["t"] = {"tick": self._tick_t0 or None, "detect": sig.get("t_detect"), "act": time.time()}
-        res = await g.f_buy(c["mint"], c["name"], c.get("symbol"), c.get("dex_px") or sig["px"], c.get("dex_liq"), sig["mc"], info)
+        res = await g.f_buy(c["mint"], c["name"], c.get("symbol"), c.get("dex_px") or sig["px"], c.get("dex_liq"), sig["mc"], info,
+                            inst=self.I.key)
         st = (res or {}).get("status")
         oid = (res or {}).get("order_id")
         if st in ("open", "pending"):
@@ -719,7 +860,7 @@ class StratF:
             self._lag_path(info, sig, None)
             self._signal_row(c, sig, "slippage" if slip else "refused", why, oid, info)
             if slip:
-                self.bg(self.push(f"Wide Dip: skipped {c['name']}: {why}\nSignal price {sig['px']:.6g}, pool price now {info.get('preBuyPx', 0):.6g} "
+                self.bg(self.push(f"{self.I.label}: skipped {c['name']}: {why}\nSignal price {sig['px']:.6g}, pool price now {info.get('preBuyPx', 0):.6g} "
                                   f"· MC ${sig['mc']/1e6:.2f}M", mint=c["mint"]))
 
     def _lag_path(self, info, sig, order):
@@ -782,10 +923,12 @@ class StratF:
 
     def _passed_push(self, c, sig):
         if self.s["f.mode"] == "LIVE" and self.enabled():
-            self.bg(self.push(f"Wide Dip · {c['name']} passed the scanner: breakout signal · LIVE\n"
+            self.bg(self.push(f"{self.I.label} · {c['name']} passed the scanner: breakout signal · LIVE\n"
                               f"Up {sig['rise']:.0f}% from the {int(self.s['f.rise_win_min'])}m low, {sig['pull']:.1f}% pullback, green close "
                               f"above the {int(self.s['f.brk_win_min'])}m high on {(sig['volx'] or 0):.1f}x volume · MC ${sig['mc']/1e6:.2f}M · "
-                              f"est. liq ${sig['liq']/1e3:.0f}K · buying " + ("right at the close" if sig.get("early") else "at the next candle"),
+                              f"{'liq' if params(self.s)['liq_src'] == 'dex' else 'est. liq'} ${sig['liq']/1e3:.0f}K"
+                              + (f" · 30m ATR {sig['atr']:.1f}%" if sig.get("atr") is not None and params(self.s)["atr_min"] > 0 else "")
+                              + " · buying " + ("right at the close" if sig.get("early") else "at the next candle"),
                               mint=c["mint"]))
 
     def _armable(self, c, now) -> bool:
@@ -867,27 +1010,27 @@ class StratF:
 
     async def _announce_online(self):
         """One-shot 'Wide Dip online' push (meta f_online_announce), so the owner sees notifications work."""
-        if not self.c.db.meta("f_online_announce"):
+        if not self.c.db.meta(f"{self.I.meta}_online_announce"):
             return
-        self.c.db.set_meta("f_online_announce", None)
+        self.c.db.set_meta(f"{self.I.meta}_online_announce", None)
         s = self.s
-        await self.push(f"Wide Dip: online · {'LIVE' if s['f.mode'] == 'LIVE' and self.enabled() else s['f.mode'] if self.enabled() else 'OFF'}\n"
+        await self.push(f"{self.I.label}: online · {'LIVE' if s['f.mode'] == 'LIVE' and self.enabled() else s['f.mode'] if self.enabled() else 'OFF'}\n"
                         f"Watching {len(self.watch)} surge coins. Tickets {_tiers(s)} (the first the wallet covers), max {int(s['f.max_open'])} open, "
                         f"daily loss limit ${limit(s):g}. {exits_text(s)}.")
 
     async def loop(self):
         while True:
             try:
-                await kill_check(self.c, push=lambda t: self.push(t, kind="alert"))
+                await kill_check(self.c, push=lambda t: self.push(t, kind="alert"), inst=self.I)
                 if self.enabled():
                     await self.tick()
-                    self.c.db.set_meta("f_feed", {"ts": self.c.clock(), "near": self.near, "rows": self.feed()[:80]})
+                    self.c.db.set_meta(f"{self.I.meta}_feed", {"ts": self.c.clock(), "near": self.near, "rows": self.feed()[:80]})
                 self.last_note = self.hb_note()
                 await self._announce_online()
-                self.c.hb("strat_f", self.last_note)
+                self.c.hb(self.name, self.last_note)
             except Exception as e:
-                self.c.error("strat_f", "loop", str(e)[:300])
-                self.c.hb("strat_f", f"error {type(e).__name__}")
+                self.c.error(self.name, "loop", str(e)[:300])
+                self.c.hb(self.name, f"error {type(e).__name__}")
             await self._phases()
 
     async def _sleep_to(self, ts):
@@ -904,12 +1047,12 @@ class StratF:
             except asyncio.TimeoutError:
                 self._log("prearm", "timeout: Gecko answered too late")
             except Exception as e:
-                self.c.error("strat_f", "prearm", str(e)[:300])
+                self.c.error(self.name, "prearm", str(e)[:300])
             await self._sleep_to(m + 60.2)                    # the candle closes; the armed coins are checked at once
             try:
                 await self.fire_early()
             except Exception as e:
-                self.c.error("strat_f", "fire_early", str(e)[:300])
+                self.c.error(self.name, "fire_early", str(e)[:300])
         now = self._wall()
         m = int(now // 60 * 60)
         due_now = int(now // 60) != self._tick_min and now - m < 25      # a fire_early that ran long: tick right away
@@ -918,24 +1061,26 @@ class StratF:
 
 # ---------------- app
 
-def desk_gate(c, n_open=None) -> dict:
+def desk_gate(c, n_open=None, inst=None) -> dict:
     """Open-slot and daily-kill status for this strategy's scorecard and feed."""
-    s = c.s
+    I = inst_of(inst)
+    s = sv(c.s, I)
     if n_open is None:
         n_open = len(c.db.rows(
-            "SELECT id FROM gmgn_orders WHERE a_kind='f' AND mode='LIVE' AND status IN "
-            "('submitting','pending','open','exiting')"))
-    k = counted(c)
-    t = tripped(c) if limit(s) > 0 else None
+            "SELECT id FROM gmgn_orders WHERE a_kind=? AND mode='LIVE' AND status IN "
+            "('submitting','pending','open','exiting')", (I.a_kind,)))
+    k = counted(c, I)
+    t = tripped(c, I) if limit(s) > 0 else None
     mx = int(s["f.max_open"])
     return {"open": n_open, "maxOpen": mx, "slotsLeft": max(0, mx - n_open),
             "slotsOk": n_open < mx, "killLimitUsd": limit(s), "killNetUsd": k["net"],
             "killClosed": k["closed"], "killOk": not t, "killTripped": bool(t)}
 
 
-def scorecard(c, limit_n=30) -> dict:
-    s = c.s
-    rows = c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND a_kind='f' AND status NOT IN ('refused','failed') ORDER BY id DESC LIMIT 400")
+def scorecard(c, limit_n=30, inst=None) -> dict:
+    I = inst_of(inst)
+    s = sv(c.s, I)
+    rows = c.db.rows(f"SELECT * FROM gmgn_orders WHERE mode='LIVE' AND a_kind='{I.a_kind}' AND status NOT IN ('refused','failed') ORDER BY id DESC LIMIT 400")
     closed = [r for r in rows if r["status"] == "closed" and r.get("pnl_usd") is not None]
     opens = [r for r in rows if r["status"] in ("submitting", "pending", "open", "exiting")]
 
@@ -952,15 +1097,16 @@ def scorecard(c, limit_n=30) -> dict:
                 "pnlUsd": o.get("pnl_usd"), "pct": o.get("pct"),
                 "openPct": round(100 * (last / e - 1), 1) if (e and last and o["status"] in ("open", "exiting")) else None,
                 "holdMin": round(((o.get("closed_at") or c.clock()) - (o.get("filled_at") or o["ts"])) / 60, 1)}
-    k = counted(c)
-    t = tripped(c) if limit(s) > 0 else None
-    sig = c.db.rows("SELECT ts, mint, name, action, reason, px, mc FROM strat_f_signals ORDER BY id DESC LIMIT 15")
-    sf = getattr(c, "strat_f", None)
-    fm = _meta_dict(c.db, "f_feed") or {}
+    k = counted(c, I)
+    t = tripped(c, I) if limit(s) > 0 else None
+    sig = c.db.rows(f"SELECT ts, mint, name, action, reason, px, mc FROM {I.tbl}_signals ORDER BY id DESC LIMIT 15")
+    sf = getattr(c, I.attr, None)
+    fm = _meta_dict(c.db, f"{I.meta}_feed") or {}
     fresh = bool(s["f.enabled"]) and c.clock() - float(fm.get("ts") or 0) < 300
     feed = sf.feed() if sf is not None and sf.watch else (fm.get("rows") or [] if fresh else [])
-    desk = desk_gate(c, n_open=len(opens))
-    return {"enabled": bool(s["f.enabled"]), "mode": s["f.mode"],
+    P = params(s)
+    desk = desk_gate(c, n_open=len(opens), inst=I)
+    return {"name": I.label, "key": I.key, "enabled": bool(s["f.enabled"]), "mode": s["f.mode"],
             "live": bool(s["f.enabled"]) and s["f.mode"] == "LIVE",
             "tradeUsd": float(s["f.trade_usd"]), "tiers": _tiers(s), "maxOpen": int(s["f.max_open"]),
             "today": stats([r for r in closed if r["night"] == c.night]), "all": stats(closed),
@@ -969,8 +1115,11 @@ def scorecard(c, limit_n=30) -> dict:
                      "since": iso(k["since"]) if k.get("since") else None},
             "rules": rules_of(s), "desk": desk,
             "exits": exits_text(s),
-            "entry": (f"surge coins, mc ${float(s['f.min_mc_usd'])/1e6:g}M-${float(s['f.max_mc_usd'])/1e6:g}M, est. liquidity "
-                      f"${float(s['f.min_liq_usd'])/1e3:g}k+, up {float(s['f.rise_pct']):g}% from the {int(s['f.rise_win_min'])}m low, "
+            "entry": (f"surge coins, mc ${float(s['f.min_mc_usd'])/1e6:g}M-${float(s['f.max_mc_usd'])/1e6:g}M, "
+                      f"{'liquidity' if P['liq_src'] == 'dex' else 'est. liquidity'} "
+                      f"${float(s['f.min_liq_usd'])/1e3:g}k+, "
+                      + (f"1m range averaging {P['atr_min']:g}%+ over 30 min (no slow, flat coins), " if P["atr_min"] > 0 else "")
+                      + f"up {float(s['f.rise_pct']):g}% from the {int(s['f.rise_win_min'])}m low, "
                       f"{float(s['f.pull_pct']):g}% pullback, green 1m close above the {int(s['f.brk_win_min'])}m high on "
                       f"{float(s['f.vol_x']):g}x volume; ticket by liquidity ({_tiers(s)}); buys right at the candle close; skips if the price is more than "
                       f"{float(s['f.max_entry_slip_pct']):g}% above the signal price"),

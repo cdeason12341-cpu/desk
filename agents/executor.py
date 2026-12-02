@@ -122,7 +122,7 @@ class Executor:
             self._record(out, stack, {}); c.skip(mint, "executor", out["reason"])
             return out
         # DECISION 64: PAPER auto-fill waits for the same dip as GMGN so the paper test stays comparable
-        dip_on = bool(s["gmgn.dip_enabled"]) and not bypass and not item.get("from_dip")
+        dip_on = bool(s["gmgn.dip_enabled"]) and not bypass and not item.get("from_dip") and not s["a.retired"]   # DECISION 129
         if dip_on and mode == "PAPER":
             import dip as _dip
             name = scan.get("name") or c.label(mint)

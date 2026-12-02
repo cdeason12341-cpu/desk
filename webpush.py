@@ -237,6 +237,8 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
     # ---- DECISION 105: Strat A2.0 (PAPER), in B's old notification category
     if kind == "strat_f":                                # DECISION 125
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"f-{mint}" if mint else None, url="#/strf")
+    if kind == "strat_hd":                               # DECISION 129: Hot Dip (Strat A's tab)
+        return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"hd-{mint}" if mint else None, url="#/strhd")
     if kind == "strat_a2":
         return n("stratb", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"a2-{mint}" if mint else None)
     # ---- strategy B LIVE (real money, DECISION 66)
@@ -346,6 +348,10 @@ def labelled(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | 
             return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
                         title=_clip(first, 70), body=_clip(rest, 160), tag=f"f-{mint}" if mint else None,
                         url="#/strf", renotify=True)
+        if first.startswith(("Hot Dip ", "Hot Dip:")):                   # DECISION 129: Hot Dip LIVE trades -> Trades, opens its tab
+            return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
+                        title=_clip(first, 70), body=_clip(rest, 160), tag=f"hd-{mint}" if mint else None,
+                        url="#/strhd", renotify=True)
         if first.startswith("Strat B2.0 "):              # DECISION 100: B2.0 swing alerts ride the Strategy B category
             if ctx is not None and not ctx.s["strat_b2.app_visible"]:
                 return None                              # t604u: B2.0 is off the app; Telegram still gets it

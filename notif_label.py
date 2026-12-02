@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
-LABELS = ("Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Desk")   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
+LABELS = ("Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
 
 def who(kind: str, text: str) -> str:
@@ -21,6 +21,8 @@ def who(kind: str, text: str) -> str:
         return "Strat A2.0"
     if kind == "strat_f" or first.startswith(("Wide Dip ", "Wide Dip:")):       # DECISION 125: never muted (not Strat A)
         return "Wide Dip"
+    if kind == "strat_hd" or first.startswith(("Hot Dip ", "Hot Dip:")):        # DECISION 129: Hot Dip LIVE, never muted
+        return "Hot Dip"
     if kind == "strat_b" or first.startswith(("B LIVE · ", "STRATEGY B · ", "B PAPER · ")):
         return "Strat B"
     # A "Desk:" / "Desk ·" headline must stay Desk even when the transport kind is gmgn_alert.
@@ -140,7 +142,7 @@ def is_labelled(text: str) -> bool:
     t = text or ""
     if t.startswith(tuple(f"{l} " for l in LABELS)):
         return True
-    return t.startswith(("Desk:", "Wide Dip:"))                     # "Desk: A2.0 kill hit" is already the headline
+    return t.startswith(("Desk:", "Wide Dip:", "Hot Dip:"))                     # "Desk: A2.0 kill hit" is already the headline
 
 
 def telegram(kind: str, text: str) -> str:

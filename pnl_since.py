@@ -63,14 +63,14 @@ def a_live(db, s, night: str) -> dict:
     ts = since(s, "A")
     t0 = ts if ts is not None else 0.0
     gm = db.rows("SELECT pnl_usd, night FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND closed_at>=?"
-                 " AND COALESCE(a_kind,'') NOT IN ('a2','f')", (t0,))   # DECISION 106: Strat A2.0 LIVE rows are A2.0's, not A's
+                 " AND COALESCE(a_kind,'') NOT IN ('a2','f','hd')", (t0,))   # DECISION 106: Strat A2.0 LIVE rows are A2.0's, not A's
     pos = db.rows("SELECT pnl_usd, night FROM positions WHERE mode='LIVE' AND status='closed' AND closed_at>=?", (t0,))
     rows = list(gm) + list(pos)
     out = summarize([r["pnl_usd"] or 0 for r in rows], [r["pnl_usd"] or 0 for r in rows if r["night"] == night])
     out.update(strategy="A", mode="LIVE", since=iso(ts), sinceLabel=label(ts))
     # t603u: the real all-time figure always travels with the since-reset numbers (shown in small print, never hidden)
     if ts is not None:
-        ga = db.rows("SELECT pnl_usd FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f')")
+        ga = db.rows("SELECT pnl_usd FROM gmgn_orders WHERE mode='LIVE' AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f','hd')")
         pa = db.rows("SELECT pnl_usd FROM positions WHERE mode='LIVE' AND status='closed'")
         allp = [r["pnl_usd"] or 0 for r in list(ga) + list(pa)]
         out.update(allTimeUsd=round(sum(allp), 2), allTimeClosed=len(allp),

@@ -47,10 +47,11 @@ def rules_of(s, prefix="f") -> dict:
         "buyShare": float(get("buy_share")), "cooldownS": float(get("cooldown_s")),
         "maxOpen": int(get("max_open")), "killLimitUsd": float(get("max_loss_usd")),
     }
-    for src in ("min_atr", "atr_min"):
+    for src in ("min_atr_pct", "min_atr", "atr_min"):         # DECISION 129: Hot Dip's hd.min_atr_pct (0 = no gate, no row)
         v = get(src, None)
         if v is not None:
-            out["atrMin"] = float(v)
+            if float(v) > 0:
+                out["atrMin"] = float(v)
             break
     return out
 
@@ -193,7 +194,7 @@ def buy_checks(cur, P, desk=None) -> list:
     rows.append(_check("up", "Up-candle volume", "not known yet" if up is None else f"{up_pct:.0f}%",
                        f"at least {need_u_pct:g}%", ok, fill=fill, mark=mark))
 
-    atr_min = num(P.get("atr_min"))
+    atr_min = num(P.get("atr_min")) or None                   # DECISION 129: 0 = no ATR gate (Wide Dip)
     atr = num(cur.get("atr"))
     if atr_min is not None or atr is not None:
         need = atr_min
@@ -203,8 +204,8 @@ def buy_checks(cur, P, desk=None) -> list:
         else:
             fill, mark = _fill_vs(atr if atr is not None and atr > 0 else (0.0 if atr is not None else None), need)
             ok = None if atr is None else atr >= need
-            rows.append(_check("atr", "ATR", "not known yet" if atr is None else f"{atr:.1f}",
-                               f"at least {need:g}", ok, fill=fill, mark=mark))
+            rows.append(_check("atr", "Volatility (avg 1m range, 30m)", "not known yet" if atr is None else f"{atr:.1f}%",
+                               f"at least {need:g}%", ok, fill=fill, mark=mark))   # DECISION 129: Hot Dip ATR gate
 
     left = num(cur.get("coolLeftS"))
     cool = P["cooldown"]

@@ -443,6 +443,7 @@ SPECS: list[Spec] = [
     _s("a2.poll_s", 5.0, 2, 120, aliases=("a2 poll",), fmt="{v:g}s"),
     # DECISION 118 (owner-chat t641u): Strat A PAPER track 'S1 no-chase 60s' (strat_a_s1.py, own table, PAPER only)
     _s("a.s1_enabled", False, aliases=("a s1", "a no chase")),
+    _s("a.retired", False, aliases=("a retired", "retire a")),   # DECISION 129: Strat A paper retired; its slot is Hot Dip
     _s("a.s1_delay_s", 60, 10, 600, aliases=("a s1 delay",), fmt="{v}s"),
     _s("a.s1_max_up_pct", 0.0, -50, 100, aliases=("a s1 max up",), fmt="{v:+g}%"),
     _s("a.s1_min_liq_usd", 12000.0, 0, 100_000_000, aliases=("a s1 min liq",), fmt="${v:,.0f}"),
@@ -503,6 +504,8 @@ SPECS: list[Spec] = [
     _s("f.max_entry_slip_pct", 4.0, 0, 50, aliases=("f entry slippage", "f max slippage"), fmt="{v:g}%"),   # DECISION 127: 0 = off
     _s("f.swap_slippage_pct", 6, 1, 50, aliases=("f swap slippage",), fmt="{v:g}%"),                        # DECISION 127: on-chain abort
     _s("f.prearm", True, aliases=("f prearm",)),                                                             # DECISION 127: decide at the close
+    _s("f.min_atr_pct", 0.0, 0, 100, aliases=("f min atr", "f atr"), fmt="{v:g}%"),          # DECISION 129: 0 = off (Wide Dip); Hot Dip 5
+    _s("f.liq_source", "est", kind="choice", choices=("est", "dex"), aliases=("f liq source",)),   # DECISION 129: est = backtest estimate
     _s("gmgn.loop_tp_pct", 0.0, 0, 1000, aliases=("a take profit", "a loop tp"), fmt="+{v:g}%"),          # DECISION 104, 0 = off
     _s("gmgn.loop_stale_min", 0.0, 0, 1440, aliases=("a stale", "a loop stale"), fmt="{v:g}m"),            # DECISION 104, 0 = off
     _s("gmgn.loop_stale_gain_pct", 0.0, -100, 1000, aliases=("a stale gain",), fmt="{v:+g}%"),
@@ -528,6 +531,27 @@ SPECS: list[Spec] = [
     _s("gmgn.loop_max_liq_drop_pct", 50.0, 1, 100, aliases=("a loop liq drop",), fmt="{v:g}%"),
     _s("gmgn.loop_poll_s", 10.0, 3, 120, aliases=("a loop poll",), fmt="{v:g}s"),
 ]
+# DECISION 129 (owner t678u + t681u, Dec 2 2026): Hot Dip, a second Wide Dip engine in Strat A's old slot. Every f.* key
+# gets an hd.* twin with Hot Dip's own default (never Wide Dip's live values): mc $300k-$100M, DexScreener liquidity
+# $100k+, 30-bar ATR >= 5%, the V1 exits, $50 > $20 > min $10 tickets, max 3 open, its own $50 daily kill.
+HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 50.0, "ticket_tiers": "50,20", "min_trade_usd": 10.0,
+               "liq_tiers": "0:50", "max_loss_usd": 50.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
+               "watch_h": 6.0, "min_mc_usd": 300_000.0, "max_mc_usd": 100_000_000.0, "min_liq_usd": 100_000.0,
+               "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
+               "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 10.0,
+               "tp_backup_s": 4.0, "stop_pct": 40.0, "stop_confirm_s": 60, "backstop_pct": 60.0, "max_hold_min": 120.0,
+               "gecko_rpm": 20, "max_signal_age_s": 90, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 6, "prearm": True,
+               "min_atr_pct": 5.0, "liq_source": "dex"}
+
+
+def _hd_alias(a: str) -> str:
+    return "hot dip" if a == "strat f" else ("hd " + a[2:]) if a.startswith("f ") else "hd " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    SPECS.append(Spec("hd." + _k, HD_DEFAULTS.get(_k, _fs.default), _fs.lo, _fs.hi, _fs.kind, _fs.choices,
+                      tuple(_hd_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
 CAP_KEYS = ("gmgn.cap_trade_usd", "gmgn.step_trade_usd", "gmgn.max_tickets_night", "gmgn.fallback_trade_usd", "gmgn.min_trade_usd", "gmgn.max_open")
@@ -551,13 +575,16 @@ PROTECTED |= {"f.enabled", "f.mode", "f.trade_usd", "f.max_loss_usd", "f.max_ope
               "f.live_wallet_share_pct", "f.stop_pct", "f.tp_pct", "f.backstop_pct", "f.max_hold_min",
               "f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"}   # DECISION 125: Wide Dip LIVE money settings
 HOTLOAD_PROTECTED = {"f.enabled"}   # DECISION 125: protected, but the running desk picks it up without a restart (off switch)
-PROTECTED |= {"a.s1_enabled"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
+PROTECTED |= {"f.min_atr_pct", "f.liq_source"}   # DECISION 129: entry gates are money settings too
+PROTECTED |= {"hd." + k[2:] for k in PROTECTED if k.startswith("f.")}   # DECISION 129: Hot Dip's twins are protected like Wide Dip's
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled"}                 # DECISION 129: Hot Dip off switch, picked up live
+PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)
@@ -640,7 +667,7 @@ def parse_value(spec: Spec, raw) -> object:
                 raise SettingError("rpc_url must start with https://")
             if spec.key == "scanner.recheck_minutes":
                 return normalize_recheck_minutes(raw)
-            if spec.key in ("a2.ticket_tiers", "f.ticket_tiers"):    # DECISION 111 / 126: "100,75,50"
+            if spec.key in ("a2.ticket_tiers", "f.ticket_tiers", "hd.ticket_tiers"):    # DECISION 111 / 126: "100,75,50"
                 try:
                     v = [float(x.strip().lstrip("$")) for x in str(raw).split(",") if x.strip()]
                 except ValueError:
@@ -648,7 +675,7 @@ def parse_value(spec: Spec, raw) -> object:
                 if not v or any(x <= 0 or x > 1000 for x in v):
                     raise SettingError(f"{spec.key}: each tier must be between $0 and $1,000")
                 return ",".join(f"{x:g}" for x in sorted(set(v), reverse=True))
-            if spec.key == "f.liq_tiers":                              # DECISION 127: "100000:50,75000:30,0:20"
+            if spec.key in ("f.liq_tiers", "hd.liq_tiers"):                              # DECISION 127: "100000:50,75000:30,0:20"
                 try:
                     v = sorted({(float(a.strip().lstrip("$").replace("k", "e3")), float(b.strip().lstrip("$")))
                                 for a, b in (x.split(":") for x in str(raw).split(",") if x.strip())}, reverse=True)

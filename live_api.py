@@ -261,7 +261,8 @@ class LiveApi:
                ("scores.json", b.scores), ("feed.json", b.feed), ("trades.json", b.trades), ("scanner.json", b.scanner_feed),
                ("strat_b.json", b.strat_b), ("strat_b_live.json", b.strat_b_live), ("strat_feed.json", b.strat_feed),
                ("strat_b2.json", b.strat_b2), ("strat_a2.json", b.strat_a2),   # t601u: A2.0 tab (was missing -> empty tab)
-               ("strat_f.json", b.strat_f)]                                  # DECISION 125: Wide Dip tab
+               ("strat_f.json", b.strat_f),                                  # DECISION 125: Wide Dip tab
+               ("strat_hd.json", b.strat_hd)]                                # DECISION 129: Hot Dip tab (Strat A's slot)
         out += [(f"agents/{a}.json", (lambda a=a: b.agent(a))) for a in AGENTS]
         now = time.time()
         with self._lock:
