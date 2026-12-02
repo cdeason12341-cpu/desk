@@ -45,7 +45,7 @@ def test_settings_protected_and_hotload():
     c, *_ = _setup()
     s = c.s
     assert s["f.enabled"] is False and s["f.mode"] == "PAPER" and s["f.trade_usd"] == 50 and s["f.max_loss_usd"] == 50
-    assert s["f.max_open"] == 3 and s["f.tp_pct"] == 10 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 127: backtest V1
+    assert s["f.max_open"] == 3 and s["f.tp_pct"] == 12 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 131: TP +12%
     assert s["f.stop_confirm_s"] == 60 and s["f.rise_pct"] == 15 and s["f.max_hold_min"] == 120
     assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 6 and s["f.prearm"] is True
     for k in ("f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"):
@@ -115,8 +115,8 @@ def test_exit_rules():
     SF.exit_check(s, o, 0.59, 1010, st)
     assert SF.exit_check(s, o, 0.65, 1040, st) is None and st["under"] is None   # back above resets
     st = {}
-    assert SF.exit_check(s, o, 1.11, 1100, st) is None          # +11%: GMGN's resting take-profit first
-    assert SF.exit_check(s, o, 1.11, 1104, st) == "tp"          # not filled after 4 s: desk backup
+    assert SF.exit_check(s, o, 1.13, 1100, st) is None          # +13%: GMGN's resting take-profit first
+    assert SF.exit_check(s, o, 1.13, 1104, st) == "tp"          # not filled after 4 s: desk backup
     assert SF.exit_check(s, o, 1.05, 1000 + 120 * 60, {}) == "maxhold"
     assert all(r in gt.EXIT_LABEL for r in SF.REASON.values())
 
@@ -131,7 +131,7 @@ def test_f_buy_live_resting_tp_and_backstop(monkeypatch):
     assert o["a_kind"] == "f" and o["no_surge"] == 1 and o["mode"] == "LIVE" and o["exits_phase"] is None
     conds = json.loads(o["conditions"])
     assert conds[0]["order_type"] == "profit_stop" and conds[0]["sell_ratio"] == "100"
-    assert 10 < float(conds[0]["price_scale"]) < 13                 # +10% over the cost basis (fees on top)
+    assert 12 < float(conds[0]["price_scale"]) < 15                 # +12% over the cost basis (fees on top, ~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}   # DECISION 127: -60% backstop
     assert json.loads(o["body"])["slippage"] == 6                   # the swap aborts past 6% (guard is 4%)
     assert o["size_usd"] == 50.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05
@@ -539,7 +539,7 @@ def test_liquidity_tiered_ticket_and_wide_dip_defaults():
     from agents import gmgn_trader as gt
     c, *_ = _setup()
     s = c.s
-    assert s["f.min_mc_usd"] == 500_000 and s["f.min_liq_usd"] == 50_000
+    assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000
     assert s["f.liq_tiers"] == "100000:50,75000:30,0:20" and "f.liq_tiers" in config.PROTECTED
     assert {"f.min_mc_usd", "f.min_liq_usd"} <= config.PROTECTED
     for liq, want in ((250_000, 50), (100_000, 50), (99_999, 30), (75_000, 30), (74_999, 20), (50_000, 20), (None, 20), (0, 20)):

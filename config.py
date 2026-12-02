@@ -480,7 +480,7 @@ SPECS: list[Spec] = [
     _s("f.max_tickets_night", 40, 1, 500, aliases=("f tickets",), fmt="{v}"),
     _s("f.live_wallet_share_pct", 100.0, 0, 100, aliases=("f share",), fmt="{v:g}%"),
     _s("f.watch_h", 6.0, 0.5, 48, aliases=("f watch",), fmt="{v:g}h"),
-    _s("f.min_mc_usd", 500_000.0, 0, 1e12, aliases=("f min mc",), fmt="${v:,.0f}"),
+    _s("f.min_mc_usd", 1_000_000.0, 0, 1e12, aliases=("f min mc",), fmt="${v:,.0f}"),   # DECISION 131 (t708u): $1M
     _s("f.max_mc_usd", 100_000_000.0, 0, 1e12, aliases=("f max mc",), fmt="${v:,.0f}"),
     _s("f.min_liq_usd", 50_000.0, 0, 1e12, aliases=("f min liq",), fmt="${v:,.0f}"),
     _s("f.max_top10_pct", 50.0, 0, 100, aliases=("f max top10",), fmt="{v:g}%"),
@@ -493,7 +493,7 @@ SPECS: list[Spec] = [
     _s("f.vol_x", 1.5, 0, 100, aliases=("f volume x",), fmt="{v:g}x"),
     _s("f.buy_share", 0.5, 0, 1, aliases=("f up share",), fmt="{v:g}"),
     _s("f.cooldown_s", 3600, 0, 86400, aliases=("f cooldown",), fmt="{v}s"),
-    _s("f.tp_pct", 10.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),
+    _s("f.tp_pct", 12.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),  # DECISION 131 (t708u / t706s2417): +12%
     _s("f.tp_backup_s", 4.0, 0, 120, aliases=("f tp backup",), fmt="{v:g}s"),
     _s("f.stop_pct", 40.0, 1, 90, aliases=("f stop",), fmt="-{v:g}%", neg=True),
     _s("f.stop_confirm_s", 60, 0, 3600, aliases=("f stop confirm",), fmt="{v}s"),
@@ -533,15 +533,15 @@ SPECS: list[Spec] = [
 ]
 # DECISION 129 (owner t678u + t681u, Dec 2 2026): Hot Dip, a second Wide Dip engine in Strat A's old slot. Every f.* key
 # gets an hd.* twin with Hot Dip's own default (never Wide Dip's live values): mc $300k-$100M, DexScreener liquidity
-# $100k+, 30-bar ATR >= 5%, the V1 exits, $50 > $20 > min $10 tickets, max 3 open, its own $50 daily kill.
+# $100k+, 30-bar ATR >= 7%, TP +12% (DECISION 131), the V1 stops, $50 > $20 > min $10 tickets, max 3 open, its own $50 daily kill.
 HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 50.0, "ticket_tiers": "50,20", "min_trade_usd": 10.0,
                "liq_tiers": "0:50", "max_loss_usd": 50.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
                "watch_h": 6.0, "min_mc_usd": 300_000.0, "max_mc_usd": 100_000_000.0, "min_liq_usd": 100_000.0,
                "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
-               "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 10.0,
+               "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 12.0,
                "tp_backup_s": 4.0, "stop_pct": 40.0, "stop_confirm_s": 60, "backstop_pct": 60.0, "max_hold_min": 120.0,
                "gecko_rpm": 20, "max_signal_age_s": 90, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 6, "prearm": True,
-               "min_atr_pct": 5.0, "liq_source": "dex"}
+               "min_atr_pct": 7.0, "liq_source": "dex"}
 
 
 def _hd_alias(a: str) -> str:

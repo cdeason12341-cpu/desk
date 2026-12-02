@@ -1,5 +1,5 @@
 """DECISION 129 (owner t678u + t681u): Hot Dip, a second Wide Dip engine in Strat A's old slot, LIVE with its own
-hd.* settings (mc $300k+, DexScreener liquidity $100k+, 30-bar ATR >= 5%), own kill, rows (a_kind 'hd') and feed."""
+hd.* settings (mc $300k+, DexScreener liquidity $100k+, 30-bar ATR >= 7%), own kill, rows (a_kind 'hd') and feed."""
 import asyncio, json
 import config, notif_label, webpush
 import strat_f as SF
@@ -21,7 +21,7 @@ def _hdbuy(t, mint=M, liq=150000):
 
 
 def _wild(n=40, t0=1_799_990_000):
-    """_bars() with 8% wicks on every bar: same breakout, but a 30-bar ATR well over 5%."""
+    """_bars() with 8% wicks on every bar: same breakout, but a 30-bar ATR well over 7%."""
     out = []
     for b in _bars(n, t0):
         o, h, l, cl, v = b[1], b[2], b[3], b[4], b[5]
@@ -38,12 +38,12 @@ def test_hd_settings_own_defaults_protected_hotload():
     v = SF.sv(s, SF.HD)
     assert s["hd.enabled"] is False and s["hd.mode"] == "PAPER"
     assert s["hd.min_mc_usd"] == 300_000 and s["hd.max_mc_usd"] == 100_000_000 and s["hd.min_liq_usd"] == 100_000
-    assert s["hd.min_atr_pct"] == 5 and s["hd.liq_source"] == "dex" and s["hd.liq_tiers"] == "0:50"
-    assert s["hd.tp_pct"] == 10 and s["hd.stop_pct"] == 40 and s["hd.stop_confirm_s"] == 60 and s["hd.backstop_pct"] == 60
+    assert s["hd.min_atr_pct"] == 7 and s["hd.liq_source"] == "dex" and s["hd.liq_tiers"] == "0:50"
+    assert s["hd.tp_pct"] == 12 and s["hd.stop_pct"] == 40 and s["hd.stop_confirm_s"] == 60 and s["hd.backstop_pct"] == 60
     assert s["hd.max_hold_min"] == 120 and s["hd.max_open"] == 3 and s["hd.cooldown_s"] == 3600 and s["hd.max_loss_usd"] == 50
     assert s["hd.ticket_tiers"] == "50,20" and s["hd.min_trade_usd"] == 10 and s["hd.max_entry_slip_pct"] == 4
     # Wide Dip untouched: its own floors, no ATR gate, the estimate
-    assert s["f.min_mc_usd"] == 500_000 and s["f.min_liq_usd"] == 50_000 and s["f.min_atr_pct"] == 0 and s["f.liq_source"] == "est"
+    assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000 and s["f.min_atr_pct"] == 0 and s["f.liq_source"] == "est"
     assert v["f.min_mc_usd"] == 300_000 and v["gmgn.mode"] == s["gmgn.mode"]           # the view maps f.* -> hd.* only
     for k in ("hd.enabled", "hd.mode", "hd.trade_usd", "hd.max_loss_usd", "hd.max_open", "hd.min_mc_usd", "hd.min_liq_usd",
               "hd.min_atr_pct", "hd.ticket_tiers", "hd.liq_tiers", "hd.tp_pct", "hd.stop_pct", "hd.backstop_pct", "a.retired"):
@@ -57,7 +57,7 @@ def test_hd_settings_own_defaults_protected_hotload():
     c.s.set("f.min_mc_usd", 900_000, source="owner-chat t1", force=True)                # Wide Dip changes never leak into Hot Dip
     assert v["f.min_mc_usd"] == 300_000
     P = SF.params(v)
-    assert P["mc_lo"] == 300_000 and P["liq_min"] == 100_000 and P["atr_min"] == 5 and P["liq_src"] == "dex"
+    assert P["mc_lo"] == 300_000 and P["liq_min"] == 100_000 and P["atr_min"] == 7 and P["liq_src"] == "dex"
 
 
 def test_atr_gate_and_dex_liquidity():
@@ -68,19 +68,19 @@ def test_atr_gate_and_dex_liquidity():
     assert SF.signal_at(calm, len(calm) - 1, PF, coin)[0]                               # Wide Dip: calm breakout is fine
     sig, why = SF.signal_at(calm, len(calm) - 1, PH, coin)
     assert sig is None and why.startswith("atr "), why                                    # Hot Dip: too calm
-    assert SF.state_of(why) == "too calm" and "needs 5%" in SF.why_text(why, PH)
+    assert SF.state_of(why) == "too calm" and "needs 7%" in SF.why_text(why, PH)
     wild = _wild()
     a = SF.atr30(wild, len(wild) - 1)
-    assert a >= 5
+    assert a >= 7
     sig, why = SF.signal_at(wild, len(wild) - 1, PH, coin)
-    assert sig and sig["atr"] >= 5 and sig["liq"] == 150_000, why                         # DexScreener liquidity used
+    assert sig and sig["atr"] >= 7 and sig["liq"] == 150_000, why                         # DexScreener liquidity used
     sig, why = SF.signal_at(wild, len(wild) - 1, PH, dict(coin, dex_liq=90_000))
     assert sig is None and why.startswith("liq")                                         # under $100k
     low = dict(coin, k_mc=200_000 / wild[-1][4])
     assert SF.signal_at(wild, len(wild) - 1, PH, low)[1].startswith("mc")                # under $300k
     mid = dict(coin, k_mc=400_000 / wild[-1][4])
     assert SF.signal_at(wild, len(wild) - 1, PH, mid)[0]                                  # $400k: Hot Dip yes
-    assert SF.signal_at(wild, len(wild) - 1, PF, mid)[1].startswith("mc")                # Wide Dip no ($500k floor)
+    assert SF.signal_at(wild, len(wild) - 1, PF, mid)[1].startswith("mc")                # Wide Dip no ($1M floor)
 
 
 def test_hd_buy_live_rows_labels_and_strategy(monkeypatch):
@@ -92,7 +92,7 @@ def test_hd_buy_live_rows_labels_and_strategy(monkeypatch):
     o = _o(c)
     assert o["a_kind"] == "hd" and o["mode"] == "LIVE" and o["size_usd"] == 50.0 and o["exits_phase"] is None
     conds = json.loads(o["conditions"])
-    assert conds[0]["order_type"] == "profit_stop" and 10 < float(conds[0]["price_scale"]) < 13
+    assert conds[0]["order_type"] == "profit_stop" and 12 < float(conds[0]["price_scale"]) < 15  # +12% net, fees on top (~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
     assert any(h.startswith("Hot Dip: buying Cat") for h in heads) and any(h.startswith("Hot Dip: bought Cat") for h in heads)
@@ -216,10 +216,10 @@ def test_hd_feed_live_buys_with_own_tables_and_heartbeat(monkeypatch):
     assert any(h.startswith("Hot Dip · Cat passed the scanner") for h in heads)
     assert any("30m ATR" in m["text"] for m in c.notifier.sent if m["text"].startswith("Hot Dip · Cat passed"))
     note = hd.hb_note()
-    assert note.startswith("Hot Dip on LIVE open=1/3") and "atr>=5%" in note and "mc>=$300k" in note and "hdkill=armed" in note
+    assert note.startswith("Hot Dip on LIVE open=1/3") and "atr>=7%" in note and "mc>=$300k" in note and "hdkill=armed" in note
     card = SF.scorecard(c, inst=SF.HD)
     assert card["name"] == "Hot Dip" and card["live"] is True and card["open"] and card["feed"][0]["state"] == "bought"
-    assert "1m range averaging 5%+" in card["entry"] and SF.scorecard(c)["open"] == []
+    assert "1m range averaging 7%+" in card["entry"] and SF.scorecard(c)["open"] == []
     assert hd.name == "hot_dip"
 
 
@@ -230,11 +230,11 @@ def test_hd_buy_checklist_uses_hot_dip_rules_atr_and_desk(monkeypatch):
     run(hd.tick())
     card = SF.scorecard(c, inst=SF.HD)
     ru = card["rules"]
-    assert ru["minMcUsd"] == 300_000 and ru["minLiqUsd"] == 100_000 and ru["atrMin"] == 5 and ru["maxOpen"] == 3
+    assert ru["minMcUsd"] == 300_000 and ru["minLiqUsd"] == 100_000 and ru["atrMin"] == 7 and ru["maxOpen"] == 3
     assert card["desk"]["maxOpen"] == 3 and card["desk"]["killLimitUsd"] == 50
     row = [x for x in card["feed"] if x["mint"] == M][0]
     by = {r["id"]: r for r in row["checks"]}
-    assert by["atr"]["needText"] == "at least 5%" and by["atr"]["pass"] is True
+    assert by["atr"]["needText"] == "at least 7%" and by["atr"]["pass"] is True
     assert "300" in by["mc"]["needText"] and "100" in by["liq"]["needText"]
     assert "atrMin" not in SF.scorecard(c)["rules"]                          # Wide Dip: no ATR gate, no row
     c.s.set("f.enabled", True, source="t", force=True)

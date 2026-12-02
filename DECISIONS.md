@@ -1618,3 +1618,11 @@ App-only: the Strat A2.0 tab, the B2.0 tab (still showing, though it was meant t
 App v59 / shell v66. No desk restart (backend unchanged).
 Tests: tests/test_pnl_since.py (version bump + test_hide_v2_tabs_off_the_app).
 Undo: set `HIDE_V2` to false in web/app.js, bump the cache versions, commit and push; or revert the commit.
+
+## DECISION 131 — Hot Dip TP +12% / ATR 7%, Wide Dip TP +12% / mc $1M (owner t706s2417 + t708u, Dec 2 2026 ~5:13 PM CT)
+Owner approved (card t706s2417): "Only put the Hot Dip changes live" — then (t708u) "Yeah go ahead and make the changes to both."
+**Hot Dip** (protected, force, source owner-chat t706s2417): `hd.tp_pct` 10 → **12**, `hd.min_atr_pct` 5 → **7**. Unchanged: Hot Dip mc $300k–$100M, DexScreener liq $100k, stop −40%@60s, backstop −60%, hold 120m, tickets, kill, and everything else. The shared engine reads `hd.*` through the View, so GMGN's resting `profit_stop` on new Hot Dip buys uses +12% net (~+13.5% on GMGN's fill price, fees included). The desk backup TP and the app checklist / "How it trades" text take the same live `hd.tp_pct` and `hd.min_atr_pct` (ATR row "at least 7%").
+**Wide Dip** (protected, force, source owner-chat t708u): `f.tp_pct` 10 → **12**, `f.min_mc_usd` 500000 → **1000000**. Unchanged: `f.min_liq_usd` $50k, `f.min_atr_pct` 0 (no ATR gate), stop −40%@60s, backstop −60%, hold 120m, tickets, kill. New Wide Dip buys also attach a GMGN resting take-profit at +12% net (~+13.5% price_scale). The app checklist market-cap band and exits text read the live f.* values.
+No positions were open at the restart, so nothing kept an old GMGN take-profit. Config defaults moved with the live values so a DB restore cannot silently go back. App: no web change (thresholds already come from strat_f.json / strat_hd.json).
+Tests: tests/test_hot_dip.py and tests/test_strat_f.py pins for the new defaults and the +12% GMGN scale.
+Undo: set `hd.tp_pct` 10, `hd.min_atr_pct` 5 (force, then restart); set `f.tp_pct` 10, `f.min_mc_usd` 500000 (force, then restart). Or restore `data/code_backup_pre_d131_20261202_1714.tgz` and `data/desk_backup_pre_d131_20261202_1714.db` and restart.
