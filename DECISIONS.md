@@ -1610,3 +1610,11 @@ New Wide Dip settings `f.min_atr_pct` 0 (off) and `f.liq_source` "est" keep Wide
 **App v58 / shell v65:** the tab in Strat A's slot is **Hot Dip** (#/strhd, badge from strat_hd.json), same page as Wide Dip incl. the D128 buy checklist (dipChecklist + buy_checks/rules_of, with the ATR row "at least 5%" and Hot Dip's floors/slots/kill). Wallet "Strategies" shows a Hot Dip card in Strat A's place. Old links #/strata, #/paper redirect to #/strhd. Publisher writes strat_hd.json; trade labels "Hot Dip · LIVE".
 Tests: tests/test_hot_dip.py (14) + updated test_strat_f / test_pnl_since.
 Undo: `hd.enabled` false (force) stops new Hot Dip buys at once (open ones keep their GMGN exits); `a.retired` false (force) brings Strat A paper back; restart. Full code undo: restore data/code_backup_pre_hotdip_20261202_151416.tgz (DB backup data/desk_pre_hotdip_20261202_151416.db) and restart, or revert the commit.
+
+
+## DECISION 130 — Hide A2.0 and B2.0 from the app (owner t698u, Dec 2 2026 4:45 PM CT)
+Owner: "You can take 2.0 off the app for now so the app looks cleaner."
+App-only: the Strat A2.0 tab, the B2.0 tab (still showing, though it was meant to be hidden earlier; it is PAPER), and their wallet/home cards are hidden from the phone PWA. Trading and settings are unchanged (A2.0 stays off; alerts are unchanged). The tab bar is Wallet, Hot Dip, Wide Dip, Agents, Activity, Account. The tab markup, page renderers (stratA2 / stratB2) and cards (a2Card / b2Card) stay in the files. A `HIDE_V2` flag in web/app.js (true) does the hiding; set it to false and bump the app/shell version to bring the tabs and cards back. Old links #/stra2, #/stratb2, #/a2, and the retired-B aliases (#/live, #/stratb, …) open Wide Dip (#/strf) while the flag is on.
+App v59 / shell v66. No desk restart (backend unchanged).
+Tests: tests/test_pnl_since.py (version bump + test_hide_v2_tabs_off_the_app).
+Undo: set `HIDE_V2` to false in web/app.js, bump the cache versions, commit and push; or revert the commit.

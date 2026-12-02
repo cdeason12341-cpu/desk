@@ -266,7 +266,13 @@
   // Owner 2026-11-17 5:59 PM CT: paper views hidden (data kept); old paper routes land on the LIVE views.
   // Owner 2026-11-17 6:20 PM CT (DECISION 72): Wallet / Strat A / Strat B tabs, each strategy with its own feed. Home folds into Wallet.
   // DECISION 105 (owner t587u): Strategy B is retired; its old routes open the Strat A2.0 tab
-  const ALIAS = { home: "wallet", live: "stra2", stratblive: "stra2", paper: "strhd", apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: "stra2", stratb: "stra2", bfeed: "stra2", bwatch: "stra2", a2: "stra2", stratf: "strf", f: "strf" };
+  // DECISION 130 (owner t698u): hide A2.0 and B2.0 tabs and wallet/home cards so the app looks cleaner.
+  // They keep running in the background (A2.0 stays off; B2.0 stays PAPER). Alerts are unchanged.
+  // Set HIDE_V2 to false to bring the tabs and cards back; old #/stra2 and #/stratb2 links then open those tabs again.
+  const HIDE_V2 = true;
+  const V2 = HIDE_V2 ? "strf" : "stra2";
+  const ALIAS = { home: "wallet", live: V2, stratblive: V2, paper: "strhd", apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf" };
+  if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
   const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
@@ -369,7 +375,8 @@
     else if (st) { b.classList.remove("hidden"); b.textContent = st.mode; b.classList.toggle("live", st.mode === "LIVE"); }
     else b.classList.add("hidden");
     document.querySelectorAll(".tabs a[data-tab=strata] .tabbadge").forEach(el => { el.textContent = aOn ? "LIVE" : aPaper ? "PAPER" : "OFF"; el.classList.toggle("off", !aOn && !aPaper); });
-    document.querySelectorAll(".tabs a[data-tab=stratb2]").forEach(el => el.classList.toggle("hidden", !b2Shown()));   // t604u
+    document.querySelectorAll(".tabs a[data-tab=stra2]").forEach(el => el.classList.toggle("hidden", HIDE_V2));   // DECISION 130
+    document.querySelectorAll(".tabs a[data-tab=stratb2]").forEach(el => el.classList.toggle("hidden", HIDE_V2 || !b2Shown()));   // t604u / DECISION 130
     { const b2 = F("strat_b2.json"); document.querySelectorAll(".tabs a[data-tab=stratb2] .tabbadge").forEach(el => { const on2 = b2 && b2.enabled !== false; el.textContent = on2 ? (b2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     { const f = F("strat_f.json") || {}, st = (F("state.json") || {}).gmgn || F("state.json") || {};
       const enabled = f.enabled != null ? !!f.enabled : !!st.fEnabled;
@@ -708,12 +715,12 @@
     const size = sizeLadder(gm);
     const a2L0 = F("strat_a2.json")?.live;
     const aPaperA2 = gm.mode !== "LIVE" && a2IsLive(F("strat_a2.json"), gm);       // DECISION 111: A on PAPER, A2.0 has the wallet
-    const walletTitle = gm.mode === "LIVE" ? "Strat A (LIVE)" : aPaperA2 ? "Strat A2.0 (LIVE) · Strat A is PAPER" : "Main wallet";
+    const walletTitle = gm.mode === "LIVE" ? "Strat A (LIVE)" : (!HIDE_V2 && aPaperA2) ? "Strat A2.0 (LIVE) · Strat A is PAPER" : "Main wallet";
     h += `<div class="card real"><div class="rowx"><div class="sub">${walletTitle}</div><div class="pills" style="margin:0"><span class="badge live">LIVE</span>${gm.halted ? `<span class="badge">HALTED</span>` : ""}</div></div>
       <div class="big">${solAmt(gm.sol)}</div>
       <div class="sub">${usd}${gm.solUsd ? " · 1 SOL = " + money(gm.solUsd) : ""} · ${esc(gm.walletShort || short(gm.wallet))}${gm.updatedAt ? " · updated " + tm(gm.updatedAt) : ""}</div>
-      <div class="pills"><span class="pill">${gm.reserveSol} SOL kept for fees</span>${aPaperA2 ? (a2L0 ? `<span class="pill">A2.0 ${esc(a2TierText(a2L0))}</span>` : "") : size ? `<span class="pill">${esc(size)}</span>` : ""}</div></div>`;
-    if (aPaperA2 && bg.A2) {                       // DECISION 111: one LIVE strategy, the whole wallet
+      <div class="pills"><span class="pill">${gm.reserveSol} SOL kept for fees</span>${(!HIDE_V2 && aPaperA2) ? (a2L0 ? `<span class="pill">A2.0 ${esc(a2TierText(a2L0))}</span>` : "") : size ? `<span class="pill">${esc(size)}</span>` : ""}</div></div>`;
+    if (!HIDE_V2 && aPaperA2 && bg.A2) {                       // DECISION 111: one LIVE strategy, the whole wallet
       const x = bg.A2;
       h += `<h1>Strat A2.0 · ${x.sharePct}% of wallet</h1><div class="card">
         <div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div>
@@ -721,7 +728,7 @@
         <div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0}/${x.maxOpen ?? 4} open</div>
         <div class="sub" style="white-space:normal">${esc(a2TierText(a2L0))} (each buy must fit the free SOL after fees and the ${gm.reserveSol} SOL reserve)</div>
         <div class="sub" style="margin-top:6px;white-space:normal">${esc(a2KillText(a2L0))}. Strat A is on PAPER: it trades a paper bankroll and never spends this wallet.</div></div>`;
-    } else if (bg.A && bg.A2 && a2IsLive(F("strat_a2.json"), gm)) {   // DECISION 106: A / A2.0 live split
+    } else if (!HIDE_V2 && bg.A && bg.A2 && a2IsLive(F("strat_a2.json"), gm)) {   // DECISION 106: A / A2.0 live split
       const sp = gm.split || {};
       const bar = `<div class="splitbar"><i style="width:${Math.max(0, Math.min(100, bg.A.sharePct))}%"></i></div>`;
       const col = (lab, x, tk, extra) => `<div><div class="sub">${lab}</div><div class="sv">${x.shareUsd != null ? money(x.shareUsd) : solAmt(x.shareSol)}</div><div class="sub green">${x.budgetUsd != null ? money(x.budgetUsd) : "—"} free</div><div class="sub">${money(x.inPositionsUsd ?? 0)} in positions · ${x.openCount ?? 0} open</div><div class="sub">max ticket ${tk != null ? money(tk) : "—"}</div>${extra || ""}</div>`;
@@ -743,15 +750,20 @@
     const aOpen = aIsPaper() ? aGmgnPaperRows(F("trades.json")?.paper?.open).length : bg.A?.openCount;
     const a2 = F("strat_a2.json"), b2 = F("strat_b2.json");
     h += `<h1>Strategies</h1><div class="grid2">` + fCard(F("strat_hd.json"), "Hot Dip", "#/strhd")   // DECISION 129: Hot Dip replaces retired Strat A
-      + a2Card(a2, bg.A2) + `</div>`;
-    h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
-    if (b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
+      + (HIDE_V2 ? fCard(F("strat_f.json")) : a2Card(a2, bg.A2)) + `</div>`;   // DECISION 130: Wide Dip sits next to Hot Dip while A2.0 is hidden
+    if (!HIDE_V2) h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
+    if (!HIDE_V2 && b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
     const hint = aIsPaper() ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice." + (a2L ? " Strat A2.0 trades real money." : " Strat A2.0 and B2.0 are paper only.")
       : a2L ? "Strat A and Strat A2.0 trade real money from this wallet, each with its own share. B2.0 is a paper test: its numbers are not real money."
       : "Only Strat A trades real money from this wallet. Strat A2.0 and B2.0 are paper tests: their numbers are not real money.";
     const hint2 = b2Shown() ? hint : hint.replace(" and B2.0 are paper only.", " is paper only.").replace(" B2.0 is a paper test: its numbers are not real money.", "").replace("Strat A2.0 and B2.0 are paper tests: their numbers are", "Strat A2.0 is a paper test: its numbers are");
-    return h + `<div class="hint">${hint2} This app is read-only.</div>`;
+    const shownHint = HIDE_V2
+      ? (aIsPaper()
+          ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice."
+          : "Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice.")
+      : hint2;   // DECISION 130: don't mention hidden A2.0 / B2.0 on the wallet
+    return h + `<div class="hint">${shownHint} This app is read-only.</div>`;
   }
   function stratA() {
     const g = gate(); if (g) return g;
@@ -1531,7 +1543,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "stra2" ? stratA2() : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "stratb2" ? (b2Shown() ? stratB2() : wallet())
+      : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

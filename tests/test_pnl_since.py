@@ -152,8 +152,8 @@ def test_app_shows_tonight_main_and_total_aside():
     css = (root / "web" / "app.css").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v65"' in sw
-    assert "app.js?v=58" in html and "app.css?v=39" in html
+    assert 'const V = "desk-shell-v66"' in sw
+    assert "app.js?v=59" in html and "app.css?v=39" in html
     assert "desk-shell-v35" not in sw and "v=35" not in html
     assert "function profitCard" in js and "function stratCard" in js
     assert "const t = p?.pnlTonightUsd ?? 0, tot = p?.pnlUsd ?? 0" in js
@@ -172,8 +172,8 @@ def test_app_v36_header_and_size_ladder():
     js = (root / "web" / "app.js").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v65"' in sw
-    assert "app.js?v=58" in html
+    assert 'const V = "desk-shell-v66"' in sw
+    assert "app.js?v=59" in html
     assert "function bIsLive" in js and "function sizeLadder" in js and "function aIsLive" in js
     assert "A+B LIVE" not in js and "function bIsLive(b) { return false; }" in js   # DECISION 105: B retired
     assert 'a2On ? "A + A2.0 LIVE" : "A LIVE"' in js and "Strat A2.0 (PAPER)" in js and "Strat A2.0 (LIVE)" in js   # DECISION 106
@@ -236,8 +236,8 @@ def test_app_v36_shows_paper_a_profit():
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
     css = (root / "web" / "app.css").read_text()
-    assert 'const V = "desk-shell-v65"' in sw
-    assert "app.js?v=58" in html and "app.css?v=39" in html
+    assert 'const V = "desk-shell-v66"' in sw
+    assert "app.js?v=59" in html and "app.css?v=39" in html
     assert "function aIsPaper" in js and "function aPaperBody" in js
     assert "Strategy A · PAPER · not real money" in js
     assert "A PAPER" in js
@@ -305,3 +305,18 @@ def test_strat_f_tab_and_live_badge():
     assert html.index('data-tab="stra2"') < html.index('data-tab="strf"') < html.index('data-tab="stratb2"')
     assert "el.textContent = live ? \"LIVE\"" in js or 'el.textContent = live ? "LIVE"' in js
     assert "fEnabled" in js and "strat_f.json" in js
+
+
+def test_hide_v2_tabs_off_the_app():
+    """DECISION 130 (owner t698u): A2.0 and B2.0 tabs and wallet cards are hidden; old links go to Wide Dip."""
+    js = open("web/app.js").read(); html = open("web/index.html").read()
+    assert "const HIDE_V2 = true" in js
+    assert 'ALIAS.stra2 = "strf"' in js and 'ALIAS.stratb2 = "strf"' in js
+    assert "HIDE_V2 ? fCard" in js and "a2Card" in js
+    assert 'data-tab="stra2"' in html and 'data-tab="stratb2"' in html          # markup kept, easy to bring back
+    assert 'data-tab="stra2" class="hidden"' in html and 'data-tab="stratb2" class="hidden"' in html
+    assert html.index('data-tab="wallet"') < html.index('data-tab="strhd"') < html.index('data-tab="strf"')
+    assert html.index('data-tab="strf"') < html.index('data-tab="agents"') < html.index('data-tab="activity"')
+    assert html.index('data-tab="activity"') < html.index('data-tab="account"')
+    # tab functions and cards stay in the file so flipping HIDE_V2 brings them back
+    assert "function stratA2" in js and "function stratB2" in js and "function a2Card" in js and "function b2Card" in js
