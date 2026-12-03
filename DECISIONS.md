@@ -1875,6 +1875,27 @@ Undo: revert the commit, push web, restart only when idle and 3+ min after the l
 
 **Restart:** desk stopped 1:29:17 PM CT (idle: only the 5 frozen bags; Quantum Pepe #477 had already closed), started at **1:29:20 PM CT** Dec 3 2026 (last restart was DECISION 149 at 1:13:23 PM CT). Health: service active, no new errors. Scorecard/API returns `feed` with 17-point per-coin checks, `deskChecks`, and live $200k–$400k / 95m / $50 rules. Watched coins appear once the running engine has a first-cross list; recent decisions already show.
 
+## DECISION 151 — Dip checklist: drop stale 1m volume; Gecko 429 CDN fallback (owner t842u / t843u, 2026-12-03)
+
+**Owner ask.** t842u: some Wide Dip / Hot Dip coins were not publishing volume. t843u: one coin looked ready to buy except volume showed 0.
+
+**Finding.** The 0 was TRAINIUM TOASTER (TRATO, mint `3qmc2Xb152XDRh4YaEUv8K5Py15WbasizUKEjakgpump`). The 0.0x was real for the last Gecko 1m bar (8:36 AM CT, volume about $0.007 vs a ~$7k window average = 1e-6x). DexScreener and Gecko both show $0 volume in the last 5m–1h and about $49k over 6h/24h (the morning pump). The pool is drained (DexScreener liquidity $0, Gecko reserve ~$0.002). No new 1m candles after 8:36 AM CT. The rest of the checklist still looked like a pass because those candle features were frozen on that last bar. The 2.3x volume gate correctly blocked a buy; `signal_at` would also have returned "history" (only 8 one-minute bars, need 20). No buy was forced and the vol gate was not bypassed.
+
+Most other watched coins showed "Volume = not known yet" because they are not in the near-breakout fetch window, or Gecko OHLCV 429d from the desk process (cache-bust query). A plain uncached call from the droplet often still returns 200 via the CDN.
+
+**What changed (display + fetch only; no buy/skip rule change):**
+- Checklist candle features (volume, up-candle share, green/breakout from Gecko) are omitted once the last bar has been closed more than 180s. The row then reads "no new 1m candles" instead of a stale 0.0x / +314% setup. Buy/skip still uses `signal_at` on freshly fetched bars.
+- After the usual busted Gecko 429 retries, one uncached (no `_` cache-bust) request is tried so CDN-cached candles can still publish volume. The 2.3x gate is unchanged.
+
+**Not applied (describe only).** `liq_of` and the feed treat DexScreener liquidity `0` as missing (`if coin.get("dex_liq")` / `c.get("dex_liq") or …`) and fall back to a ~$108k estimate. Fixing that would make this drained coin fail the liquidity gate. Left for the owner; not applied.
+
+**Files.** `strat_f.py` (`live_feat`, `_cur_of`, `_gecko_fetch` CDN fallback), `dip_checks.py` (`volText`), `tests/test_strat_f.py`. No `web/` change (the app already renders the published value). Related strat_f / hot_dip checklist and gecko tests pass (8 targeted).
+
+Backups: `data/desk_pre_d151_20261203_1332.db`, `data/code_backup_pre_d151_20261203_1332.tgz` (excludes .secrets/.local).
+Undo: revert the commit; restart only when idle and 3+ min after the last restart. No setting to restore.
+
+**Restart:** desk stopped 1:33:02 PM CT (idle: only the 5 frozen Quick Flip bags), started at **1:33:04 PM CT** Dec 3 2026 (last restart was DECISION 150 at 1:29:20 PM CT). Health: service active. Hot Dip feed at 1:34:28 PM CT shows TRAINIUM TOASTER as "no new 1m candles" / not enough 1-minute candles, not a stale 0.0x ready-to-buy. Wide Dip feed refreshed at 1:34:23 PM CT; TRAINIUM is watching with volume not known yet (no longer 0.0x with every other check passing).
+
 
 ## DECISION 152 — Quick Flip: 20-minute near-profit hold off; trailing take-profit on (owner t844u, 2026-12-03)
 

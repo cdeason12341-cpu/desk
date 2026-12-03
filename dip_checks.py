@@ -183,7 +183,8 @@ def buy_checks(cur, P, desk=None) -> list:
     volx, need_v = num(cur.get("volx")), P["vol_x"]
     fill, mark = _fill_vs(volx, need_v)
     ok = None if volx is None else volx >= need_v
-    rows.append(_check("vol", "Volume", "not known yet" if volx is None else f"{volx:.1f}x",
+    vol_val = cur.get("volText") if volx is None and cur.get("volText") else ("not known yet" if volx is None else f"{volx:.1f}x")
+    rows.append(_check("vol", "Volume", vol_val,
                        f"at least {need_v:g}x", ok, fill=fill, mark=mark))
 
     up, need_u = num(cur.get("up")), P["buy_share"]

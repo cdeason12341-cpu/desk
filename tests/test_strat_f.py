@@ -524,6 +524,64 @@ def test_gecko_calls_bust_the_cloudflare_cache():
     assert seen[0]["_"] == 1_800_000_000_123 and "_" not in seen[1]
 
 
+def test_gecko_429_falls_back_to_cdn_cache(monkeypatch):
+    """After busted 429 retries, one uncached call can still return candles (checklist volume)."""
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    seen = []
+    codes = [429, 429, 429, 200]
+    bars = [[1_800_000_000, 1, 1, 1, 1, 10]]
+
+    class R:
+        def __init__(s, code):
+            s.status_code = code
+        def json(s):
+            return {"data": {"attributes": {"ohlcv_list": bars}}}
+
+    class H:
+        def get(self, url, params=None, **k):
+            seen.append(dict(params or {}))
+            return None
+
+    class N:
+        http = H()
+        async def _send(self, req, to, label):
+            return R(codes.pop(0))
+    c.net = N()
+    w = {"t": 1_800_000_000.0}
+    sf._wall = lambda: w["t"]
+
+    async def adv(sec):
+        w["t"] += float(sec or 0)
+    sf._sleep = adv
+    out = run(SF.StratF.gecko_bars(sf, "POOL"))
+    assert out == [list(map(float, bars[0]))]
+    assert sf.gecko_429 == 3
+    assert len(seen) == 4 and "_" in seen[0] and "_" in seen[2] and "_" not in seen[3]
+
+
+def test_live_feat_drops_stale_candles_for_checklist():
+    """A last Gecko bar closed hours ago must not show as current volume (TRAINIUM TOASTER, t843u)."""
+    now = 1_800_000_000.0
+    fresh = {"bar_ts": now - 90, "volx": 0.0, "up": 1.0, "green": 1, "rise": 314.0, "pull": 15.0, "above": 25.8}
+    assert SF.live_feat(fresh, now)["volx"] == 0.0
+    stale = {"bar_ts": now - 5 * 3600, "volx": 1.04e-6, "up": 1.0, "green": 1, "rise": 314.0, "pull": 15.0, "above": 25.8}
+    assert SF.live_feat(stale, now) == {}
+    assert SF.live_feat({"volx": 1.2}, now)["volx"] == 1.2
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    coin = {"feat": stale, "mint": M, "dex_mc": 96_000_000, "dex_liq": 108_000, "top10": None, "bp": None, "hist": []}
+    cur = sf._cur_of(coin, now, _P())
+    assert cur["volx"] is None and cur["green"] is None and cur["up"] is None
+    assert cur["volText"] == "no new 1m candles"
+    by = {r["id"]: r for r in SF.buy_checks(cur, _P())}
+    assert by["vol"]["value"] == "no new 1m candles" and by["vol"]["pass"] is None
+    # fresh feat still shows 0.0x (a real last-bar zero), which still fails the 2.3x gate
+    coin["feat"] = fresh
+    cur2 = sf._cur_of(coin, now, _P())
+    assert cur2["volx"] == 0.0 and not cur2.get("volText")
+    by2 = {r["id"]: r for r in SF.buy_checks(cur2, _P())}
+    assert by2["vol"]["value"] == "0.0x" and by2["vol"]["pass"] is False
+
+
 def test_phases_schedule_prearm_fire_then_next_tick(monkeypatch):
     c, clock, t, fc, sf = _feed_setup("LIVE")
     now = {"t": 1_800_000_020.0}

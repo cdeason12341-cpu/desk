@@ -57,6 +57,7 @@ WS_CONFIRM_GAP_S = 3.0            # Gecko re-asked this often while confirming v
 WALLET_WARM_S = 15.0
 GECKO_GAP_S = 1.5                 # GeckoTerminal's free API 429s bursts from the droplet: space calls out
 GECKO_429_BACKOFF = (2.0, 4.0)    # retry a 429 twice inside the same minute
+FEAT_STALE_S = 180.0              # checklist only: drop Gecko candle features once the last bar is this old
 TICK_OFFSET_S = 3.0               # DECISION 127: evaluate the closed candle 3 s after the minute (was 8 s)
 PREARM_AT_S = 47.0                # DECISION 127: fetch armed coins' in-progress candle this far into the minute...
 PREARM_MAX = 3                    # ...at most this many coins (Gecko answers take 4-7 s on a cache miss)
@@ -310,6 +311,23 @@ def features(bars, i, P, coin) -> dict:
     tv = sum(x[5] for x in last5)
     out["up"] = (sum(x[5] for x in last5 if x[4] >= x[1]) / tv) if tv else None
     return out
+
+
+def live_feat(feat, now, stale_s=FEAT_STALE_S) -> dict:
+    """Candle features for the app checklist. A last bar that closed more than stale_s ago (a drained pool
+    with no new 1m candles) must not look like a current setup. Buy/skip still uses signal_at on freshly
+    fetched bars, not this. Missing bar_ts is treated as live so older callers keep working."""
+    feat = feat or {}
+    ts = feat.get("bar_ts")
+    if ts is None:
+        return feat
+    try:
+        closed = float(ts) + 60.0
+    except (TypeError, ValueError):
+        return feat
+    if now - closed > stale_s:
+        return {}
+    return feat
 
 
 def why_text(why, P) -> str:
@@ -762,7 +780,9 @@ class StratF:
 
     def _cur_of(self, c, now, P) -> dict:
         """Current numbers for the app checklist: last Gecko features, else a DexScreener preview."""
-        feat = c.get("feat") or {}
+        raw = c.get("feat") or {}
+        feat = live_feat(raw, now)
+        stale = bool(raw) and feat is not raw and not feat
         prev = hist_preview(c, now, P)
 
         def pick(key):
@@ -773,10 +793,11 @@ class StratF:
         liq = liq_of(c, mc, P) if mc else feat.get("liq")       # DECISION 129: Hot Dip shows DexScreener liquidity
         left = self._entry_left(c["mint"], now)
         atr = (feat.get("atr") if feat.get("atr") is not None else c.get("atr")) if P.get("atr_min") else None   # ATR row: Hot Dip only
+        vol_text = "no new 1m candles" if stale else None
         return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
                 "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
                 "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
-                "atr": atr, "coolLeftS": left if left > 0 else 0}
+                "atr": atr, "coolLeftS": left if left > 0 else 0, "volText": vol_text}
 
     def feed(self, now=None) -> list:
         """App scanner feed: every coin watched, state + reason, mc, liq, time watched,
@@ -893,20 +914,30 @@ class StratF:
 
     async def _gecko_fetch(self, pool, bust=True) -> list:
         """bust: a changing query value. Cloudflare caches this endpoint (s-maxage=60), so a plain call can return candles
-        up to a minute old and miss the bar that just closed (measured 12-02: age 52-55 s HITs)."""
+        up to a minute old and miss the bar that just closed (measured 12-02: age 52-55 s HITs).
+        After the usual busted 429 retries still fail, one uncached (no bust) try can still get a CDN HIT
+        and publish volume; it is not used to change the vol_x gate."""
         net = self.c.net
-        for k, back in enumerate(GECKO_429_BACKOFF + (None,)):
+
+        async def once(use_bust):
             await self._gecko_slot()
             q = {"aggregate": 1, "limit": 100, "currency": "usd", "token": "base"}
-            if bust:
+            if use_bust:
                 q["_"] = int(self._wall() * 1000)
-            r = await net._send(net.http.get(GECKO.format(pool=pool), params=q,
-                                             headers={"Accept": "application/json"}, timeout=15), 17, "gecko ohlcv")
+            return await net._send(net.http.get(GECKO.format(pool=pool), params=q,
+                                                headers={"Accept": "application/json"}, timeout=15), 17, "gecko ohlcv")
+
+        r = None
+        for k, back in enumerate(GECKO_429_BACKOFF + (None,)):
+            r = await once(bust)
             if r.status_code == 429 and back is not None:
                 self.gecko_429 += 1
                 await self._sleep(back)
                 continue
             break
+        if r.status_code == 429 and bust:
+            self.gecko_429 += 1
+            r = await once(False)
         if r.status_code != 200:
             raise RuntimeError(f"gecko ohlcv {r.status_code}")
         d = r.json()
