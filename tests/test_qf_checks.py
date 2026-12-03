@@ -45,7 +45,7 @@ def test_thresholds_come_from_live_settings():
     assert QC.summary([by[k] for k in by])["ready"] is True or QC.summary(list(by.values()))["ready"] is True
     assert QC.summary(list(by.values()))["canBuy"] is True or QC.summary(list(by.values()))["ready"]  # reserve may be unknown
     ids = [r["id"] for r in QC.buy_checks(cur, c.s, desk)]
-    for need in ("enabled", "loss", "slots", "budget", "reserve", "mc", "window", "sol", "rebuy", "held", "delay", "pair"):
+    for need in ("enabled", "loss", "slots", "budget", "reserve", "mc", "window", "sol", "rebuy", "nameguard", "held", "delay", "pair"):
         assert need in ids, need
 
 

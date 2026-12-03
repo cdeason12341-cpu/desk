@@ -1933,3 +1933,21 @@ Undo: revert the commit; restart only when idle and 3+ min after the last restar
 
 **Restart:** desk stopped 1:57:13 PM CT and started at **1:57:18 PM CT** Dec 3 2026 (last restart was DECISION 152 at 1:36:38 PM CT). Idle except frozen bags: waited for Quick Flip #478 (Warren Edward Buffett, filled 1:43:11 PM CT) which drained and was sell-frozen after a no-route little-pool sell; a second QF #479 (same name, different mint, filled 1:52:12 PM CT) also drained, then closed 1:54:31 PM CT at a server-side stop. No live trade or mid-sell at restart. Health: service active; no new tracebacks (only ordinary Gecko 429s). TRAINIUM TOASTER and other drained coins show Liquidity **$0** / fail on both Wide Dip and Hot Dip feeds (1:58:25 / 1:58:04 PM CT). Stale-volume row still works (Jensen Huang Coin: "no new 1m candles"). QF settings read back: `qf.trail_arm_pct=45`, `qf.trail_pct=10`, `qf.time_exit_hold_band_pct=0`.
 
+
+## DECISION 154 — Quick Flip name guard + buy window 95 → 30 min (owner t861u / t865u, 2026-12-03)
+
+**Owner ask.** t861u: "Tighten window and do the name guard." t862u clarified that t861u's window meant the sell window, so the earlier 15-minute buy-window plan was dropped. Then t865u: "Drop buy window to 30." Research: T860 (`/workspace/stopbt/T860_NOTES.md`). Live trigger: three "Warren Edward Buffett" mints in 17 minutes (#478 open and sell-frozen, #479 −$10.46 at −100.7%, #480 failed).
+
+**What changed (protected; source owner-chat t861u / t865u):**
+- `qf.watch_max_min` 95 → **30** (force, source `owner-chat t865u`). Protected and not hot-loaded, so it needs a restart. The first-cross watch now gives up 30 minutes after migration.
+- New `qf.name_guard_hours` = **24** (0 = off; protected, hot-loaded). A Quick Flip buy is skipped when another mint with the same name or symbol (case- and whitespace-insensitive) has a LIVE Quick Flip trade that is still open (including sell-frozen bags, at any age) or that closed at a loss in the last 24h. Winners, refused or failed orders, and the same mint are ignored (the 24h re-buy block and the already-held check cover the same mint). The skip reason goes into `strat_qf_signals.reason` and the quick_flip log as `name_guard`, e.g. "same name as Warren Edward Buffett (#479, lost $10.46, 0.3h ago)".
+- The Quick Flip buy checklist (`qf_checks.py`) gains a **Name guard** row: clear / the matching trade / off. It counts as a desk gate, not one of the coin's own entry rules, so `ready` is unchanged and `canBuy` turns false on a hit.
+
+**Backtest (T860, $10, H4 harsh fills, 126 trades):** buy window 95m: net +$102, lost −$272, 72% wins, worst day −$18.6. 30m: net +$127, lost −$229, 74% wins, worst day −$11.5. 15m: net +$153, lost −$166, 81% wins. S30, G4 and H8 point the same way. On the non-fluxbeam pools live actually trades, the book still loses money: 95m −$74 → 30m −$50. Name rule: 2 backtest hits, both rug repeats, no winners removed, +$20. Small samples; not proven edge.
+
+**Files.** `config.py` (`qf.name_guard_hours`, hot-load set), `qf_guard.py` (name-guard helpers + DB lookup), `quick_flip.py` (skip before the swap), `qf_checks.py` (row + `cur_of`), `tests/test_qf_name_guard.py`, `tests/test_qf_checks.py` (required ids).
+
+Backups: `data/desk_pre_d154_20261203_1425.db`, `data/code_backup_pre_d154_20261203_1425.tgz` (excludes .secrets/.local).
+Undo: set `qf.name_guard_hours` 0 (force; hot-loaded, no restart). Restore the window with `qf.watch_max_min` 95 (force, then restart when idle). Full undo: revert the commit and restore those backups, then restart when idle and 3+ min after the last restart.
+
+**Restart:** desk stopped 2:25:37 PM CT and started at **2:25:38 PM CT** Dec 3 2026 (last restart was DECISION 153 at 1:57:18 PM CT). Idle except frozen bags: waited for Quick Flip #481 (In Coupe Quick Run, filled 2:03:52 PM CT), which closed 2:20:59 PM CT at −$10.26 / −99.83% (`no server-side exit`). No live trade or mid-sell at restart. Health: service active; agent heartbeats on; no new tracebacks. Settings read back: `qf.watch_max_min=30`, `qf.name_guard_hours=24`, `qf.trail_arm_pct=45`, `qf.trail_pct=10`, `qf.time_exit_hold_band_pct=0`. The Name guard checklist row fails a same-name Warren Edward Buffett as `#478, open, sell-frozen`; the watch-window need-text is "within 30 min of migration". `tests/test_qf_name_guard.py`: 8 passed.

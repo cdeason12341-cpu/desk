@@ -603,6 +603,9 @@ SPECS += [
     # arm level (floor). Either one 0 = off = the old fixed take-profit at qf.tp_pct (resting GMGN profit_stop + desk backup). Hot-loaded.
     _s("qf.trail_arm_pct", 0.0, 0, 1000, aliases=("qf trail arm", "qf trail start"), fmt="+{v:g}%"),
     _s("qf.trail_pct", 10.0, 0, 90, aliases=("qf trail", "qf trail pct"), fmt="{v:g}%"),
+    # DECISION 154 (owner t861u / t865u): skip a Quick Flip buy when the same normalized name or symbol has an
+    # open, sell-frozen, or losing Quick Flip trade in this many hours. 0 = off. Hot-loaded.
+    _s("qf.name_guard_hours", 24.0, 0, 168, aliases=("qf name guard", "qf name guard hours"), fmt="{v:g}h"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
@@ -637,7 +640,7 @@ HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.coold
 PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: detect-lag buy cap
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct"}            # DECISION 138: off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct", "qf.name_guard_hours"}            # DECISION 138 / 154: off switch and name guard picked up live
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}

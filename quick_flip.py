@@ -175,6 +175,18 @@ class QuickFlip:
             self.row(r, dts, "passed", why)
             self.counts["passed"] += 1
             return
+        try:
+            hours = float(c.s["qf.name_guard_hours"] or 0)
+        except (KeyError, TypeError, ValueError):
+            hours = 0.0
+        if hours > 0:
+            import qf_guard as _qg
+            why = _qg.name_guard_blocked(c.db, name, r.get("symbol"), mint, c.clock(), hours)
+            if why:
+                self.row(r, dts, "passed", why)
+                self.counts["passed"] += 1
+                self._log("name_guard", mint, name, why)
+                return
         g = getattr(c, "gmgn", None)
         if g is None:
             self.row(r, dts, "refused", "no GMGN client")

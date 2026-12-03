@@ -1,4 +1,6 @@
-"""DECISION 139 (owner t768s2681): Quick Flip rug protection. Pure helpers, no I/O.
+"""DECISION 139 (owner t768s2681): Quick Flip rug protection, plus the DECISION 154 name guard.
+
+Drain/TP helpers are pure (no I/O). name_guard_blocked reads gmgn_orders.
 
 1. Drain exit: a position whose pool lost its live price (pool/websocket read failed after it worked) and/or whose
    DexScreener SOL-side reserve collapsed is market-sold at once, confirmed on two sources at one tick or on
@@ -63,3 +65,102 @@ def drain_check(st: dict, now: float, src, sol_usd_now, entry_usd) -> str | None
     if now - first[1] >= DRAIN_TICK_GAP_S:
         return f"{bad[0]} on 2 ticks"
     return None
+
+
+
+def norm_text(s) -> str:
+    """Case- and whitespace-insensitive key for a coin name or symbol."""
+    return "".join((s or "").split()).casefold()
+
+
+def name_or_symbol_match(name, symbol, other_name, other_symbol) -> str | None:
+    """'name' or 'symbol' when the two coins share a non-empty normalized name or symbol."""
+    n, sy = norm_text(name), norm_text(symbol)
+    on, osy = norm_text(other_name), norm_text(other_symbol)
+    if n and on and n == on:
+        return "name"
+    if sy and osy and sy == osy:
+        return "symbol"
+    return None
+
+
+_QF_OPEN = ("submitting", "pending", "open", "exiting")
+
+
+def is_sell_frozen(row) -> bool:
+    return "sell_frozen" in (row.get("repair") or "")
+
+
+def is_openish(row) -> bool:
+    return (row.get("status") or "") in _QF_OPEN
+
+
+def is_losing_closed(row) -> bool:
+    if (row.get("status") or "") != "closed":
+        return False
+    pnl = row.get("pnl_usd")
+    if pnl is not None:
+        return float(pnl) < 0
+    pct = row.get("pct")
+    return pct is not None and float(pct) < 0
+
+
+def _event_ts(row) -> float:
+    if is_openish(row):
+        return float(row.get("filled_at") or row.get("ts") or 0)
+    return float(row.get("closed_at") or row.get("filled_at") or row.get("ts") or 0)
+
+
+def name_guard_reason(row, which: str, now: float) -> str:
+    label = row.get("name") or row.get("symbol") or (row.get("mint") or "")[:8]
+    bits = []
+    if row.get("id") is not None:
+        bits.append(f"#{row['id']}")
+    if is_openish(row):
+        bits.append("open, sell-frozen" if is_sell_frozen(row) else "open")
+    else:
+        pnl = row.get("pnl_usd")
+        ago = max(0.0, (now - _event_ts(row)) / 3600.0)
+        bits.append(f"lost ${abs(float(pnl)):.2f}" if pnl is not None else "lost")
+        bits.append(f"{ago:.1f}h ago")
+    return f"same {which} as {label} ({', '.join(bits)})"
+
+
+def name_guard_hit(rows, name, symbol, mint, now, hours) -> str | None:
+    """First matching open/frozen (any age) or losing-closed (within hours) QF trade. hours<=0 is off. Same mint is ignored."""
+    if hours is None or float(hours) <= 0:
+        return None
+    window = float(hours) * 3600.0
+    now = float(now)
+    loser = None
+    for row in rows:
+        if mint and row.get("mint") == mint:
+            continue
+        which = name_or_symbol_match(name, symbol, row.get("name"), row.get("symbol"))
+        if not which:
+            continue
+        if is_openish(row):
+            return name_guard_reason(row, which, now)
+        if is_losing_closed(row) and (now - _event_ts(row)) <= window + 1e-9 and loser is None:
+            loser = (row, which)
+    if loser:
+        return name_guard_reason(loser[0], loser[1], now)
+    return None
+
+
+def name_guard_blocked(db, name, symbol, mint, now, hours) -> str | None:
+    """Look up live Quick Flip trades and return a skip reason, or None."""
+    if hours is None or float(hours) <= 0:
+        return None
+    since = float(now) - float(hours) * 3600.0
+    try:
+        rows = db.rows(
+            "SELECT id, mint, name, symbol, status, repair, pnl_usd, pct, ts, filled_at, closed_at "
+            "FROM gmgn_orders WHERE a_kind='qf' AND mode='LIVE' AND status NOT IN ('refused','failed') "
+            "AND (status IN ('submitting','pending','open','exiting') "
+            "     OR (status='closed' AND COALESCE(closed_at, filled_at, ts) >= ?))",
+            (since,),
+        )
+    except Exception:
+        return None
+    return name_guard_hit([dict(r) for r in (rows or [])], name, symbol, mint, now, hours)

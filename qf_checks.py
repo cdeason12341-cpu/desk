@@ -35,6 +35,7 @@ def rules_of(s) -> dict:
         "maxSignalAgeS": float(g("qf.max_signal_age_s") or 0),
         "maxDetectLagS": float(g("qf.max_detect_lag_s") or 0),
         "maxTicketsNight": int(g("qf.max_tickets_night") or 0),
+        "nameGuardHours": float(g("qf.name_guard_hours") or 0),
         "enabled": bool(g("qf.enabled")), "mode": g("qf.mode") or "PAPER",
     }
 
@@ -166,12 +167,20 @@ def cur_of(c, r, now=None, px=None, mc=None, liq=None, sol_side=None, dts=None, 
     lag = num((info.get("lagS") if info.get("lagS") is not None else None))
     if lag is None and dts is not None:
         lag = max(0.0, now - dts)
+    ng = None
+    try:
+        hours = float(c.s["qf.name_guard_hours"] or 0)
+        if hours > 0:
+            import qf_guard as _qg
+            ng = _qg.name_guard_blocked(c.db, r.get("name"), r.get("symbol"), mint, now, hours)
+    except Exception:
+        ng = None
     return {
         "mint": mint, "name": r.get("name"), "symbol": r.get("symbol"),
         "mc": mc, "px": px, "liq": liq, "solSide": sol_side,
         "migratedAt": mig, "firstSeen": first, "decisionTs": dts, "now": now,
         "rebuy": rebuy, "rebuyLeftS": left, "held": held_why(c, mint),
-        "slipPct": slip, "lagS": lag,
+        "nameGuard": ng, "slipPct": slip, "lagS": lag,
         "quoteAt": num(r.get("quote_at")),
     }
 
@@ -318,6 +327,17 @@ def buy_checks(cur, s, desk=None) -> list:
     else:
         rows.append(_check("rebuy", "24h re-buy block", "clear", "no Wide Dip, Hot Dip, or Quick Flip trade on this mint in 24h",
                            True, kind="flag"))
+
+    hours_ng = ru["nameGuardHours"]
+    ng_why = cur.get("nameGuard")
+    need_ng = (f"no open, frozen, or losing Quick Flip with the same name or symbol in {hours_ng:g}h"
+               if hours_ng > 0 else "off")
+    if hours_ng <= 0:
+        rows.append(_check("nameguard", "Name guard", "off", "off", True, kind="flag"))
+    elif ng_why:
+        rows.append(_check("nameguard", "Name guard", ng_why, need_ng, False, kind="flag"))
+    else:
+        rows.append(_check("nameguard", "Name guard", "clear", need_ng, True, kind="flag"))
 
     held = cur.get("held")
     rows.append(_check("held", "Already in the wallet", held or "clear",
