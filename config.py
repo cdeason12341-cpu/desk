@@ -107,6 +107,10 @@ SPECS: list[Spec] = [
     _s("risk.confirm_window_min", 2, 1, 60, aliases=("sell window",), fmt="{v}m"),
     _s("risk.no_price_polls", 4, 1, 100, aliases=("no price polls",), fmt="{v}"),
     _s("risk.backoff_429_s", 30, 5, 300, aliases=("risk 429",), fmt="{v}s"),
+    # DECISION 145: sell-retry cap (5 attempts or 3 min, then one wider-slip sell, then freeze)
+    _s("risk.sell_retry_max", 5, 1, 50, aliases=("sell retry max",), fmt="{v:g}"),
+    _s("risk.sell_retry_max_s", 180, 15, 3600, aliases=("sell retry window",), fmt="{v:g}s"),
+    _s("risk.sell_final_slippage_pct", 40, 5, 90, aliases=("sell final slip",), fmt="{v:g}%"),
     # 5-min stop-loss grace on new GMGN LIVE buys (owner 2026-11-16 2:44 PM CT, DECISION 48). 0 min = off.
     _s("risk.grace_min", 5, 0, 60, aliases=("grace", "grace min", "stop grace"), fmt="{v}m"),
     _s("risk.grace_stop_pct", 30, 1, 90, aliases=("grace stop", "steep drop", "grace stop loss"), fmt="-{v:g}%", neg=True),
@@ -505,6 +509,9 @@ SPECS: list[Spec] = [
     _s("f.max_hold_min", 120.0, 1, 1440, aliases=("f max hold",), fmt="{v:g}m"),
     _s("f.gecko_rpm", 20, 1, 30, aliases=("f gecko rpm",), fmt="{v}/min"),
     _s("f.max_signal_age_s", 90, 30, 600, aliases=("f signal age",), fmt="{v}s"),
+    # DECISION 145: refuse a Wide Dip / Hot Dip buy when detect lag is already over this (0 = off).
+    # Not the same as f.max_signal_age_s (90s stale-bar check).
+    _s("f.max_detect_lag_s", 15, 0, 600, aliases=("f max detect lag", "wide dip max detect lag"), fmt="{v:g}s"),
     _s("f.max_entry_slip_pct", 4.0, 0, 50, aliases=("f entry slippage", "f max slippage"), fmt="{v:g}%"),   # DECISION 127: 0 = off
     _s("f.swap_slippage_pct", 3, 1, 50, aliases=("f swap slippage",), fmt="{v:g}%"),                        # DECISION 127: on-chain abort; DECISION 134: 6 -> 3
     _s("f.prearm", True, aliases=("f prearm",)),                                                             # DECISION 127: decide at the close
@@ -566,7 +573,8 @@ QF_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 10.0, "ticket_tie
                "live_wallet_share_pct": 100.0, "min_mc_usd": 9_000.0, "max_mc_usd": 30_000.0, "min_liq_usd": 0.0,
                "tp_pct": 15.0, "tp_backup_s": 4.0, "stop_pct": 100.0, "stop_confirm_s": 60, "backstop_pct": 95.0,
                "max_hold_min": 10.0, "max_signal_age_s": 120, "max_entry_slip_pct": 5.0, "swap_slippage_pct": 5,
-               "prearm": False, "ws_detect": "off", "cooldown_s": 0, "cooldown_after_loss_only": False}
+               "prearm": False, "ws_detect": "off", "cooldown_s": 0, "cooldown_after_loss_only": False,
+               "max_detect_lag_s": 0}
 
 
 def _qf_alias(a: str) -> str:
@@ -615,6 +623,8 @@ HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled", "hd.ws_detect"}          
 PROTECTED |= {"f.liq_pct_size", "f.max_trade_usd", "hd.liq_pct_size", "hd.max_trade_usd"}  # DECISION 133: liq-proportional ticket
 PROTECTED |= {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}  # DECISION 136: TP-only re-entry, owner t741u
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}
+PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: detect-lag buy cap
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled"}            # DECISION 138: off switch picked up live
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path

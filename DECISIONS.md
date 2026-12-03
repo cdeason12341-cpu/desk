@@ -1750,3 +1750,19 @@ Owner approved (t799u): "Ok make the change" — option #3 from the T792 backtes
 **Open position at the change:** Hot Dip Santa Claudia (#472, $163.35, about −27%) stayed open; its desk stop now reads `hd.stop_pct` live, so it uses −45% after 60s. Its GMGN −60% backstop is unchanged.
 Backups: `data/desk_pre_d144_20261202_2231.db`, `data/code_backup_pre_d144_20261202_2231.tgz` (excludes .secrets/.local).
 Undo: set `f.vol_x`/`hd.vol_x` back to **1.5** and `f.stop_pct`/`hd.stop_pct` back to **40** (force, owner-chat source), then restart for the stop (only with no buy or sell in flight, 3+ min after the last restart).
+
+## DECISION 145 — Wide Dip / Hot Dip detect-lag buy cap (default 15s) and sell-retry / 429 robustness (owner t811s2854, Dec 3 2026)
+
+Owner approved (card t811s2854 "Yes, build both") two live safeties. No strategy change: TP +12%, stop −45% after 60s, vol 2.3x, 4% entry guard, ticket min($200, 0.1% of liq), size, and Quick Flip pause are untouched.
+
+**1. Detect-lag buy cap.** Refuse a Wide Dip or Hot Dip LIVE buy when seconds since the signal candle closed already exceed `f.max_detect_lag_s` / `hd.max_detect_lag_s` (default **15**, 0 = off). This is a new setting, not a change to `f.max_signal_age_s` (still 90s, the stale-bar check). Checked in `strat_f.act` before the buy lock and again in `GmgnTrader._f_buy` just before the signed swap, so a slow pool read cannot sneak an 85s submission through. Alerts: `Wide Dip: skipped NAME: detect lag Ns over the 15s limit` (Hot Dip twin). Quick Flip's cloned key defaults to 0 (off).
+
+**2. Sell-retry / 429 robustness (T811 §6).** In `safe_sell` / the desk-trail, surge, repair and grace market-sell paths:
+- Honor a 429 / `RATE_LIMIT_BANNED` / gate-closed window: no tight retry, no further `market_sell` until the GMGN gate (DECISION 88) opens; sells still take the reserved bucket slot so they cannot starve, and D144 buys still wait while a sell is queued or for 15s after a ban ends.
+- Check the token balance before every retry. A missing read is never treated as flat and never sold blind. Zero or dust (`<= 0.1%` of a known buy size, else a zero balance) is marked `closed_dust` and stops retrying.
+- Cap the loop at `risk.sell_retry_max` attempts or `risk.sell_retry_max_s` seconds (defaults **5** / **180s**). Then one final market sell at `risk.sell_final_slippage_pct` (default **40**, wider than the usual sell floor of max(gmgn slip, 25)). D144 **buy** slippage stays at 3%. If that final sell fails, or if the repair log is already a pre-existing runaway (2,000+ characters — the still-open Quick Flip loops), automatic sells on that mint are frozen and a human is paged once: `Desk: sell frozen on NAME` (Wide Dip / Hot Dip prefix when it is an f/hd row). Repair notes stay short (capped, stamped `sell_fail_since=`).
+
+Code: new `sell_guard.py` (pure helpers) + tests in `tests/test_sell_guard.py` (paper / dry-run against recorded 72s BuffettCoin lag, 1.5–1.8s modern-path fills, 429 / InsufficientBalance / dust cases). Wired from `config.py`, `strat_f.py`, `agents/gmgn_trader.py`. No real-money test orders.
+
+Backups: `data/desk_pre_d145_20261203_0746.db`, `data/code_backup_pre_d145_20261203_0746.tgz` (excludes .secrets/.local).
+Undo: revert this commit, restore the pre_d145 DB only if you also need the pre-restart row state, then restart (only with no buy or sell in flight, 3+ min after the last restart). To leave the code and only loosen a cap: set `f.max_detect_lag_s` / `hd.max_detect_lag_s` to **0** (off) with force (hot-loaded); sell-retry keys are not protected.

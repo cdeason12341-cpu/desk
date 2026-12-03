@@ -168,9 +168,12 @@ def buy_body(s, mint: str, lamports: int) -> dict:
             "condition_orders": conditions(s), "sell_ratio_type": "hold_amount"}
 
 
-def sell_all_body(s, mint: str) -> dict:
+def sell_all_body(s, mint: str, slippage=None) -> dict:
+    # DECISION 145: optional slippage for the one wider-slip final sell; default stays max(gmgn slip, 25).
+    # Never used for D144 buys (those stay at f.swap_slippage_pct / hd.swap_slippage_pct).
+    slip = int(slippage) if slippage is not None else max(int(s["gmgn.slippage_pct"]), 25)
     return {"chain": gmgn.CHAIN, "from_address": MAIN_WALLET, "input_token": mint, "output_token": SOL,
-            "input_amount": "0", "input_amount_bps": "10000", "slippage": max(int(s["gmgn.slippage_pct"]), 25),
+            "input_amount": "0", "input_amount_bps": "10000", "slippage": slip,
             "is_anti_mev": True, "priority_fee": f"{s['gmgn.priority_fee_sol']:g}", "tip_fee": f"{s['gmgn.tip_fee_sol']:g}"}
 
 
@@ -1174,6 +1177,9 @@ class GmgnTrader:
         self._trail_retry: dict = {}     # order id -> earliest retry after a failed desk-trail sell
         self._a2_sample: dict = {}       # DECISION 108: order id -> last A2.0 price sample log time
         self._sell_fails: dict = {}      # order id -> consecutive failed market sells (DECISION 88 backoff)
+        self._sell_first_fail: dict = {} # DECISION 145: order id -> first failed sell time
+        self._sell_frozen: set = set()   # DECISION 145: automatic sells frozen on this order
+        self._sell_frozen_alerted: set = set()
         self._qf_liq: dict = {}          # DECISION 139: mint -> (SOL-side reserve USD, ts) from DexScreener, Quick Flip rows
         self._qf_liq_at = 0.0
         self._no_route: set = set()      # order ids whose last market sell GMGN couldn't route (DECISION 89)
@@ -1439,6 +1445,13 @@ class GmgnTrader:
         body["slippage"] = int(float(s["f.swap_slippage_pct"]))      # DECISION 127: the swap itself aborts if the price ran past this
         body["condition_orders"] = _f.conditions(s, lamports)       # resting take-profit + -backstop, server-side
         extra = {"a_kind": I.a_kind, "no_surge": 1, "f_info": json.dumps(info) if info else None}
+        # DECISION 145: last check before the signed swap — pool_read may have eaten the lag budget.
+        # Quick Flip's max_detect_lag_s default is 0 (off). Wide Dip / Hot Dip default 15s.
+        import sell_guard as _sg
+        why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), s.get("f.max_detect_lag_s"))
+        if why_lag:
+            self._log("LIVE", mint, f"{I.label} detect-lag skip", why_lag)
+            return {"status": "refused", "reason": why_lag, "lag": True}
         return await self.live_buy(mint, name, symbol, price, liq, size, sol_usd, lamports, body,
                                    f"{I.label} exits: " + _f.exits_text(s), extra=extra)
 
@@ -2242,6 +2255,8 @@ class GmgnTrader:
                 if await self.find_strategy(o["mint"]):
                     return {"status": "open", "repair": "none needed"}
         res = await self.safe_sell(oid, "no server-side exit")
+        if res == "frozen":
+            return {"status": "open", "repair": "sell_frozen"}
         if res in ("sent", "already"):
             await self.push(f"GMGN · ALERT {o['name']}: couldn't attach a server-side stop, so I market-sold it.", kind="gmgn_alert", mint=o["mint"])
             return {"status": "exiting", "repair": "market_sell"}
@@ -2260,11 +2275,63 @@ class GmgnTrader:
                             f"balance right now. Check GMGN.", kind="gmgn_alert", mint=o["mint"])
         return {"status": "open", "repair": "failed"}
 
+    def _sell_cap(self):
+        """DECISION 145: live sell-retry limits (defaults 5 attempts / 180s / 40% final slip)."""
+        import sell_guard as sg
+        s = self.s
+        return (int(s.get("risk.sell_retry_max") or sg.DEFAULT_SELL_RETRY_MAX),
+                float(s.get("risk.sell_retry_max_s") or sg.DEFAULT_SELL_RETRY_MAX_S),
+                sg.final_sell_slippage(s))
+
+    def _sell_phase(self, o, now=None):
+        import sell_guard as sg
+        now = time.time() if now is None else now
+        oid = o["id"]
+        repair = o.get("repair") or ""
+        first = self._sell_first_fail.get(oid) or sg.first_fail_ts(repair)
+        max_n, max_s, _ = self._sell_cap()
+        return sg.sell_retry_phase(repair=repair, attempts=self._sell_fails.get(oid, 0),
+                                   first_fail_ts=first, now=now, max_n=max_n, max_s=max_s)
+
+    async def _note_sell_frozen(self, o, reason):
+        """Stamp sell_frozen, page once, and stop automatic retries on this order."""
+        import sell_guard as sg
+        oid, o = o["id"], o
+        cur = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,)) or o
+        repair = sg.mark_frozen(cur.get("repair") or "")
+        self._upd(oid, repair=repair)
+        self._sell_frozen.add(oid)
+        self._trail_retry[oid] = time.time() + 86400
+        self._surge_retry[oid] = time.time() + 86400
+        if oid in self._sell_frozen_alerted:
+            return "frozen"
+        self._sell_frozen_alerted.add(oid)
+        label = sg.alert_label(cur.get("a_kind"))
+        why = f"({reason})" if reason else ""
+        await self.push(sg.freeze_alert(label, cur["name"], why), kind="gmgn_alert", mint=cur["mint"])
+        self._log("LIVE", cur["mint"], "sell frozen", f"#{oid}", reason or "")
+        return "frozen"
+
     async def safe_sell(self, oid, reason) -> str:
-        """Market sell with guards: never a second sell while one is pending/done, never a sell with 0 tokens held.
-        -> 'sent' | 'already' | 'none_held' | 'failed'.
-        DECISION 88: while the GMGN gate is closed (429 ban) nothing is sent; it returns 'failed' and the caller backs off."""
+        """Market sell with guards: never a second sell while one is pending/done, never a sell with 0 tokens held,
+        never a sell when the wallet balance cannot be read.
+        -> 'sent' | 'already' | 'none_held' | 'failed' | 'frozen'.
+        DECISION 88: while the GMGN gate is closed (429 ban) nothing is sent; it returns 'failed' and the caller backs off.
+        DECISION 145: honor that 429 window, cap the repair loop, check the token balance before retrying,
+        keep repair notes short, and freeze further automatic sells after the cap (one wider-slip final attempt first,
+        except on a pre-existing runaway repair log)."""
+        import sell_guard as sg
         o = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,))
+        if not o:
+            return "failed"
+        now = time.time()
+        repair = o.get("repair") or ""
+        if oid not in self._sell_first_fail:
+            ts0 = sg.first_fail_ts(repair)
+            if ts0:
+                self._sell_first_fail[oid] = ts0
+        if oid in self._sell_frozen or sg.already_frozen(repair) or self._sell_phase(o, now) == "frozen":
+            return await self._note_sell_frozen(o, reason)
         if gmgn.GATE.closed():
             self._gate_log(o["mint"], f"market sell #{oid} held", reason)
             return "failed"
@@ -2278,25 +2345,57 @@ class GmgnTrader:
                 self._log("LIVE", o["mint"], "market sell skipped", f"previous sell {st}")
                 return "already"
         held = await self.token_balance(o["mint"])
-        if held == 0:
-            self._upd(oid, status="exiting", exit_reason=o["exit_reason"] or reason)
-            self._log("LIVE", o["mint"], "market sell skipped", "0 tokens held")
+        state = sg.balance_before_retry(held, None)
+        if state == "unknown":
+            self._log("LIVE", o["mint"], "market sell skipped", "token balance unknown; not selling blind")
+            return "failed"
+        if state in ("none_held", "dust"):
+            self._upd(oid, status="exiting", exit_reason=o["exit_reason"] or reason,
+                      repair=sg.mark_dust(repair, now=now))
+            self._log("LIVE", o["mint"], "market sell skipped",
+                      "dust remainder" if state == "dust" else "0 tokens held")
             return "none_held"
+        phase = self._sell_phase(o, now)
+        _, _, final_slip = self._sell_cap()
+        if phase == "final":
+            repair = sg.mark_final(repair, now=now)
+            self._upd(oid, repair=repair)
+            body = sell_all_body(self.s, o["mint"], slippage=final_slip)
+            self._log("LIVE", o["mint"], "market sell final", reason, f"slip={final_slip}")
+        else:
+            body = sell_all_body(self.s, o["mint"])
         try:
-            r = await self.client.swap(sell_all_body(self.s, o["mint"]))
-            self._upd(oid, status="exiting", exit_reason=reason, sell_order_id=(r or {}).get("order_id"), repair=(o["repair"] or "") + " market_sell")
+            r = await self.client.swap(body)
+            self._upd(oid, status="exiting", exit_reason=reason, sell_order_id=(r or {}).get("order_id"),
+                      repair=sg.repair_append(repair, "market_sell", now=now))
             self._log("LIVE", o["mint"], "market sell", reason, (r or {}).get("order_id"))
+            self._sell_fails.pop(oid, None)
             return "sent"
         except Exception as e:
-            if ((o.get("a_kind") == "a2" and (o.get("gstop_id") or o.get("partial_tp_state") == "sold")) or o.get("a_kind") in F_KINDS) \
-                    and any(m in str(e) for m in INSUFFICIENT_MARKERS):
-                # DECISION 117 / 120: a GMGN stop or the -40% backstop sold first (after a half-sell the backstop can't be resized)
-                self._upd(oid, status="exiting", repair=(o["repair"] or "") + " market_sell: insufficient balance (GMGN stop sold first)")
-                self._log("LIVE", o["mint"], "market sell skipped", "InsufficientBalance: GMGN already sold", reason)
+            err = str(e)
+            held2 = held
+            if sg.is_insufficient(err):
+                held2 = await self.token_balance(o["mint"])
+            action = sg.after_sell_failure(err, held2, None)
+            if action == "closed_dust":
+                # DECISION 117 / 120 / 145: confirm the wallet is actually empty (or dust) before treating it as sold
+                self._upd(oid, status="exiting",
+                          repair=sg.mark_dust(repair, now=now) if held2 is not None else
+                          sg.repair_append(repair, "market_sell: insufficient balance (wallet empty)", now=now))
+                self._log("LIVE", o["mint"], "market sell skipped", "InsufficientBalance: wallet empty or dust", reason)
                 return "none_held"
-            self._upd(oid, repair=(o["repair"] or "") + f" market_sell failed: {str(e)[:120]}")
-            self._log("LIVE", o["mint"], "market sell failed", str(e)[:200])
-            if NO_ROUTE_MARKERS and any(m in str(e) for m in NO_ROUTE_MARKERS):
+            # still held, or unknown, or a 429 / other error
+            if self._sell_first_fail.get(oid) is None:
+                self._sell_first_fail[oid] = now
+            note = "market_sell failed: rate limited" if action == "honor_429" else f"market_sell failed: {err[:80]}"
+            repair = sg.repair_append(repair, note, now=self._sell_first_fail[oid])
+            if phase == "final":
+                self._upd(oid, repair=repair)
+                self._log("LIVE", o["mint"], "market sell failed (final)", err[:200])
+                return await self._note_sell_frozen({**o, "repair": repair}, reason)
+            self._upd(oid, repair=repair)
+            self._log("LIVE", o["mint"], "market sell failed", err[:200])
+            if NO_ROUTE_MARKERS and any(m in err for m in NO_ROUTE_MARKERS):
                 self._no_route.add(oid)              # DECISION 89: unroutable -> 5 min base backoff, not 15 s
             else:
                 self._no_route.discard(oid)
@@ -2316,7 +2415,8 @@ class GmgnTrader:
         return gmgn.GATE.retry_at(now, base_s, n)
 
     async def market_sell(self, oid, reason):
-        return await self.safe_sell(oid, reason) in ("sent", "already", "none_held")
+        res = await self.safe_sell(oid, reason)
+        return res in ("sent", "already", "none_held")
 
     def _clear_grace_extend(self, oid):
         self._grace_extended.discard(oid)
@@ -2514,6 +2614,8 @@ class GmgnTrader:
                 await asyncio.sleep(self.SWAP_GAP_S)
 
         res = await self.safe_sell(oid, "no server-side exit after grace swap")
+        if res == "frozen":
+            return {"status": "open", "promote": "sell_frozen"}
         if res in ("sent", "already"):
             await self.push(f"GMGN · ALERT {o['name']}: the grace stop was cancelled and I couldn't attach the normal "
                             f"-{s['risk.stop_pct']:g}% stop, so I market-sold it.", kind="gmgn_alert", mint=o["mint"])
@@ -2921,12 +3023,18 @@ class GmgnTrader:
         if strategies is not None and o["mint"] not in strategies and not o["repair"]:
             await self.repair(o["id"]); return
         if liq is not None and float(liq) <= 0:
+            if self._sell_phase(o, now) == "frozen":
+                await self._note_sell_frozen(o, "pulled")
+                return
             if await self.market_sell(o["id"], "pulled"):
                 await self.push(f"GMGN · {o['name']}: liquidity pulled, market-selling", kind="gmgn_alert", mint=o["mint"])
             return
         if price is not None:
             reason, _ = sim_exit(self.s, o, price, now)
             if reason == "timeout":
+                if self._sell_phase(o, now) == "frozen":
+                    await self._note_sell_frozen(o, "timeout")
+                    return
                 if await self.market_sell(o["id"], "timeout"):
                     await self.push(f"GMGN · {o['name']}: dead money after {self.s['risk.timeout_h']:g}h, market-selling", mint=o["mint"])
 
@@ -3045,7 +3153,13 @@ class GmgnTrader:
             o = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,))
             if not o or o["status"] != "open" or o["sell_order_id"]:
                 self._surge.pop(oid, None); return
+            if self._sell_phase(o, now) == "frozen":
+                await self._note_sell_frozen(o, reason)
+                self._surge.pop(oid, None); return
             held = await self.token_balance(o["mint"])
+            if held is None:
+                self._surge_retry[oid] = now + SURGE_RETRY_S
+                return
             if held == 0:                                # a server-side exit already sold it
                 self._log("LIVE", o["mint"], "surge top", "0 tokens held: server-side exit already fired")
                 self._upd(oid, last_check=0)             # watcher reconciles on its next pass
@@ -3058,6 +3172,8 @@ class GmgnTrader:
                 self._surge.pop(oid, None); return
             if res == "already":
                 self._upd(oid, last_check=0)
+                self._surge.pop(oid, None); return
+            if res == "frozen":
                 self._surge.pop(oid, None); return
             if res == "failed":
                 self._surge_retry[oid] = self._sell_retry_at(oid, now, SURGE_RETRY_S)
@@ -3795,6 +3911,9 @@ class GmgnTrader:
             o = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,))
             if not o or o["status"] != "open" or o["sell_order_id"]:
                 return
+            if self._sell_phase(o, now) == "frozen":
+                await self._note_sell_frozen(o, reason)
+                return
             held = await self.token_balance(o["mint"])
             if held is None:
                 self._trail_retry[oid] = now + TRAIL_RETRY_S   # balance unknown: never sell blind, retry soon
@@ -3807,6 +3926,8 @@ class GmgnTrader:
                 if res == "none_held":
                     self._upd(oid, exit_reason=o["exit_reason"])
                 self._upd(oid, last_check=0); return
+            if res == "frozen":
+                return
             if res == "failed":
                 self._trail_retry[oid] = self._sell_retry_at(oid, now, TRAIL_RETRY_S)
                 if o.get("a_kind") == "qf" and oid in self._no_route:        # DECISION 139: say so, once per order

@@ -993,6 +993,14 @@ class StratF:
             info["src"] = sig["src"]                                  # DECISION 134: 'ws' (calibrated) | 'ws+gecko' (Gecko volume)
         info["t"] = {"tick": (None if sig.get("src") else self._tick_t0) or None, "ws_close": sig.get("t_ws"),
                      "detect": sig.get("t_detect"), "act": time.time()}
+        # DECISION 145: refuse before taking the buy lock when detect lag is already over the cap.
+        import sell_guard as _sg
+        why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), self.s["f.max_detect_lag_s"])
+        if why_lag:
+            self._lag_path(info, sig, None)
+            self._signal_row(c, sig, "stale", why_lag, info=info)
+            self.bg(self.push(_sg.lag_skip_alert(self.I.label, c["name"], why_lag), mint=c["mint"]))
+            return
         res = await g.f_buy(c["mint"], c["name"], c.get("symbol"), c.get("dex_px") or sig["px"], c.get("dex_liq"), sig["mc"], info,
                             inst=self.I.key, pair=c.get("pair"))
         st = (res or {}).get("status")
@@ -1013,11 +1021,14 @@ class StratF:
         else:
             why = str((res or {}).get("reason") or st or "no result")[:200]
             slip = bool((res or {}).get("slip"))
+            lag = bool((res or {}).get("lag"))
             self._lag_path(info, sig, None)
-            self._signal_row(c, sig, "slippage" if slip else "refused", why, oid, info)
+            self._signal_row(c, sig, "slippage" if slip else ("stale" if lag else "refused"), why, oid, info)
             if slip:
                 self.bg(self.push(f"{self.I.label}: skipped {c['name']}: {why}\nSignal price {sig['px']:.6g}, pool price now {info.get('preBuyPx', 0):.6g} "
                                   f"· MC ${sig['mc']/1e6:.2f}M", mint=c["mint"]))
+            elif lag:
+                self.bg(self.push(f"{self.I.label}: skipped {c['name']}: {why}", mint=c["mint"]))
 
     def _lag_path(self, info, sig, order):
         """Seconds after the signal candle closed: tick start, detection, buy entry, price gate done, swap sent, swap accepted, fill."""
