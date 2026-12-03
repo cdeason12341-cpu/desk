@@ -1928,6 +1928,8 @@ No settings keys were changed (`f.liq_source` remains est; `hd.liq_source` remai
 
 **Files.** `strat_f.py` (`liq_of`, `feed`, `_far_why`), `tests/test_strat_f.py` (`test_dex_liq_zero_is_real_and_fails_the_gate`), `tests/test_hot_dip.py` (zero case on the existing dex-liq signal test).
 
-Backups and restart time: recorded at deploy.
+Backups: `data/desk_pre_d153_20261203_1357.db`, `data/code_backup_pre_d153_20261203_1357.tgz` (excludes .secrets/.local). Earlier staging backups from 1:44 PM CT were also kept (`*_1343.*`).
 Undo: revert the commit; restart only when idle and 3+ min after the last restart. No setting to restore.
+
+**Restart:** desk stopped 1:57:13 PM CT and started at **1:57:18 PM CT** Dec 3 2026 (last restart was DECISION 152 at 1:36:38 PM CT). Idle except frozen bags: waited for Quick Flip #478 (Warren Edward Buffett, filled 1:43:11 PM CT) which drained and was sell-frozen after a no-route little-pool sell; a second QF #479 (same name, different mint, filled 1:52:12 PM CT) also drained, then closed 1:54:31 PM CT at a server-side stop. No live trade or mid-sell at restart. Health: service active; no new tracebacks (only ordinary Gecko 429s). TRAINIUM TOASTER and other drained coins show Liquidity **$0** / fail on both Wide Dip and Hot Dip feeds (1:58:25 / 1:58:04 PM CT). Stale-volume row still works (Jensen Huang Coin: "no new 1m candles"). QF settings read back: `qf.trail_arm_pct=45`, `qf.trail_pct=10`, `qf.time_exit_hold_band_pct=0`.
 
