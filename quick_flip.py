@@ -163,7 +163,19 @@ class QuickFlip:
             self.row(r, dts, "passed", f"market cap ${mc:,.0f} outside ${lo:,.0f}-${hi:,.0f}", px, mc, liq)
             self.counts["passed"] += 1
             return
-        info = {"dexLiq": liq, "dexPx": px, "sigPx": px, "mc": mc, "liqEst": liq, "decisionTs": dts,
+        # DECISION 139: the SOL side of the pool is what a sell can actually draw on (USD liquidity can be mostly token)
+        solq = num(fields.get(pair, "liquidity.quote"))
+        sol_px = await g.sol_usd()
+        if (pair.get("quoteToken") or {}).get("address") == "So11111111111111111111111111111111111111112" and solq is not None and sol_px:
+            sol_side = solq * float(sol_px)
+        else:
+            sol_side = (liq / 2.0) if liq else None
+        floor = float(c.s["qf.min_sol_reserve_usd"])
+        if sol_side is not None and sol_side < floor:
+            self.row(r, dts, "passed", f"SOL-side pool reserve ${sol_side:,.0f} under ${floor:,.0f}", px, mc, liq)
+            self.counts["passed"] += 1
+            return
+        info = {"solReserveUsd": round(sol_side, 2) if sol_side is not None else None, "dexLiq": liq, "dexPx": px, "sigPx": px, "mc": mc, "liqEst": liq, "decisionTs": dts,
                 "lagS": round(time.time() - dts, 1), "migratedAt": r["migrated_at"], "firstSeen": r.get("first_seen"),
                 "quoteMc": mc, "t": {"act": time.time()}}
         res = await g.f_buy(mint, name, r.get("symbol"), px, liq, mc, info, inst="qf", pair=pair)

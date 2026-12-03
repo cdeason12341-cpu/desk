@@ -583,6 +583,7 @@ SPECS += [
     _s("qf.budget_usd", 50.0, 0, 10000, aliases=("qf budget",), fmt="${v:,.2f}"),         # max open cost at once
     _s("qf.loss_stop_usd", 50.0, 0, 10000, aliases=("qf loss stop",), fmt="${v:,.2f}"),   # realized loss since last re-enable stops buys
     _s("qf.dip_reserve_usd", 200.0, 0, 100000, aliases=("qf dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip
+    _s("qf.min_sol_reserve_usd", 2000.0, 0, 1000000, aliases=("qf min sol reserve",), fmt="${v:,.2f}"),   # DECISION 139: SOL-side pool reserve needed to buy
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.

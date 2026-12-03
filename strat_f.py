@@ -92,7 +92,7 @@ QF = Inst("qf", "Quick Flip", "strat_qf", "qf", "strat_qf", "qf", "quick_flip", 
 INSTS = {"f": F, "hd": HD, "qf": QF}
 A_KINDS = ("f", "hd", "qf")                      # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
-                  "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time"})
+                  "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained"})
 
 
 def inst_of(x) -> Inst:

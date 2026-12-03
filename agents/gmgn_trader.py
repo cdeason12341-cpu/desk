@@ -793,9 +793,10 @@ A2_REASON = {"floor": "a2 floor", "stop": "a2 stop", "trail": "a2 trail", "maxho
 EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Wide Dip stop", "f max hold": "max hold time"})   # DECISION 125
 EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
-F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold")
+F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain")
 EXIT_LABEL.update({"hd tp": "take profit (desk backup)", "hd stop": "Hot Dip stop", "hd max hold": "max hold time"})   # DECISION 129
-EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "10-minute time exit"})   # DECISION 138
+EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "10-minute time exit",
+                   "qf drain": "pool draining"})   # DECISION 138 / 139
 F_KINDS = ("f", "hd", "qf")                    # DECISION 129: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
 
@@ -1173,6 +1174,8 @@ class GmgnTrader:
         self._trail_retry: dict = {}     # order id -> earliest retry after a failed desk-trail sell
         self._a2_sample: dict = {}       # DECISION 108: order id -> last A2.0 price sample log time
         self._sell_fails: dict = {}      # order id -> consecutive failed market sells (DECISION 88 backoff)
+        self._qf_liq: dict = {}          # DECISION 139: mint -> (SOL-side reserve USD, ts) from DexScreener, Quick Flip rows
+        self._qf_liq_at = 0.0
         self._no_route: set = set()      # order ids whose last market sell GMGN couldn't route (DECISION 89)
         self._gate_logged = 0.0          # last "GMGN gate closed" log line (throttled)
         self._trail_peak: dict = {}      # order id -> trail peak (in memory; seeded from the row on first sight)
@@ -3346,6 +3349,34 @@ class GmgnTrader:
         rows = self.c.db.rows("SELECT * FROM gmgn_orders WHERE status='open' AND mode='LIVE'")
         return [r for r in rows if r.get("entry_price") and not r.get("exit_reason") and r.get("a_kind") != "copy"]
 
+    async def _qf_dex_liq(self, o):
+        """DECISION 139: SOL-side pool reserve (USD) for a Quick Flip row from DexScreener's liquidity.quote, refreshed
+        at most every 6 s for all open Quick Flip mints. None when unknown or stale (never evidence by itself)."""
+        import qf_guard as _qg
+        now = time.time()
+        if now - self._qf_liq_at >= 6.0:
+            self._qf_liq_at = now
+            try:
+                from agents.scanner import pick_pair
+                import fields
+                mints = sorted({r["mint"] for r in self.c.db.rows(
+                    "SELECT mint FROM gmgn_orders WHERE status='open' AND mode='LIVE' AND a_kind='qf'")})
+                pairs = await self.c.net.dex_tokens(mints) if mints else []
+                sol = self._sol[1] if getattr(self, "_sol", None) else None
+                for m in mints:
+                    pair = pick_pair(pairs, m)
+                    if not pair or not sol:
+                        continue
+                    if ((pair.get("quoteToken") or {}).get("address")) != SOL:
+                        continue
+                    q = fields.get(pair, "liquidity.quote")
+                    if q is not None:
+                        self._qf_liq[m] = (float(q) * float(sol), now)
+            except Exception as e:
+                self.c.error("gmgn", "qf_liq", str(e)[:160])
+        v = self._qf_liq.get(o["mint"])
+        return v[0] if v and now - v[1] <= _qg.DEX_LIQ_MAX_AGE_S else None
+
     async def trail_once(self, pairs=None) -> int:
         """One price check on every open LIVE A position. Returns how many. The take-profit trail
         runs on the desk and only sells at a +trail_floor_pct net after fees (DECISION 81)."""
@@ -3398,6 +3429,20 @@ class GmgnTrader:
                 if peak > (o.get("peak") or 0):
                     self._upd(o["id"], peak=peak)
                 r = _sf.exit_check(_sf.sv(s, o), o, price, now, st)
+                if o.get("a_kind") == "qf":                  # DECISION 139 (owner t768s2681): rug protection
+                    import qf_guard as _qg
+                    if r == "tp" and not _qg.tp_allowed(src):
+                        st["tp_seen"] = None                 # a stale DexScreener / quote price is not a take-profit
+                        if not st.get("tp_blocked_logged"):
+                            st["tp_blocked_logged"] = True
+                            self._log("LIVE", o["mint"], "qf tp backup blocked", f"#{o['id']}",
+                                      f"src={src} is not a live pool price; GMGN's resting take-profit stays on")
+                        r = None
+                    if r is None:
+                        why = _qg.drain_check(st, now, src, await self._qf_dex_liq(o), _qg.entry_sol_usd(o))
+                        if why:
+                            self._log("LIVE", o["mint"], "qf drain", f"#{o['id']}", why, f"src={src}")
+                            r = "drain"
                 if now - self._a2_sample.get(o["id"], 0) >= A2_SAMPLE_S:
                     self._a2_sample[o["id"]] = now
                     e_ = float(o["entry_price"])
@@ -3406,7 +3451,7 @@ class GmgnTrader:
                               f"under={now - st['under']:.0f}s" if st.get("under") else "")
                 if r and now >= self._trail_retry.get(o["id"], 0):
                     self._trail_src = src
-                    await self.desk_sell(o, _sf.inst_of(o).reason[r], price, peak, now)
+                    await self.desk_sell(o, "qf drain" if r == "drain" else _sf.inst_of(o).reason[r], price, peak, now)
                 continue
             if o.get("a_kind") == "a2":                      # DECISION 106: Strat A2.0 LIVE exits (strat_a2.exit_check)
                 import strat_a2 as _a2
@@ -3761,6 +3806,14 @@ class GmgnTrader:
                 self._upd(oid, last_check=0); return
             if res == "failed":
                 self._trail_retry[oid] = self._sell_retry_at(oid, now, TRAIL_RETRY_S)
+                if o.get("a_kind") == "qf" and oid in self._no_route:        # DECISION 139: say so, once per order
+                    if " qf noroute alerted" not in (o["repair"] or ""):
+                        self._upd(oid, repair=((self.c.db.one("SELECT repair FROM gmgn_orders WHERE id=?", (oid,)) or {}).get("repair") or "")
+                                  + f" {reason} sell failed qf noroute alerted")
+                        await self.push(f"Quick Flip: can't sell {o['name']}, pool empty\nGMGN has no route to sell it ({EXIT_LABEL.get(reason, reason)}). "
+                                        f"The position stays open: I keep retrying and GMGN's -95% backstop is still on.",
+                                        kind="gmgn_alert", mint=o["mint"])
+                    return
                 if f"{reason} sell failed" not in (o["repair"] or ""):
                     self._upd(oid, repair=((self.c.db.one("SELECT repair FROM gmgn_orders WHERE id=?", (oid,)) or {}).get("repair") or "") + f" {reason} sell failed")
                     await self.push(f"GMGN · ALERT {o['name']}: {EXIT_LABEL[reason]} hit, but the market sell failed. "
@@ -3771,7 +3824,9 @@ class GmgnTrader:
             self._upd(oid, last_check=0)
             entry = o["entry_price"]
             import a_loop as _al
-            if reason in F_REASONS:                                           # DECISION 125
+            if reason == "qf drain":                                          # DECISION 139
+                txt = f"Quick Flip: pool draining on {o['name']}, market-selling now · LIVE"
+            elif reason in F_REASONS:                                         # DECISION 125
                 txt = (f"{f_inst(o).label}: selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
                        f"peak {100 * (peak / entry - 1):+.1f}%) · LIVE")
             elif reason in A2_REASON.values():                                # DECISION 106
