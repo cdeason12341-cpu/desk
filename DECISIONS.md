@@ -1714,3 +1714,12 @@ Owner command (t773u): "Start it up with the fixes and the 30k." After D139's ru
 **App:** the Quick Flip tab already prints the band from `strat_qf.json` (`qf.min_mc_usd`–`qf.max_mc_usd`); no web change.
 Research (T757 / t769 band sweep, $10, close/next-open and wick): a $9k–$30k roof cut rug-type losses vs $9k–$50k (touch: 0 rugs / 2 loss≥50% vs 3 / 10) with a higher $ per trade, both walk-forward halves green. Live 8-trade sample was much worse than the candle file; the $30k roof is a first cut, not a promise those rates hold live.
 Undo: set `qf.enabled` false (hot-loaded, no restart). To put the roof back: set `qf.max_mc_usd` 50000 (force) and restart, or revert this commit / restore `data/code_backup_pre_d140_*` + `data/desk_pre_d140_*`.
+
+## DECISION 141 — No same-mint re-buy for Wide Dip and Hot Dip (owner t774u, Dec 2 2026 ~9:04 PM CT)
+Owner (t774u): "For now let's get rid of rebuy." After DECISION 136, a take-profit could be followed by an immediate re-buy of the same mint. Tonight Wide Dip sold Santa Claudia at +$10.78 (8:27:38 PM CT) and bought it again 90 seconds later at a 23% higher price; that second fill hit the -40% desk stop for -$60.92. The Wide Dip / Hot Dip stop stays at -40% (not changed). Quick Flip is untouched.
+**Change (live settings, no restart, force, source owner-chat t774u):**
+- `f.cooldown_after_loss_only` and `hd.cooldown_after_loss_only` **on → off**, reversing D136's post-TP re-entry.
+- `f.cooldown_s` and `hd.cooldown_s` **3600 → 86400** (24 hours, the max the setting allows). A 1-hour cooldown after any exit would not have been enough: BuffettCoin was bought again about 88 minutes after the first take-profit.
+**Effect:** each engine refuses another signal in the same mint for **24 hours after that engine's last signal** on it (existing behavior when the flag is off; the clock starts at the signal, not only at the exit). This is not a permanent lifetime ban, and it is not tied to the 8 AM CT night rollover. Already-traded Santa Claudia and BuffettCoin stay blocked until about 8:29 PM CT and 2:58 PM CT tomorrow, respectively. One engine does not use the other's signals. No code change; the running desk picks the keys up from change_log within ~5s (`cooldown_after_loss_only` is protected+hot-loaded; `cooldown_s` is unprotected and hot-loaded).
+Undo: set `f.cooldown_after_loss_only` and `hd.cooldown_after_loss_only` back to **true** (force) and `f.cooldown_s` / `hd.cooldown_s` back to **3600** (same source style; picked up live, no restart).
+
