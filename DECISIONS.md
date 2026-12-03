@@ -1875,3 +1875,21 @@ Undo: revert the commit, push web, restart only when idle and 3+ min after the l
 
 **Restart:** desk stopped 1:29:17 PM CT (idle: only the 5 frozen bags; Quantum Pepe #477 had already closed), started at **1:29:20 PM CT** Dec 3 2026 (last restart was DECISION 149 at 1:13:23 PM CT). Health: service active, no new errors. Scorecard/API returns `feed` with 17-point per-coin checks, `deskChecks`, and live $200k–$400k / 95m / $50 rules. Watched coins appear once the running engine has a first-cross list; recent decisions already show.
 
+
+## DECISION 152 — Quick Flip: 20-minute near-profit hold off; trailing take-profit on (owner t844u, 2026-12-03)
+
+**Owner ask (t844u).** "Turn off the new 20 minute rule and add trailing take."
+
+**Settings (force, source `owner-chat t844u`, all hot-loaded 1:37:19 PM CT, no other setting touched):** `qf.time_exit_hold_band_pct` 10 -> **0** (the near-profit hold at the 20 min mark is off, so the old 20m sell is back); `qf.trail_arm_pct` 0 -> **45** (new); `qf.trail_pct` 10 -> **10** (new key, default 10). 0 on either trail key = off = the old fixed take-profit at `qf.tp_pct` (still 30). Unchanged: the 20 min max-hold sell, the -95% GMGN backstop, the drain exit, the $50 loss stop, budget $50, mode LIVE.
+
+**How it works (T834 best cell).** When the LIVE pool / websocket price first reaches +45% over the entry cost basis the desk does not sell; it arms a trail. It then sells 100% when the price falls 10% below the running peak, with a floor at +45% (if the price falls back to +45% it sells there). The tick that arms never sells; selling starts on the next live tick. The trail replaces the fixed +30% sale: new buys no longer get the resting GMGN profit_stop (only the -95% loss_stop backstop rests on GMGN) and the desk's +tp_pct backup is skipped while the trail is on. DexScreener / quote prices never arm it, lift the peak or sell it. The 5 `sell_frozen` bags are ignored. The peak is kept in memory and in the order's DB peak (live increases only; a DB peak over 20x the entry is ignored). Sell reason `qf trail` -> "trailing take-profit".
+
+**Latency, honestly.** This is a desk-side market sell, not a resting order. Detection is the exit poll (1.0 s `risk.fast_poll_s`, or the pool websocket tick when live), then about 3.3-3.8 s for the GMGN market-sell fill. So a fast dump through the floor / trail fills below it (the backtest assumed a clean fill at the level with the T834 slippage haircut, so live can be worse in gaps). The 20 min max-hold sell still applies to armed trades (the T834 backtest let armed trades ride past the timer, so live is a bit stricter than the backtest). T834 verdict stays: trail beat fixed TP on the sample but is not robust (the official post-period was negative and the result leans on Dec 2).
+
+**Notifications** (live push plus Telegram, start "Quick Flip"): "Quick Flip: trailing TP armed on NAME" (once per order, persisted so a restart never repeats it) and "Quick Flip: trailing TP sold NAME" with the details underneath.
+
+**Files.** `qf_trail.py` (pure helpers), `strat_f.py` (exit_check, conditions, exits_text, reason maps), `config.py` (two specs, hot-load protected), `agents/gmgn_trader.py` (live-only peak, armed push, sell label), `tests/test_qf_trail.py` (15 tests: settings, off = old fixed TP, no sale at +30, arms at +45, floor, 10% under the peak, dex price never arms, max-hold unchanged, frozen bag ignored, conditions, trader integration, restart does not repeat the push). Related QF suites pass; 3 detect-lag tests in test_strat_f.py failed before this change too.
+
+**Backups:** `data/desk.db.pre_d152_20261203_133608`, `data/code_pre_d152_20261203_133608.tgz` (excludes .secrets/.local).
+**Restart:** desk restarted 1:36:38 PM CT Dec 3 2026 (idle: only the 5 frozen bags open; 3 min 34 s after DECISION 151's 1:33:04 PM CT restart). Health: service active, no new errors; settings read back as above.
+**Undo:** set `qf.trail_arm_pct` 0 and `qf.time_exit_hold_band_pct` 10 with force and an owner-chat source (hot-loaded, no restart) for the previous behavior (already-open armed trades fall back to fixed TP). Or revert the commit and restart only when idle and 3+ min after the last restart.

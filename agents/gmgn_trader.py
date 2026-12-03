@@ -799,10 +799,10 @@ A2_REASON = {"floor": "a2 floor", "stop": "a2 stop", "trail": "a2 trail", "maxho
 EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Wide Dip stop", "f max hold": "max hold time"})   # DECISION 125
 EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
-F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain")
+F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain", "qf trail")
 EXIT_LABEL.update({"hd tp": "take profit (desk backup)", "hd stop": "Hot Dip stop", "hd max hold": "max hold time"})   # DECISION 129
 EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "time exit",
-                   "qf drain": "pool draining"})   # DECISION 138 / 139
+                   "qf drain": "pool draining", "qf trail": "trailing take-profit"})   # DECISION 138 / 139 / 152
 F_KINDS = ("f", "hd", "qf")                    # DECISION 129: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
 
@@ -3479,6 +3479,17 @@ class GmgnTrader:
         rows = self.c.db.rows("SELECT * FROM gmgn_orders WHERE status='open' AND mode='LIVE'")
         return [r for r in rows if r.get("entry_price") and not r.get("exit_reason") and r.get("a_kind") != "copy"]
 
+    async def _qf_trail_armed(self, o, price, arm, tr):
+        """DECISION 152: one 'Quick Flip: trailing TP armed on NAME' push per order (persisted, so a restart never repeats it)."""
+        key = f"qf_trail_armed_{o['id']}"
+        if self.c.db.meta(key):
+            return
+        self.c.db.set_meta(key, self.c.clock())
+        e = o["entry_price"]
+        self._log("LIVE", o["mint"], "qf trail armed", f"#{o['id']}", f"{100 * (price / e - 1):+.1f}%", f"arm=+{arm:g}% trail={tr:g}%")
+        await self.push(f"Quick Flip: trailing TP armed on {o['name']}\n{100 * (price / e - 1):+.1f}% from entry · selling {tr:g}% under the peak, "
+                        f"never under +{arm:g}% · LIVE", kind="strat_qf", mint=o["mint"])
+
     async def _qf_dex_liq(self, o):
         """DECISION 139: SOL-side pool reserve (USD) for a Quick Flip row from DexScreener's liquidity.quote, refreshed
         at most every 6 s for all open Quick Flip mints. None when unknown or stale (never evidence by itself)."""
@@ -3554,13 +3565,30 @@ class GmgnTrader:
             if o.get("a_kind") in F_KINDS:                   # DECISION 125 / 128: Wide Dip / Hot Dip LIVE exits (strat_f.exit_check)
                 import strat_f as _sf
                 st = self._f_state.setdefault(o["id"], {})
-                peak = max(self._trail_peak.get(o["id"]) or o.get("peak") or price, price)
-                self._trail_peak[o["id"]] = peak
-                if peak > (o.get("peak") or 0):
-                    self._upd(o["id"], peak=peak)
+                import qf_guard as _qg
+                t_arm, t_pct = _sf.trail_cfg(_sf.sv(s, o), o) if o.get("a_kind") == "qf" else (0.0, 0.0)
+                if t_arm > 0:
+                    # DECISION 152: the trailing take-profit's peak comes from live pool / websocket prices only (never DexScreener / quote)
+                    st["live"] = _qg.live_src(src)
+                    if "peak" not in st:
+                        st["peak"] = float(o.get("peak") or 0.0) if (o.get("peak") or 0) <= o["entry_price"] * 20 else 0.0
+                    before = st["peak"]
+                    peak = max(before, o["entry_price"])
+                    if st["live"] and price > before:
+                        peak = max(peak, price)
+                    self._trail_peak[o["id"]] = peak
+                    if st["live"] and price > before and price > (o.get("peak") or 0):
+                        self._upd(o["id"], peak=price)
+                else:
+                    peak = max(self._trail_peak.get(o["id"]) or o.get("peak") or price, price)
+                    self._trail_peak[o["id"]] = peak
+                    if peak > (o.get("peak") or 0):
+                        self._upd(o["id"], peak=peak)
+                was_armed = bool(st.get("armed"))
                 r = _sf.exit_check(_sf.sv(s, o), o, price, now, st)
+                if t_arm > 0 and st.get("armed") and not was_armed:
+                    await self._qf_trail_armed(o, price, t_arm, t_pct)
                 if o.get("a_kind") == "qf":                  # DECISION 139 (owner t768s2681): rug protection
-                    import qf_guard as _qg
                     if r == "tp" and not _qg.tp_allowed(src):
                         st["tp_seen"] = None                 # a stale DexScreener / quote price is not a take-profit
                         if not st.get("tp_blocked_logged"):
@@ -3966,6 +3994,9 @@ class GmgnTrader:
             import a_loop as _al
             if reason == "qf drain":                                          # DECISION 139
                 txt = f"Quick Flip: pool draining on {o['name']}, market-selling now · LIVE"
+            elif reason == "qf trail":                                        # DECISION 152
+                txt = (f"Quick Flip: trailing TP sold {o['name']}\n{100 * (price / entry - 1):+.1f}% from entry, peak "
+                       f"{100 * (peak / entry - 1):+.1f}% · selling now · LIVE")
             elif reason in F_REASONS:                                         # DECISION 125
                 txt = (f"{f_inst(o).label}: selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
                        f"peak {100 * (peak / entry - 1):+.1f}%) · LIVE")

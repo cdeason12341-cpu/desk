@@ -598,6 +598,11 @@ SPECS += [
     # DECISION 149 (owner t831u-t833u): at the max hold, a trade between -N% and break-even (after fees) keeps holding until it is in profit
     # after fees or worse than -N%. 0 = old behavior (sell at the max hold whatever the P&L). Hot-loaded (read every tick).
     _s("qf.time_exit_hold_band_pct", 0.0, 0, 95, aliases=("qf hold band", "qf time exit hold band"), fmt="{v:g}%"),
+    # DECISION 152 (owner t844u, T834 best cell): trailing take-profit. When the live pool price first reaches +arm% over the entry cost basis
+    # the desk stops selling at qf.tp_pct and arms a trail: sell when the price falls trail% below the running peak, but never below the
+    # arm level (floor). Either one 0 = off = the old fixed take-profit at qf.tp_pct (resting GMGN profit_stop + desk backup). Hot-loaded.
+    _s("qf.trail_arm_pct", 0.0, 0, 1000, aliases=("qf trail arm", "qf trail start"), fmt="+{v:g}%"),
+    _s("qf.trail_pct", 10.0, 0, 90, aliases=("qf trail", "qf trail pct"), fmt="{v:g}%"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
@@ -632,7 +637,7 @@ HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.coold
 PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: detect-lag buy cap
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct"}            # DECISION 138: off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct"}            # DECISION 138: off switch picked up live
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}

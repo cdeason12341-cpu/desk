@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio, json, math, time
 from ctx import iso, make_logger
 from dip_checks import buy_checks, checks_summary, hist_preview, rules_of, usd_short
+from qf_trail import trail_cfg, trail_stop_px, check as trail_check   # DECISION 152
 
 LABEL = "Wide Dip"
 SCHEMA = """CREATE TABLE IF NOT EXISTS strat_f_signals(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT,
@@ -91,11 +92,12 @@ F = Inst("f", LABEL, "strat_f", "f", "strat_f", "f", "strat_f", "strat_f", "F", 
 HD = Inst("hd", "Hot Dip", "strat_hd", "hd", "strat_hd", "hd", "hot_dip", "strat_hd", "HD",
           {"tp": "hd tp", "stop": "hd stop", "maxhold": "hd max hold"})
 QF = Inst("qf", "Quick Flip", "strat_qf", "qf", "strat_qf", "qf", "quick_flip", "strat_qf", "QF",
-          {"tp": "qf tp", "stop": "qf stop", "maxhold": "qf max hold"})        # DECISION 138
+          {"tp": "qf tp", "stop": "qf stop", "maxhold": "qf max hold", "trail": "qf trail"})        # DECISION 138 / 152
 INSTS = {"f": F, "hd": HD, "qf": QF}
 A_KINDS = ("f", "hd", "qf")                      # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
-                  "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained"})
+                  "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained",
+                  "qf trail": "trailing take-profit"})
 
 
 def inst_of(x) -> Inst:
@@ -365,6 +367,7 @@ def exit_check(s, o, price, now, st: dict) -> str | None:
     e = num(o.get("entry_price"))
     if not e or price is None:
         return None
+    arm, tr = trail_cfg(s, o)             # DECISION 152: Quick Flip trailing take-profit (0, 0 = off)
     ret = price / e - 1
     if ret <= -float(s["f.stop_pct"]) / 100:
         st["under"] = st.get("under") or now
@@ -372,7 +375,10 @@ def exit_check(s, o, price, now, st: dict) -> str | None:
         st["under"] = None
     if st.get("under") is not None and now - st["under"] >= float(s["f.stop_confirm_s"]):
         return "stop"
-    if ret >= float(s["f.tp_pct"]) / 100:
+    if arm > 0:                           # DECISION 152: no fixed +tp_pct sale; the live-price trail replaces it (see qf_trail.py)
+        if trail_check(e, price, arm, tr, st):
+            return "trail"
+    elif ret >= float(s["f.tp_pct"]) / 100:
         st["tp_seen"] = st.get("tp_seen") or now
         if now - st["tp_seen"] >= float(s["f.tp_backup_s"]):
             return "tp"                       # GMGN's resting take-profit hasn't filled: the desk sells
@@ -419,11 +425,17 @@ def gmgn_tp_scale(s, lamports) -> float:
 
 
 def conditions(s, lamports) -> list[dict]:
-    return [{"order_type": "profit_stop", "side": "sell", "price_scale": f"{gmgn_tp_scale(s, lamports):g}", "sell_ratio": "100"},
-            {"order_type": "loss_stop", "side": "sell", "price_scale": f"{float(s['f.backstop_pct']):g}", "sell_ratio": "100"}]
+    back = {"order_type": "loss_stop", "side": "sell", "price_scale": f"{float(s['f.backstop_pct']):g}", "sell_ratio": "100"}
+    if trail_cfg(s)[0] > 0:                   # DECISION 152: no resting take-profit; it would sell at +tp_pct before the trail arms
+        return [back]
+    return [{"order_type": "profit_stop", "side": "sell", "price_scale": f"{gmgn_tp_scale(s, lamports):g}", "sell_ratio": "100"}, back]
 
 
 def exits_text(s) -> str:
+    arm, tr = trail_cfg(s)
+    if arm > 0:
+        return (f"trailing take-profit: arms at +{arm:g}%, sells {tr:g}% under the peak (never under +{arm:g}%, desk-side) · "
+                f"GMGN backstop -{float(s['f.backstop_pct']):g}% · max hold {float(s['f.max_hold_min']):g} min")
     return (f"sell 100% at +{float(s['f.tp_pct']):g}% (resting GMGN take-profit) · stop -{float(s['f.stop_pct']):g}% "
             f"after {int(float(s['f.stop_confirm_s']))}s below · GMGN backstop -{float(s['f.backstop_pct']):g}% · "
             f"max hold {float(s['f.max_hold_min']):g} min")
