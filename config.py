@@ -595,6 +595,9 @@ SPECS += [
     # DECISION 147 (owner t828u/t829u): first-cross watch. 0 = off (old one-shot check at decision time); N>0 = keep watching a coin
     # that is outside the band at decision time and buy the FIRST time its market cap is inside the band, until migration + N minutes.
     _s("qf.watch_max_min", 0.0, 0, 115, aliases=("qf watch",), fmt="{v:g}m"),
+    # DECISION 149 (owner t831u-t833u): at the max hold, a trade between -N% and break-even (after fees) keeps holding until it is in profit
+    # after fees or worse than -N%. 0 = old behavior (sell at the max hold whatever the P&L). Hot-loaded (read every tick).
+    _s("qf.time_exit_hold_band_pct", 0.0, 0, 95, aliases=("qf hold band", "qf time exit hold band"), fmt="{v:g}%"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
@@ -629,7 +632,7 @@ HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.coold
 PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: detect-lag buy cap
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled"}            # DECISION 138: off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct"}            # DECISION 138: off switch picked up live
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}

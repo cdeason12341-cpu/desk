@@ -300,6 +300,11 @@ class QuickFlip:
             await asyncio.sleep(SCAN_S)
 
 
+def hold_note(c) -> str:
+    b = float(c.s["qf.time_exit_hold_band_pct"] or 0)
+    return (f" (a trade down {b:g}% or less after fees keeps holding until it is in profit or worse than -{b:g}%)" if b > 0 else "")
+
+
 def scorecard(c, limit_n=30) -> dict:
     """strat_qf.json for the phone app: the Hot Dip scorecard shape (today resets 8 AM CT, all time, open / closed) with Quick
     Flip's own text, its $50 budget and its realized loss stop."""
@@ -314,7 +319,8 @@ def scorecard(c, limit_n=30) -> dict:
     k = realized_net(c)
     lim = loss_limit(c.s)
     held = float((c.db.one("SELECT COALESCE(SUM(size_usd),0) u FROM gmgn_orders WHERE mode='LIVE' AND a_kind='qf' "
-                           "AND status IN ('submitting','pending','open','exiting')") or {}).get("u") or 0)
+                           "AND status IN ('submitting','pending','open','exiting') "
+                           "AND COALESCE(repair,'') NOT LIKE '%sell_frozen%'") or {}).get("u") or 0)
     sig = c.db.rows("SELECT action, COUNT(*) n FROM strat_qf_signals WHERE night=? GROUP BY action", (c.night,))
     d.update({"tradeUsd": float(s["f.trade_usd"]), "tiers": f"${float(s['f.trade_usd']):g} flat", "maxOpen": int(s["f.max_open"]),
               "budgetUsd": float(c.s["qf.budget_usd"]), "openCostUsd": round(held, 2),
@@ -324,7 +330,7 @@ def scorecard(c, limit_n=30) -> dict:
                         f"${float(s['f.min_mc_usd']):,.0f}-${float(s['f.max_mc_usd']):,.0f}; ${float(s['f.trade_usd']):g} a buy, "
                         f"max {int(s['f.max_open'])} open / ${float(c.s['qf.budget_usd']):g} at once, swap slippage {float(s['f.swap_slippage_pct']):g}%"),
               "exits": (f"sell 100% at +{float(s['f.tp_pct']):g}% (resting GMGN take-profit) or market sell after "
-                        f"{float(s['f.max_hold_min']):g} min held; no stop, GMGN disaster backstop -{float(s['f.backstop_pct']):g}%"),
+                        f"{float(s['f.max_hold_min']):g} min held" + hold_note(c) + f"; no stop, GMGN disaster backstop -{float(s['f.backstop_pct']):g}%"),
               "note": ("Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT. "
                        f"Loss stop: stops buying at -${lim:g} realized until re-enabled."),
               "funnel": {r["action"]: r["n"] for r in sig}, "feed": [], "watching": 0})

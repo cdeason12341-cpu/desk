@@ -1820,3 +1820,17 @@ Backups: `data/desk_pre_d148_20261203_1308.db`, `data/code_backup_pre_d148_20261
 Undo: revert this commit (or restore the pre_d148 code tar) and restart only when idle, 3+ min after the last restart. The column can stay; it is unused by the old code. Do not unfreeze or sell the bags.
 
 **Restart:** desk stopped 13:08 CT (idle: only the 5 sell-frozen bags open; Starknet Wolf #476 had just closed on a server-side exit at 13:07:29 CT). Backups taken, the five bags stamped frozen_alerted_at at 13:09:26 CT, started at **13:09:26 PM CT** Dec 3 2026 (22+ min after the 12:47:02 PM CT restart). Code commit 1bbcacf. After restart: trail watching the 5 bags, Quick Flip scanner running (LIVE), qf.enabled still true with the D147 rule. Zero new sell-frozen pushes, web pushes, Telegram pages, or gmgn.log "sell frozen" lines (last frozen alerts remain the 12:47:06-12:47:08 PM CT D147 burst; pushes.id stopped at 5246). No settings changed. Bags stay open and unsold.
+
+## DECISION 149 — Quick Flip 20-minute exit hold band + frozen bags out of Open (owner t831u / t832u / t833u, 2026-12-03)
+
+**Owner asks.** t831u: the five old Quick Flip bags show as open in the app but are not; make the 20-minute sell go through only in profit. t832u: only hold if within 10% of profitable. t833u: also sell if it crosses 10% down after the 20 minutes.
+
+**A) Frozen bags.** On-chain check (public RPC, wallet JAP5hC5d…5zC2) at 1:11 PM CT: all five bags are still in the wallet (Termie 606,693; dePad 386,776; 巴菲特 471,631; TERMINUSCOIN 982,093; ELON COIN 766,434 tokens), so they are real holdings with no working sell route (GMGN 400 GetSwapRoute), not closed. Nothing was sold or closed; DB rows untouched (#465 #466 #468 #469 #471 stay status open + sell_frozen). `strat_f.scorecard` now splits rows whose repair has `sell_frozen` out of `open` into a new `frozen` list (all strategies); Quick Flip's `openCostUsd` ignores them. The Quick Flip tab shows a small "Frozen" section (web/app.js, sw v69, index app.js?v=62). Open / "x/5 open" count only real open trades.
+
+**B) Exit.** New setting `qf.time_exit_hold_band_pct` (protected, hot-loaded, default 0 = old behavior, set to **10**, force, source `owner-chat t833u`). At `qf.max_hold_min` (20m), net P&L after estimated fees (GMGN fee_pct each side + priority/tip lamports each swap, about -3.7% at a flat price on a $10 ticket) decides: net >= 0 sell now (as before); net <= -10% sell now (as before); between: keep holding, re-checked every tick, sell the first tick net >= 0 or net <= -10%. TP +30% (resting GMGN + desk backup), GMGN -95% backstop, pool-drain exit and the $50 loss stop are unchanged. Hot Dip / Wide Dip never read the key (0).
+Caveat: a trade held past 20m can sit until recovery, -10% net, +30% or the backstop; it holds a slot and budget meanwhile.
+
+**Files.** `strat_f.py` (exit_check, hold_band_pct, net_ret_after_fees, scorecard frozen), `config.py`, `quick_flip.py` (card text, open cost), `web/*`, `tests/test_qf_hold_band.py` (7 tests). Related qf / strat_f / hot_dip suites pass except 4 failures that already failed before this change (detect-lag 15s tests).
+
+Backups: `data/desk_pre_d149_20261203_1312.db`, `data/code_backup_pre_d149_20261203_1312.tgz` (excludes .secrets/.local).
+Undo: set `qf.time_exit_hold_band_pct` to 0 (force, owner-chat source; hot-loaded) for the old 20m sell; revert the commit for the app/API change, push web, restart only when idle and 3+ min after the last restart.

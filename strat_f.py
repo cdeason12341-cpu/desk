@@ -379,8 +379,35 @@ def exit_check(s, o, price, now, st: dict) -> str | None:
     else:
         st["tp_seen"] = None
     if now - fill_ts(o) >= float(s["f.max_hold_min"]) * 60:
-        return "maxhold"
+        band = hold_band_pct(s)
+        if band <= 0:
+            return "maxhold"
+        # DECISION 149 (owner t831u-t833u): at the max hold a trade between -band% and break-even (after fees) keeps holding; it
+        # sells the first tick it is in profit after fees, or the first tick it is worse than -band% after fees.
+        net = net_ret_after_fees(s, o, price)
+        if net is None or net >= 0 or net <= -band / 100:
+            return "maxhold"
+        return None
     return None
+
+
+def hold_band_pct(s) -> float:
+    try:
+        return max(0.0, float(s["f.time_exit_hold_band_pct"]))
+    except (KeyError, TypeError, ValueError):
+        return 0.0                              # Wide Dip / Hot Dip have no such setting: old behavior
+
+
+def net_ret_after_fees(s, o, price):
+    """Estimated net return of selling now vs the cost of buying: GMGN fee_pct each side plus the priority/tip lamports each swap."""
+    e, lam = num(o.get("entry_price")), num(o.get("lamports"))
+    if not e or not lam or price is None:
+        return None
+    from agents.gmgn_trader import fee_lamports
+    f, fl = float(s["gmgn.fee_pct"]) / 100.0, float(fee_lamports(s))
+    cost = lam * (1 + f) + fl
+    value = lam * (price / e) * (1 - f) - fl
+    return value / cost - 1
 
 
 def gmgn_tp_scale(s, lamports) -> float:
@@ -1459,6 +1486,8 @@ def scorecard(c, limit_n=30, inst=None) -> dict:
     rows = c.db.rows(f"SELECT * FROM gmgn_orders WHERE mode='LIVE' AND a_kind='{I.a_kind}' AND status NOT IN ('refused','failed') ORDER BY id DESC LIMIT 400")
     closed = [r for r in rows if r["status"] == "closed" and r.get("pnl_usd") is not None]
     opens = [r for r in rows if r["status"] in ("submitting", "pending", "open", "exiting")]
+    frozen = [r for r in opens if "sell_frozen" in (r.get("repair") or "")]       # DECISION 149: stuck bags are not Open
+    opens = [r for r in opens if r not in frozen]
 
     def stats(rs):
         p = [float(r["pnl_usd"] or 0) for r in rs]
@@ -1486,7 +1515,7 @@ def scorecard(c, limit_n=30, inst=None) -> dict:
             "live": bool(s["f.enabled"]) and s["f.mode"] == "LIVE",
             "tradeUsd": float(s["f.trade_usd"]), "tiers": _tiers(s), "maxOpen": int(s["f.max_open"]),
             "today": stats([r for r in closed if r["night"] == c.night]), "all": stats(closed),
-            "open": [view(o) for o in opens], "closed": [view(o) for o in closed[:limit_n]],
+            "open": [view(o) for o in opens], "frozen": [view(o) for o in frozen], "closed": [view(o) for o in closed[:limit_n]],
             "kill": {"limitUsd": limit(s), "netUsd": k["net"], "closed": k["closed"], "tripped": t,
                      "since": iso(k["since"]) if k.get("since") else None},
             "rules": rules_of(s), "desk": desk,
