@@ -560,6 +560,30 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
     _k = _fs.key[2:]
     SPECS.append(Spec("hd." + _k, HD_DEFAULTS.get(_k, _fs.default), _fs.lo, _fs.hi, _fs.kind, _fs.choices,
                       tuple(_hd_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
+# DECISION 138 (owner t762s2649 / t763u): Quick Flip, LIVE. qf.* twins of the f.* keys (same engine path as Hot Dip) with its own numbers.
+QF_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 10.0, "ticket_tiers": "10", "min_trade_usd": 10.0,
+               "liq_tiers": "0:10", "liq_pct_size": 0.0, "max_trade_usd": 10.0, "max_loss_usd": 0.0, "max_open": 5, "max_tickets_night": 300,
+               "live_wallet_share_pct": 100.0, "min_mc_usd": 9_000.0, "max_mc_usd": 50_000.0, "min_liq_usd": 0.0,
+               "tp_pct": 15.0, "tp_backup_s": 4.0, "stop_pct": 100.0, "stop_confirm_s": 60, "backstop_pct": 95.0,
+               "max_hold_min": 10.0, "max_signal_age_s": 120, "max_entry_slip_pct": 5.0, "swap_slippage_pct": 5,
+               "prearm": False, "ws_detect": "off", "cooldown_s": 0, "cooldown_after_loss_only": False}
+
+
+def _qf_alias(a: str) -> str:
+    return "quick flip" if a == "strat f" else ("qf " + a[2:]) if a.startswith("f ") else "qf " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    _hi = 100 if _k == "stop_pct" else _fs.hi
+    SPECS.append(Spec("qf." + _k, QF_DEFAULTS.get(_k, _fs.default), _fs.lo, _hi, _fs.kind, _fs.choices,
+                      tuple(_qf_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
+SPECS += [
+    _s("qf.delay_min", 5.0, 0, 120, aliases=("qf delay",), fmt="{v:g}m"),                 # entry = max(first_seen, migration + this)
+    _s("qf.budget_usd", 50.0, 0, 10000, aliases=("qf budget",), fmt="${v:,.2f}"),         # max open cost at once
+    _s("qf.loss_stop_usd", 50.0, 0, 10000, aliases=("qf loss stop",), fmt="${v:,.2f}"),   # realized loss since last re-enable stops buys
+    _s("qf.dip_reserve_usd", 200.0, 0, 100000, aliases=("qf dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip
+]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
 CAP_KEYS = ("gmgn.cap_trade_usd", "gmgn.step_trade_usd", "gmgn.max_tickets_night", "gmgn.fallback_trade_usd", "gmgn.min_trade_usd", "gmgn.max_open")
@@ -590,13 +614,15 @@ HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled", "hd.ws_detect"}          
 PROTECTED |= {"f.liq_pct_size", "f.max_trade_usd", "hd.liq_pct_size", "hd.max_trade_usd"}  # DECISION 133: liq-proportional ticket
 PROTECTED |= {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}  # DECISION 136: TP-only re-entry, owner t741u
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}
+PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled"}            # DECISION 138: off switch picked up live
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)

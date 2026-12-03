@@ -263,6 +263,7 @@ class LiveApi:
                ("strat_b2.json", b.strat_b2), ("strat_a2.json", b.strat_a2),   # t601u: A2.0 tab (was missing -> empty tab)
                ("strat_f.json", b.strat_f),                                  # DECISION 125: Wide Dip tab
                ("strat_hd.json", b.strat_hd),                                # DECISION 129: Hot Dip tab (Strat A's slot)
+               ("strat_qf.json", b.strat_qf),                                # DECISION 138: Quick Flip tab
                ("ypc.json", b.young_coin)]                                   # DECISION 137: Young Coin (paper) tab
         out += [(f"agents/{a}.json", (lambda a=a: b.agent(a))) for a in AGENTS]
         now = time.time()

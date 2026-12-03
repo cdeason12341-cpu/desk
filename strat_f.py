@@ -87,9 +87,12 @@ class Inst:
 F = Inst("f", LABEL, "strat_f", "f", "strat_f", "f", "strat_f", "strat_f", "F", REASON)
 HD = Inst("hd", "Hot Dip", "strat_hd", "hd", "strat_hd", "hd", "hot_dip", "strat_hd", "HD",
           {"tp": "hd tp", "stop": "hd stop", "maxhold": "hd max hold"})
-INSTS = {"f": F, "hd": HD}
-A_KINDS = ("f", "hd")                      # gmgn_orders rows run by this module's exits
-EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time"})
+QF = Inst("qf", "Quick Flip", "strat_qf", "qf", "strat_qf", "qf", "quick_flip", "strat_qf", "QF",
+          {"tp": "qf tp", "stop": "qf stop", "maxhold": "qf max hold"})        # DECISION 138
+INSTS = {"f": F, "hd": HD, "qf": QF}
+A_KINDS = ("f", "hd", "qf")                      # gmgn_orders rows run by this module's exits
+EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
+                  "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time"})
 
 
 def inst_of(x) -> Inst:
@@ -392,6 +395,9 @@ def tripped(c, inst=None) -> dict | None:
 
 def buy_block(c, inst=None) -> str | None:
     I = inst_of(inst)
+    if I.key == "qf":                          # DECISION 138: Quick Flip's loss stop (realized, until re-enabled), not a daily kill
+        import quick_flip
+        return quick_flip.buy_block(c)
     lim = limit(sv(c.s, I))
     if lim <= 0:
         return None
@@ -425,7 +431,7 @@ async def kill_check(c, push=None, inst=None) -> str | None:
     if k["net"] > -lim:
         return None
     c.db.set_meta(I.tripped, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
-    others = "Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip, A2.0 and B2.0"
+    others = "Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip, A2.0 and B2.0"   # (Quick Flip has its own loss stop)
     text = (f"Desk: {I.label} kill hit\n"
             f"{I.label} lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
             f"No new {I.label} buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "

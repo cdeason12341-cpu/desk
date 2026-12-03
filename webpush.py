@@ -239,6 +239,8 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"f-{mint}" if mint else None, url="#/strf")
     if kind == "young_paper":                            # DECISION 135: Young Coin (paper), milestone only
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), "ypc", url="#/paper")
+    if kind == "strat_qf":                               # DECISION 138: Quick Flip (own tab)
+        return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"qf-{mint}" if mint else None, url="#/strqf")
     if kind == "strat_hd":                               # DECISION 129: Hot Dip (Strat A's tab)
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"hd-{mint}" if mint else None, url="#/strhd")
     if kind == "strat_a2":
@@ -350,6 +352,10 @@ def labelled(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | 
             return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
                         title=_clip(first, 70), body=_clip(rest, 160), tag=f"f-{mint}" if mint else None,
                         url="#/strf", renotify=True)
+        if first.startswith(("Quick Flip ", "Quick Flip:")):             # DECISION 138: Quick Flip LIVE trades -> Trades, opens its tab
+            return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
+                        title=_clip(first, 70), body=_clip(rest, 160), tag=f"qf-{mint}" if mint else None,
+                        url="#/strqf", renotify=True)
         if first.startswith(("Hot Dip ", "Hot Dip:")):                   # DECISION 129: Hot Dip LIVE trades -> Trades, opens its tab
             return dict(cat="alerts" if kind in ("gmgn_alert", "alert", "risk", "gmgn_refused") else "trades",
                         title=_clip(first, 70), body=_clip(rest, 160), tag=f"hd-{mint}" if mint else None,
