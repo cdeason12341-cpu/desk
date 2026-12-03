@@ -1830,6 +1830,8 @@ Undo: revert this commit (or restore the pre_d148 code tar) and restart only whe
 **B) Exit.** New setting `qf.time_exit_hold_band_pct` (protected, hot-loaded, default 0 = old behavior, set to **10**, force, source `owner-chat t833u`). At `qf.max_hold_min` (20m), net P&L after estimated fees (GMGN fee_pct each side + priority/tip lamports each swap, about -3.7% at a flat price on a $10 ticket) decides: net >= 0 sell now (as before); net <= -10% sell now (as before); between: keep holding, re-checked every tick, sell the first tick net >= 0 or net <= -10%. TP +30% (resting GMGN + desk backup), GMGN -95% backstop, pool-drain exit and the $50 loss stop are unchanged. Hot Dip / Wide Dip never read the key (0).
 Caveat: a trade held past 20m can sit until recovery, -10% net, +30% or the backstop; it holds a slot and budget meanwhile.
 
+**Restart:** desk stopped 1:13:20 PM CT (idle: only the 5 frozen bags open), setting written, started at **1:13:23 PM CT** Dec 3 2026 (last restart was DECISION 148 at 1:09:26 PM CT). Health: service active, no new errors beyond scanner 429s.
+
 **Files.** `strat_f.py` (exit_check, hold_band_pct, net_ret_after_fees, scorecard frozen), `config.py`, `quick_flip.py` (card text, open cost), `web/*`, `tests/test_qf_hold_band.py` (7 tests). Related qf / strat_f / hot_dip suites pass except 4 failures that already failed before this change (detect-lag 15s tests).
 
 Backups: `data/desk_pre_d149_20261203_1312.db`, `data/code_backup_pre_d149_20261203_1312.tgz` (excludes .secrets/.local).
