@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS shadow_cands(
   id INTEGER PRIMARY KEY, src TEXT, src_id INTEGER, strategy TEXT, mint TEXT, name TEXT,
   obs_ts REAL, bar_ts REAL, sig_ts REAL, decision_ts REAL, seen_ts REAL,
   outcome TEXT, gate TEXT, priority INTEGER, sig_px REAL, mc REAL, liq_est REAL, dex_liq REAL, order_id INTEGER,
-  pool TEXT, pool_label TEXT, pool_kind TEXT, pool_err TEXT, t0_px REAL, status TEXT, info TEXT,
+  pool TEXT, pool_label TEXT, pool_kind TEXT, pool_err TEXT, t0_px REAL, status TEXT, info TEXT, near_ath TEXT,
   UNIQUE(src, src_id));
 CREATE INDEX IF NOT EXISTS shadow_cands_mint ON shadow_cands(mint, obs_ts);
 CREATE INDEX IF NOT EXISTS shadow_cands_status ON shadow_cands(status);
@@ -94,6 +94,9 @@ class Shadow:
         self.db = sqlite3.connect(SHADOW_DB, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(shadow_cands)")}
+        if "near_ath" not in cols:                       # DECISION 158 follow-up: near-ATH verdict per signal
+            self.db.execute("ALTER TABLE shadow_cands ADD COLUMN near_ath TEXT")
         self.http = httpx.AsyncClient(timeout=12, headers={"User-Agent": "grokbot-desk-shadow/1"})
         self.rpc_b, self.jup_b, self.dex_b = Bucket(RPC_PER_MIN, RPC_MIN_GAP), Bucket(JUP_PER_MIN, 2.0), Bucket(DEX_PER_MIN, 1.0)
         self.specs = {}        # mint -> spec | {"err": str}
@@ -145,6 +148,9 @@ class Shadow:
                 fi = json.loads(d.get("info") or "{}")
                 base["sig_px"] = num(fi.get("sigPx")) or base["sig_px"]
                 base["info"]["f_info"] = {k: fi.get(k) for k in ("dexLiq", "txns", "lagS", "roundTrip", "bundlePct") if k in fi}
+                na = fi.get("nearAth")                    # DECISION 157 verdict: pass / skip / unknown
+                base["info"]["nearAth"] = na
+                base["near_ath"] = (na or {}).get("status") or ("absent" if na is None else None)
             except Exception:
                 pass
         elif kind == "ws":
@@ -186,11 +192,11 @@ class Shadow:
                         status = "cap_skipped"
                     self.db.execute(
                         "INSERT OR IGNORE INTO shadow_cands(src,src_id,strategy,mint,name,obs_ts,bar_ts,sig_ts,decision_ts,seen_ts,outcome,gate,"
-                        "priority,sig_px,mc,liq_est,dex_liq,order_id,pool,pool_label,status,info) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "priority,sig_px,mc,liq_est,dex_liq,order_id,pool,pool_label,status,info,near_ath) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (t, cd["src_id"], cd["strategy"], cd["mint"], cd["name"], cd["obs_ts"], cd["bar_ts"], cd["sig_ts"],
                          cd["decision_ts"], time.time(), cd["outcome"], cd["gate"], cd["priority"], cd["sig_px"], cd["mc"],
                          cd["liq_est"], cd["dex_liq"], cd["order_id"], co["pool"] if co else None,
-                         co["pool_label"] if co else None, status, json.dumps(cd["info"], default=str)))
+                         co["pool_label"] if co else None, status, json.dumps(cd["info"], default=str), cd.get("near_ath")))
                     self.stats["cands"] += 1
                     n_open += status == "open"
                 self.set_state(f"last:{t}", last)

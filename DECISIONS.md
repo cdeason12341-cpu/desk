@@ -2052,3 +2052,5 @@ Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no res
 - On the box, `/workspace/stopbt/t894/export_dataset.sh` pulls both CSVs to `/workspace/stopbt/t894/dataset/`.
 
 **Undo:** `systemctl disable --now desk-shadow`. This doesn't affect trading.
+
+**Follow-up (5:14 PM CT, same owner request t894u):** the shadow logger now also stores each Wide Dip and Hot Dip signal's DECISION 157 near-ATH verdict. It goes in the new column `shadow_cands.near_ath` (pass / skip / unknown / off, or "absent" if the signal row has no `info.nearAth`), with the full verdict in `info.nearAth`. The export adds `f_near_ath_status`, `belowPct`, `athHi`, `src` and `reason`. Only `desk-shadow` was restarted; desk.service wasn't touched.

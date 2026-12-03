@@ -65,7 +65,9 @@ for t, strat in (("strat_f_signals", "wide_dip"), ("strat_hd_signals", "hot_dip"
         add(t, strat, r, r["action"], None if r["action"] == "bought" else r["reason"], fi.get("sigPx") or r["px"], (r["bar_ts"] or 0) + 60,
             {**{k: r[k] for k in ("mc", "liq_est", "age_min", "rise_pct", "pull_pct", "hi", "vol_x", "up_share", "lag_s")},
              "m5_buys": ((fi.get("txns") or {}).get("m5") or {}).get("buys"), "m5_sells": ((fi.get("txns") or {}).get("m5") or {}).get("sells"),
-             "roundtrip": (fi.get("roundTrip") or {}).get("pct")}, order_id=r["order_id"])
+             "roundtrip": (fi.get("roundTrip") or {}).get("pct"),
+             **{f"near_ath_{k}": (fi.get("nearAth") or {}).get(k) for k in ("status", "belowPct", "athHi", "src", "reason")}},
+            order_id=r["order_id"])
 for t, strat in (("strat_f_ws", "wide_dip"), ("strat_hd_ws", "hot_dip")):
     for r in desk.execute(f"SELECT * FROM {t} WHERE action != 'no signal'"):
         add(t, strat, r, "signal" if r["action"] == "buy" else "missed", f"{r['action']}: {r['ws_why'] or ''} {r['gecko_why'] or ''}".strip(),
