@@ -1723,3 +1723,11 @@ Owner (t774u): "For now let's get rid of rebuy." After DECISION 136, a take-prof
 **Effect:** each engine refuses another signal in the same mint for **24 hours after that engine's last signal** on it (existing behavior when the flag is off; the clock starts at the signal, not only at the exit). This is not a permanent lifetime ban, and it is not tied to the 8 AM CT night rollover. Already-traded Santa Claudia and BuffettCoin stay blocked until about 8:29 PM CT and 2:58 PM CT tomorrow, respectively. One engine does not use the other's signals. No code change; the running desk picks the keys up from change_log within ~5s (`cooldown_after_loss_only` is protected+hot-loaded; `cooldown_s` is unprotected and hot-loaded).
 Undo: set `f.cooldown_after_loss_only` and `hd.cooldown_after_loss_only` back to **true** (force) and `f.cooldown_s` / `hd.cooldown_s` back to **3600** (same source style; picked up live, no restart).
 
+
+## DECISION 142 — Quick Flip stays paused; $75 budget raise canceled (owner t787u, Dec 2 2026 9:20 PM CT)
+Owner t784u (9:17 PM CT): "Give quick flip 25 more dollars and send it live." `qf.budget_usd` 50→75 and `qf.max_open` 5→8 were written to settings (force, source owner-chat t784u) at 9:19:46 PM CT. Those keys are protected and not hot-loaded; the running desk was not restarted, so it never picked them up. No new Quick Flip buy used the extra budget or slots.
+Owner t787u (9:19 PM CT), immediately after: "So dont start quick flip yet."
+**Cancel (force, source owner-chat t787u, 9:20:23 PM CT):** `qf.budget_usd` back to **50**, `qf.max_open` back to **5**. Code defaults were also restored (uncommitted default edits were reverted; no restart).
+**Pause:** `qf.enabled` **false** (force, source owner-chat t787u, hot-loaded at 9:20:24 PM CT, no restart). Stays off until the owner says otherwise. Open Quick Flip positions keep their exits.
+Unchanged: `qf.loss_stop_usd` $50, `qf.dip_reserve_usd` $200, `qf.trade_usd` $10, band $9,000–$30,000, D139 rug guards.
+Undo: set `qf.enabled` true (force, owner-chat, hot-loaded, no restart). Budget and max open are already back at $50 and 5.
