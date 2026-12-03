@@ -4,7 +4,7 @@
   "use strict";
   const POLL_S = 30, LIVE_POLL_S = 15, SALT = "grok-bot-desk/v1/salt", ITER = 200000;
   const AGENTS = ["scanner", "auditor", "analyst", "executor", "risk"];
-  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", ...AGENTS.map(a => `agents/${a}.json`)];
+  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = new TextEncoder();
@@ -760,6 +760,7 @@
     h += `<h1>Strategies</h1><div class="grid2">` + fCard(F("strat_hd.json"), "Hot Dip", "#/strhd")   // DECISION 129: Hot Dip replaces retired Strat A
       + (HIDE_V2 ? fCard(F("strat_f.json")) : a2Card(a2, bg.A2)) + `</div>`;   // DECISION 130: Wide Dip sits next to Hot Dip while A2.0 is hidden
     h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")}${qfBudgetCard(F("strat_qf.json"))}</div>`;   // DECISION 138
+    h += `<div class="grid2" style="margin-top:8px">${ypcCard(F("ypc.json"))}</div>`;   // Young Coin paper: own card, never mixed into live P&L
     if (!HIDE_V2) h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
     if (!HIDE_V2 && b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
@@ -772,7 +773,8 @@
           ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice."
           : "Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice.")
       : hint2;   // DECISION 130: don't mention hidden A2.0 / B2.0 on the wallet
-    return h + `<div class="hint">${shownHint} This app is read-only.</div>`;
+    const ypcHint = " Young Coin is a paper test only: its P&L is not real money and does not change this wallet.";
+    return h + `<div class="hint">${shownHint}${ypcHint} This app is read-only.</div>`;
   }
   function stratA() {
     const g = gate(); if (g) return g;
@@ -997,6 +999,20 @@
     return h;
   }
 
+  function ypcCard(y) {   // Young Coin (paper) wallet tile: paper P&L only, never mixed into live figures
+    const href = "#/paper";
+    if (!y) return `<a class="card tap scard paper" href="${href}"><div class="rowx"><div class="t1">Young Coin (paper)</div><span class="badge">PAPER</span></div><div class="sub">Not published yet · not real money</div></a>`;
+    const b12 = (y.books || {}).tp12 || {}, b20 = (y.books || {}).tp20 || {};
+    const today = (b12.todayNet || 0) + (b20.todayNet || 0);
+    const all = (b12.net || 0) + (b20.net || 0);
+    const todayTrades = (b12.todayTrades || 0) + (b20.todayTrades || 0);
+    const allTrades = (b12.trades || 0) + (b20.trades || 0);
+    const lab = y.off ? "PAUSED" : "PAPER";
+    return `<a class="card tap scard paper" href="${href}"><div class="rowx"><div class="t1">Young Coin (paper)</div><span class="badge">${esc(lab)}</span></div>
+      <div class="sv ${today >= 0 ? "green" : "red"}">${money(today)}</div>
+      <div class="sub">today · ${todayTrades} closed · ${(y.open || []).length} open · not real money</div>
+      <div class="sub" style="font-size:11px">all time ${money(all)} · ${allTrades} trades · paper only</div></a>`;
+  }
   function fCard(f, name, href) {   // DECISION 129: shared by Wide Dip and Hot Dip
     name = name || "Wide Dip"; href = href || "#/strf";
     if (!f) return `<a class="card tap scard paper" href="${href}"><div class="rowx"><div class="t1">${esc(name)}</div><span class="badge">—</span></div><div class="sub">Not published yet</div></a>`;
@@ -1014,8 +1030,17 @@
     if (!y) return h + emptyBox("Young Coin (paper) hasn't published yet", "It shows up after the desk's next update.");
     const bar = y.passBar || { trades: 100, winRate: 75, worstDay: -100, rugPct: 3 };
     const lab = y.off ? "PAUSED" : "PAPER";
+    const b12 = (y.books || {}).tp12 || {}, b20 = (y.books || {}).tp20 || {};
+    const todayNet = (b12.todayNet || 0) + (b20.todayNet || 0);
+    const todayTrades = (b12.todayTrades || 0) + (b20.todayTrades || 0);
+    const allNet = (b12.net || 0) + (b20.net || 0);
+    const allTrades = (b12.trades || 0) + (b20.trades || 0);
     h += `<h1>Young Coin (paper) <span class="badge" style="margin-left:6px">${esc(lab)}</span></h1>
-      <div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">Paper test, no real money</div>
+      <div class="card paper"><div class="rowx"><div class="sub">Today (resets 8 AM CT) · paper only, not real money</div><span class="badge">${esc(lab)}</span></div>
+      <div class="big ${todayNet >= 0 ? "green" : "red"}">${money(todayNet)}</div>
+      <div class="sub">${todayTrades} closed · ${(y.open || []).length} open · tp12 and tp20 books</div>
+      <div class="sub" style="font-size:11px">All time ${money(allNet)} · ${allTrades} trades · never counts toward wallet profit</div></div>
+      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="t1">Paper test, no real money</div>
       <div class="sub">Buys: ${esc(y.entry || "")}.</div>
       <div class="sub">Sells: ${esc(y.exits || "")}.</div>
       <div class="sub">${esc(y.note || "Paper money only. Not real value.")}</div></div>`;

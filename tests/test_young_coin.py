@@ -258,3 +258,14 @@ def test_publisher_ypc_json_is_separate_from_trades():
     blob = json.dumps(files.get("trades.json") or {})
     assert "YcPaperOnly" not in blob and "ypc_orders" not in blob
     assert "#/paper" in open("web/index.html").read() and "ypc.json" in open("web/app.js").read()
+
+
+def test_app_shows_young_coin_paper():
+    """Wallet card + Pages fallback must load Young Coin (paper); never only behind a live bundle."""
+    js, html = open("web/app.js").read(), open("web/index.html").read()
+    core = js.split("const CORE = ", 1)[1].split(";", 1)[0]
+    assert "ypc.json" in core
+    assert "function ypcCard" in js and "Young Coin (paper)" in js
+    assert '#/paper' in js and 'todayNet' in js
+    assert "Young Coin" in html and 'data-tab="paper"' in html
+    assert "ypc.json" not in open("web/sw.js").read()   # data files are never in the app-shell cache
