@@ -33,6 +33,7 @@ import asyncio, json, math, time
 from ctx import iso, make_logger
 from dip_checks import buy_checks, checks_summary, hist_preview, rules_of, usd_short
 from qf_trail import trail_cfg, trail_stop_px, check as trail_check   # DECISION 152
+import near_ath                                                        # DECISION 157
 
 LABEL = "Wide Dip"
 SCHEMA = """CREATE TABLE IF NOT EXISTS strat_f_signals(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT,
@@ -70,6 +71,11 @@ PREFILTER_RISE = 0.05             # ...and at least +5% over the 60m close low (
 TRIPPED, LAST = "f_kill_tripped", "f_kill_last_trip"
 KILL_SQL = "mode='LIVE' AND a_kind='f' AND status='closed' AND closed_at IS NOT NULL"
 GECKO = "https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/ohlcv/minute"
+GECKO_DAY = "https://api.geckoterminal.com/api/v2/networks/solana/pools/{pool}/ohlcv/day"   # DECISION 157: whole-pool-life daily highs
+ATH_TTL_S = 600.0                 # DECISION 157: a pool's daily-candle ATH is reused this long (the desk's own 75 min of candle highs cover the gap)
+ATH_STALE_OK_S = 7200.0           # ...and a failed refresh may fall back to an answer at most this old (a lower bound, so it can only skip more)
+ATH_GATED = ("f", "hd")           # DECISION 157: Wide Dip and Hot Dip only (not Quick Flip / Young Coin)
+ATH_WAIT_S = 3.0                  # the buy path waits at most this long for an ATH that is not cached yet, then fails open
 REASON = {"tp": "f tp", "stop": "f stop", "maxhold": "f max hold"}
 EXIT_TEXT = {"f tp": "take profit", "f stop": "stop", "f max hold": "max hold time"}
 
@@ -811,11 +817,19 @@ class StratF:
             rt = _bg.recall(c["mint"], now)
         except Exception:
             blk, rt = None, None
-        return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
-                "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
-                "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
-                "atr": atr, "coolLeftS": left if left > 0 else 0, "volText": vol_text,
-                "blocked": blk, "roundTrip": rt}
+        na = None
+        try:
+            na = self.near_ath_view(c, now) if self.I.key in ATH_GATED else None   # DECISION 157: cache only, never a network call here
+        except Exception:
+            na = None
+        out = {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
+               "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
+               "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
+               "atr": atr, "coolLeftS": left if left > 0 else 0, "volText": vol_text,
+               "blocked": blk, "roundTrip": rt}
+        if self.I.key in ATH_GATED:
+            out["nearAth"] = na                                      # DECISION 157: the row exists for Wide Dip / Hot Dip only
+        return out
 
     def feed(self, now=None) -> list:
         """App scanner feed: every coin watched, state + reason, mc, liq, time watched,
@@ -833,6 +847,8 @@ class StratF:
             P["block_need"] = _bg.blocklist_need_text(self.c.s)
         except Exception:
             pass
+        if self.I.key in ATH_GATED:
+            P["near_ath_pct"] = self._ath_pct()                   # DECISION 157
         desk = desk_gate(self.c, n_open=len(self.opens()), inst=self.I)
         out = []
         for c in self.watch.values():
@@ -1087,6 +1103,19 @@ class StratF:
             info["src"] = sig["src"]                                  # DECISION 134: 'ws' (calibrated) | 'ws+gecko' (Gecko volume)
         info["t"] = {"tick": (None if sig.get("src") else self._tick_t0) or None, "ws_close": sig.get("t_ws"),
                      "detect": sig.get("t_detect"), "act": time.time()}
+        # DECISION 157 (owner t890s3262): skip a buy within desk.near_ath_skip_pct of the all-time high (T873 near-ATH rule).
+        na = await self.near_ath_gate(c, sig)
+        if na.get("status") != "off":
+            info["nearAth"] = {k: na.get(k) for k in ("status", "pct", "px", "athHi", "belowPct", "src", "reason")}
+        if na.get("status") == "skip":
+            why_na = near_ath.skip_reason(na)
+            self._lag_path(info, sig, None)
+            self._signal_row(c, sig, "refused", why_na, info=info)
+            self._log("near_ath skip", c["mint"], c["name"], f"px={na.get('px'):.10g}", f"ath={na.get('athHi'):.10g}",
+                      f"below={na.get('belowPct')}%", f"need>{na.get('pct'):g}%", f"src={na.get('src')}")
+            return
+        if na.get("status") == "unknown":
+            self._log("near_ath unknown", c["mint"], c["name"], na.get("reason"), "(buy not blocked)")
         # DECISION 145: refuse before taking the buy lock when detect lag is already over the cap.
         import sell_guard as _sg
         why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), self.s["f.max_detect_lag_s"])
@@ -1123,6 +1152,127 @@ class StratF:
                                   f"· MC ${sig['mc']/1e6:.2f}M", mint=c["mint"]))
             elif lag:
                 self.bg(self.push(f"{self.I.label}: skipped {c['name']}: {why}", mint=c["mint"]))
+
+    # ---------------- DECISION 157: near-all-time-high buy gate (near_ath.py)
+    def _ath_pct(self) -> float:
+        """desk.near_ath_skip_pct for Wide Dip / Hot Dip; 0 (off) for any other engine that shares this class."""
+        return near_ath.skip_pct(self.c.s) if self.I.key in ATH_GATED else 0.0
+
+    def _ath_store(self):
+        """(cache, in-flight) shared by Wide Dip and Hot Dip when they share candles, else private."""
+        sh = self.shared
+        if sh is not None:
+            return sh.setdefault("ath", {}), sh.setdefault("ath_fly", {})
+        if not hasattr(self, "_ath_priv"):
+            self._ath_priv = ({}, {})
+        return self._ath_priv
+
+    async def _ath_fetch(self, pool) -> float | None:
+        """Highest high of the pool's daily candles (GeckoTerminal, one call, up to 1000 days = the pool's whole life). Raises on failure."""
+        net = self.c.net
+        r = None
+        for back in GECKO_429_BACKOFF + (None,):
+            await self._gecko_slot()
+            q = {"aggregate": 1, "limit": 1000, "currency": "usd", "token": "base"}
+            r = await net._send(net.http.get(GECKO_DAY.format(pool=pool), params=q, headers={"Accept": "application/json"}, timeout=15),
+                                17, "gecko ohlcv day")
+            if r.status_code == 429 and back is not None:
+                self.gecko_429 += 1
+                await self._sleep(back)
+                continue
+            break
+        if r.status_code != 200:
+            raise RuntimeError(f"gecko ohlcv day {r.status_code}")
+        d = r.json()
+        return near_ath.day_high((((d or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or [])
+
+    def ath_task(self, pool):
+        """The (single) in-flight refresh future for this pool, started now if there is none. Both engines share it. Result: the
+        daily-candle ATH, or None on failure (logged). Registered synchronously so two callers in the same tick make one fetch."""
+        cache, fly = self._ath_store()
+        fut = fly.get(pool)
+        if fut is not None and not fut.done():
+            return fut
+        fut = asyncio.get_event_loop().create_future()
+        fly[pool] = fut
+        self.bg(self._ath_run(pool, fut))
+        return fut
+
+    async def _ath_run(self, pool, fut):
+        cache, fly = self._ath_store()
+        hi = None
+        try:
+            hi = await self._ath_fetch(pool)
+            if hi:
+                cache[pool] = {"hi": hi, "ts": self._wall()}
+                if len(cache) > 400:
+                    for k in sorted(cache, key=lambda k: cache[k]["ts"])[:200]:
+                        cache.pop(k, None)
+        except Exception as e:
+            self._log("near_ath fetch", pool, f"{type(e).__name__} {str(e)[:80]}")
+            hi = None
+        finally:
+            if fly.get(pool) is fut:
+                fly.pop(pool, None)
+            if not fut.done():
+                fut.set_result(hi)
+
+    def ath_prefetch(self, c):
+        """Background refresh of a coin's ATH when the gate is on and the cached one is older than ATH_TTL_S. Never raises, never waits."""
+        try:
+            pool = c.get("pool")
+            if not pool or self._ath_pct() <= 0:
+                return
+            cache, fly = self._ath_store()
+            ent = cache.get(pool)
+            if (ent and self._wall() - ent["ts"] < ATH_TTL_S) or pool in fly:
+                return
+            self.ath_task(pool)
+        except Exception as e:
+            self._log("near_ath prefetch", str(e)[:80])
+
+    def _ath_hi(self, c, now=None):
+        """(daily-candle ATH, age s, source) from the cache: fresh, or stale up to ATH_STALE_OK_S. (None, None, '') when unknown."""
+        cache, _ = self._ath_store()
+        ent = cache.get(c.get("pool"))
+        if not ent:
+            return None, None, ""
+        age = (now or self._wall()) - ent["ts"]
+        if age > ATH_STALE_OK_S:
+            return None, age, ""
+        return ent["hi"], age, "gecko day" + ("" if age <= ATH_TTL_S * 2 else " (stale)")
+
+    def near_ath_view(self, c, now=None) -> dict | None:
+        """Checklist: where the coin sits against its all-time high right now, from the cache only (None = not looked up yet)."""
+        pct = self._ath_pct()
+        if pct <= 0:
+            return {"status": "off", "pct": 0.0}
+        hi, age, src = self._ath_hi(c)
+        h = c.get("hist") or []
+        px = (h[-1][1] if h else None) or c.get("dex_px")
+        if not hi or not px:
+            return None
+        return near_ath.verdict(px, hi, h, pct, src)
+
+    async def near_ath_gate(self, c, sig) -> dict:
+        """Verdict for this signal: skip when its price is within desk.near_ath_skip_pct of the all-time high. Fails open (status
+        'unknown', buy proceeds) when no daily-candle ATH is available. Never raises."""
+        pct = self._ath_pct()
+        if pct <= 0:
+            return {"status": "off", "pct": 0.0}
+        try:
+            hi, age, src = self._ath_hi(c)
+            if hi is None or age is None or age > ATH_TTL_S * 2:          # not cached (or a stale entry): ask now, but not for long
+                if c.get("pool"):
+                    try:
+                        await asyncio.wait_for(asyncio.shield(self.ath_task(c["pool"])), timeout=ATH_WAIT_S)   # keeps running if we stop waiting
+                    except Exception:
+                        pass
+                hi, age, src = self._ath_hi(c)
+            return near_ath.verdict(sig.get("px"), hi, c.get("hist"), pct, src)
+        except Exception as e:
+            self._log("near_ath error", c.get("mint"), f"{type(e).__name__} {str(e)[:80]}")
+            return {"status": "unknown", "pct": pct, "reason": "near-ATH check failed, not blocking"}
 
     def _lag_path(self, info, sig, order):
         """Seconds after the signal candle closed: tick start, detection, buy entry, price gate done, swap sent, swap accepted, fill."""
@@ -1166,6 +1316,7 @@ class StratF:
             if self._wall() - start > TICK_BUDGET_S:
                 c["state"], c["why"] = "watching", "candles next minute (Gecko rate limit)"
                 continue
+            self.ath_prefetch(c)                                  # DECISION 157: warm the all-time-high cache for a coin near a breakout
             try:
                 sig = await self.check_coin(c, self.c.clock())
                 self.last_gecko_err = ""
@@ -1218,6 +1369,7 @@ class StratF:
         cands = sorted([c for c in self.watch.values() if self._armable(c, now)], key=self._breakout_rank)[:PREARM_MAX]
         for c in cands:
             c["armed"] = None
+            self.ath_prefetch(c)                                  # DECISION 157
         await asyncio.gather(*[self._arm_one(c, cur, P) for c in cands])
 
     async def _arm_one(self, c, cur, P):

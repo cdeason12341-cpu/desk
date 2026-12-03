@@ -237,6 +237,14 @@ def buy_checks(cur, P, desk=None) -> list:
         rows.append(_check("roundtrip", "Sell-quote round trip", val, need, ok, kind="flag",
                            note=None if mn <= 0 else "checked right before each live buy; an unknown quote skips the buy"))
 
+    if "nearAth" in cur or P.get("near_ath_pct") is not None:                       # DECISION 157: skip buys near the all-time high
+        import near_ath as _na
+        pct = float(P.get("near_ath_pct") or 0)
+        val, ok, below = _na.row_value(cur.get("nearAth"), pct)
+        fill, mark = _fill_vs(below, pct) if below is not None else (None, None)
+        rows.append(_check("nearath", "Near all-time high", val, _na.need_text(pct), ok, fill=fill, mark=mark, kind="min",
+                           note=None if pct <= 0 else "desk gate checked right before each buy; an unknown all-time high does not block"))
+
     if desk is not None:
         mx, n = int(desk["maxOpen"]), int(desk["open"])
         left_s = max(0, mx - n)

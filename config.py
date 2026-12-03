@@ -612,6 +612,9 @@ SPECS += [
     _s("desk.blocked_creators", "9xktsfVwZqWfCFYusFpWvYZYU9MZJXfPaYqYco3ckZyg", kind="str", aliases=("blocked creators", "block creators")),
     _s("desk.min_roundtrip_pct", 80.0, 0, 100, aliases=("min roundtrip", "roundtrip pct", "min round trip"), fmt="{v:g}%"),   # 0 = off
     _s("desk.roundtrip_timeout_s", 3.0, 0.5, 10, aliases=("roundtrip timeout", "round trip timeout"), fmt="{v:g}s"),
+    # DECISION 157 (owner t890s3262): Wide Dip / Hot Dip skip a buy when the signal price is within this % of the coin's all-time
+    # high (T873 near-ATH rule: price >= ATH x (1 - pct/100)). 0 = off. Protected, hot-loaded. See near_ath.py.
+    _s("desk.near_ath_skip_pct", 10.0, 0, 50, aliases=("near ath skip", "near ath", "ath skip pct", "near all time high"), fmt="{v:g}%"),   # 0 = off
 ]
 # DECISION 156 (owner t881u / t881s3216): Young Coin LIVE in place of Quick Flip. yc.* twins of the f.* keys (same engine path as
 # Hot Dip / Quick Flip, a_kind 'yc'); entries come from young_coin.py's signal (young_coin_live.py), exits are the paper rules:
@@ -678,6 +681,8 @@ PROTECTED |= {x.key for x in SPECS if x.key.startswith("yc.")}   # DECISION 156:
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yc.enabled"}                   # DECISION 156: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}
+PROTECTED |= {"desk.near_ath_skip_pct"}   # DECISION 157: a buy gate on real-money strategies
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.near_ath_skip_pct"}
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
@@ -725,7 +730,7 @@ def resolve(name: str) -> Spec:
 OFF_ZERO = {"scanner.max_age_h", "scanner.min_market_cap_usd", "scanner.recheck_min_liq_usd",
             "scanner.recheck_min_mc_usd", "scanner.recheck_max_top10_pct", "scanner.recheck_max_h1_pct",
             "scanner.young_priority_min", "scanner.surge_watch_max", "scanner.other_max_mc_usd",
-            "desk.min_roundtrip_pct"}   # 0 means off for these
+            "desk.min_roundtrip_pct", "desk.near_ath_skip_pct"}   # 0 means off for these
 
 
 def display(spec: Spec, v) -> str:
