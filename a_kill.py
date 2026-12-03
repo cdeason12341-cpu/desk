@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 
 ACTIVE = ("submitting", "pending", "open", "exiting")
-A_SQL = "mode='LIVE' AND COALESCE(a_kind,'') NOT IN ('copy','group','a2','f','hd','qf')"   # DECISION 125/128: Wide Dip / Hot Dip rows are theirs
+A_SQL = "mode='LIVE' AND COALESCE(a_kind,'') NOT IN ('copy','group','a2','f','hd','qf','yc')"   # DECISION 125/128: Wide Dip / Hot Dip rows are theirs
 SINCE, TRIPPED, NIGHT = "a_kill_since", "a_kill_tripped", "a_kill_night"
 RELAUNCH = "a_kill_relaunch"   # DECISION 107: set to the owner source; the next check() runs relaunch() inside the desk
 

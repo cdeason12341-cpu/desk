@@ -1,4 +1,7 @@
 """DECISION 135 (owner-chat t736u, Dec 2 2026): 'Young Coin (paper)', the delayed graduation play, PAPER ONLY.
+DECISION 156 (owner t881u / t881s3216, Dec 3 2026): Young Coin now ALSO trades LIVE at TP12, $10 a ticket. The live side is NOT in this
+file: at the signal moment this module hands the coin to ctx.yc_live (young_coin_live.py), which buys through the desk's normal
+Wide Dip / Hot Dip path. Everything below (the tp12 / tp20 paper books) stays paper-only and keeps running for comparison.
 
 Research: stopbt/T735_NOTES.md. Entry ~5 min after a pump.fun -> PumpSwap migration, a desk surge already seen for the mint,
 pool liquidity >= $30k, buy-volume share since migration >= 60% (GeckoTerminal 1m candles), safe flags (mint + freeze authority
@@ -21,7 +24,7 @@ import poolprice as pp
 from ctx import iso, make_logger
 
 PAPER_ONLY = True                 # hard-coded: there is no live path in this file
-LABEL = "Young Coin (paper)"
+LABEL = "Young Coin"                # DECISION 156: headline label (the paper book milestones say "paper book")
 MIN_LIQ_USD = 30000.0
 MIN_BUY_SHARE = 0.60
 TOP10_MAX, BUNDLE_MAX, DEV_MAX = 30.0, 10.0, 5.0
@@ -518,6 +521,12 @@ class YoungCoin:
             kw.update(liq=liq, sig_px=sig_px)
             if liq < MIN_LIQ_USD:
                 return self.eval_row(r, dts, sig_ts, "skip", f"liquidity ${liq:,.0f} at signal", **kw)
+            hook = getattr(self.c, "yc_live", None)               # DECISION 156: the live buy starts now (its own task, own guards)
+            if hook is not None:
+                try:
+                    hook.signal(r, dts, sig_ts, sig_px, liq, kw)
+                except Exception as e:
+                    self.c.error("young_coin", "live hook", f"{type(e).__name__} {str(e)[:160]}")
             # ---- real latency: wait until sig + LAG_S, then read the pool again and fill against THAT state
             wait = sig_ts + LAG_S - time.time()
             if wait > 0:
@@ -662,6 +671,12 @@ class YoungCoin:
         if now - self.stats_at < 60:
             return
         self.stats_at = now
+        hook = getattr(self.c, "yc_live", None)                   # DECISION 156: the live side's daily-kill alert
+        if hook is not None:
+            try:
+                await hook.housekeeping()
+            except Exception as e:
+                self.c.error("young_coin", "live housekeeping", str(e)[:160])
         conn = self.c.db.c
         old = conn.row_factory
         try:
@@ -674,7 +689,7 @@ class YoungCoin:
                 self.notified.add(b)
                 self.c.db.set_meta("ypc_notified", sorted(self.notified))
                 verdict = "PASSED the pass bar" if st["pass"] else "did NOT pass the pass bar"
-                text = (f"{LABEL} {b} reached {st['trades']} trades and {verdict}\n"
+                text = (f"{LABEL}: paper book {b} reached {st['trades']} trades and {verdict}\n"
                         f"Win rate {st['win_rate']}% · net ${st['net']:+,.2f} · worst day ${st['worst_day']:+,.2f} · rugs {st['rugs']} ({st['rug_pct']}%). Paper money only.")
                 try:
                     await self.c.notifier.push(text, None, kind="young_paper")
@@ -683,7 +698,7 @@ class YoungCoin:
 
     async def loop(self):
         paper_guard()
-        self._log("start", "PAPER ONLY", f"books={','.join(BOOKS)}")
+        self._log("start", "PAPER books", f"books={','.join(BOOKS)}", "live hook " + ("on" if getattr(self.c, "yc_live", None) is not None else "off"))
         last_watch = 0.0
         while True:
             try:

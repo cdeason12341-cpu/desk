@@ -104,7 +104,10 @@ class Desk:
         self.wsbars.add_listener(self.strat_f.on_ws_close)
         self.wsbars.add_listener(self.strat_hd.on_ws_close)
         self.ctx.strat_hd = self.strat_hd
-        from young_coin import YoungCoin                           # Young Coin (paper), DECISION 135: PAPER ONLY, no order path
+        from young_coin_live import YoungCoinLive                  # DECISION 156: Young Coin LIVE (f_buy path, a_kind 'yc'); hook read by YoungCoin
+        self.young_coin_live = YoungCoinLive(self.ctx, log_files=log_files)
+        self.ctx.yc_live = self.young_coin_live
+        from young_coin import YoungCoin                           # Young Coin paper books, DECISION 135: PAPER ONLY, no order path
         self.young_coin = YoungCoin(self.ctx, log_files=log_files)
         self.ctx.young_coin = self.young_coin
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')

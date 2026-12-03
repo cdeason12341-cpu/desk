@@ -399,7 +399,7 @@
       document.querySelectorAll(".tabs a[data-tab=strhd] .tabbadge").forEach(el => {
         el.textContent = live ? "LIVE" : enabled ? mode : "OFF"; el.classList.toggle("off", !enabled);
       }); }   // DECISION 129: Hot Dip in Strat A's tab slot
-    { const y = F("ypc.json") || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { el.textContent = y.off ? "OFF" : "PAPER"; el.classList.toggle("off", !!y.off); }); }   // DECISION 137
+    { const y = F("ypc.json") || {}, L = y.liveBook || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { const t = L.live ? "LIVE" : L.enabled ? (L.mode || "PAPER") : (y.off ? "OFF" : "PAPER"); el.textContent = t; el.classList.toggle("off", !L.live && !!y.off); }); }   // DECISION 137 / 156: LIVE when the Young Coin live book is on
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -760,7 +760,7 @@
     h += `<h1>Strategies</h1><div class="grid2">` + fCard(F("strat_hd.json"), "Hot Dip", "#/strhd")   // DECISION 129: Hot Dip replaces retired Strat A
       + (HIDE_V2 ? fCard(F("strat_f.json")) : a2Card(a2, bg.A2)) + `</div>`;   // DECISION 130: Wide Dip sits next to Hot Dip while A2.0 is hidden
     h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")}${qfBudgetCard(F("strat_qf.json"))}</div>`;   // DECISION 138
-    h += `<div class="grid2" style="margin-top:8px">${ypcCard(F("ypc.json"))}</div>`;   // Young Coin paper: own card, never mixed into live P&L
+    h += `<div class="grid2" style="margin-top:8px">${fCard((F("ypc.json") || {}).liveBook, "Young Coin", "#/paper")}${ypcCard(F("ypc.json"))}</div>`;   // DECISION 156: Young Coin LIVE card + its paper books (never mixed into live P&L)
     if (!HIDE_V2) h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
     if (!HIDE_V2 && b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
@@ -771,9 +771,9 @@
     const shownHint = HIDE_V2
       ? (aIsPaper()
           ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice."
-          : "Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice.")
+          : "Hot Dip, Wide Dip and Young Coin trade real money from this shared wallet, never holding the same coin twice.")
       : hint2;   // DECISION 130: don't mention hidden A2.0 / B2.0 on the wallet
-    const ypcHint = " Young Coin is a paper test only: its P&L is not real money and does not change this wallet.";
+    const ypcHint = (((F("ypc.json") || {}).liveBook || {}).live ? " Young Coin trades real money at $10 a ticket; its tp12 / tp20 paper books are a comparison only and do not change this wallet." : " Young Coin's paper books are a test only: their P&L is not real money and does not change this wallet.");   // DECISION 156
     return h + `<div class="hint">${shownHint}${ypcHint} This app is read-only.</div>`;
   }
   function stratA() {
@@ -1045,7 +1045,8 @@
     const todayTrades = (b12.todayTrades || 0) + (b20.todayTrades || 0);
     const allNet = (b12.net || 0) + (b20.net || 0);
     const allTrades = (b12.trades || 0) + (b20.trades || 0);
-    h += `<h1>Young Coin (paper) <span class="badge" style="margin-left:6px">${esc(lab)}</span></h1>
+    h += youngLive(y.liveBook);   // DECISION 156: the real-money book first
+    h += `<h1>Young Coin paper books <span class="badge" style="margin-left:6px">${esc(lab)}</span></h1>
       <div class="card paper"><div class="rowx"><div class="sub">Today (resets 8 AM CT) · paper only, not real money</div><span class="badge">${esc(lab)}</span></div>
       <div class="big ${todayNet >= 0 ? "green" : "red"}">${money(todayNet)}</div>
       <div class="sub">${todayTrades} closed · ${(y.open || []).length} open · tp12 and tp20 books</div>
@@ -1081,6 +1082,24 @@
       const total = y.funnel.reduce((a, x) => a + (x.n || 0), 0) || 1;
       h += `<details class="card earlier"><summary>Skip reasons (${total})</summary><div class="card list" style="border:0">${y.funnel.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t" style="white-space:normal">${esc(x.reason)}</div></div><div class="r"><div class="s">${x.n}</div></div></div>`).join("")}</div></details>`;
     }
+    return h;
+  }
+  function youngLive(f) {   // DECISION 156: Young Coin LIVE (a_kind yc), real money, TP12 $10
+    if (!f) return "";
+    const lab = f.live ? "LIVE" : f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {};
+    let h = `<h1>Young Coin · real money <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
+      <div class="card real"><div class="rowx"><div class="sub">Today (resets 8 AM CT)${f.live ? " · real money" : ""}</div><span class="badge${f.live ? " live" : ""}">${esc(lab)}</span></div>
+      <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+      <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(f.open || []).length}/${f.maxOpen} open · ${money(f.tradeUsd || 0)} a buy</div>
+      <div class="sub">Daily loss limit ${k.limitUsd ? money(-k.limitUsd) : "off"}${k.tripped ? ' · <b class="red">hit, off until 8 AM CT</b>' : ` · used ${money(k.netUsd || 0)}`}</div>
+      <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>
+      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub">Buys: ${esc(f.entry || "")}.</div><div class="sub">Sells: ${esc(f.exits || "")}.</div><div class="sub">${esc(f.note || "")}</div></div>`;
+    const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)}</div>
+      <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
+      <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
+    h += `<h1>Open (real money)</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Young Coin position open", "It buys a graduate about 5 minutes after migration when it clears every gate."));
+    h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No live Young Coin trades yet", "Results show here with on-chain P&L."));
+    if ((f.signals || []).length) h += `<h1>Latest live decisions</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h;
   }
   function qfBudgetCard(f) {   // DECISION 138: Quick Flip's $50 slice of the wallet

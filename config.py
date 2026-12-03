@@ -613,6 +613,33 @@ SPECS += [
     _s("desk.min_roundtrip_pct", 80.0, 0, 100, aliases=("min roundtrip", "roundtrip pct", "min round trip"), fmt="{v:g}%"),   # 0 = off
     _s("desk.roundtrip_timeout_s", 3.0, 0.5, 10, aliases=("roundtrip timeout", "round trip timeout"), fmt="{v:g}s"),
 ]
+# DECISION 156 (owner t881u / t881s3216): Young Coin LIVE in place of Quick Flip. yc.* twins of the f.* keys (same engine path as
+# Hot Dip / Quick Flip, a_kind 'yc'); entries come from young_coin.py's signal (young_coin_live.py), exits are the paper rules:
+# TP +12% (resting GMGN take-profit + desk backup), stop -40% confirmed 60 s, -60% floor = GMGN backstop, 120 min max hold.
+# $10 flat, max 3 open (the paper book's max), daily loss kill $50 (8 AM CT), max 4% over the signal price (the paper guard).
+# Defaults are OFF / PAPER: going live is an owner command (force=True).
+YC_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 10.0, "ticket_tiers": "10", "min_trade_usd": 10.0,
+               "liq_tiers": "0:10", "liq_pct_size": 0.0, "max_trade_usd": 10.0, "max_loss_usd": 50.0, "max_open": 3, "max_tickets_night": 300,
+               "live_wallet_share_pct": 100.0, "min_mc_usd": 0.0, "max_mc_usd": 1e12, "min_liq_usd": 30_000.0,
+               "tp_pct": 12.0, "tp_backup_s": 4.0, "stop_pct": 40.0, "stop_confirm_s": 60, "backstop_pct": 60.0,
+               "max_hold_min": 120.0, "max_signal_age_s": 180, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 5,
+               "prearm": False, "ws_detect": "off", "cooldown_s": 0, "cooldown_after_loss_only": False,
+               "max_detect_lag_s": 0}
+
+
+def _yc_alias(a: str) -> str:
+    return "young coin" if a == "strat f" else ("yc " + a[2:]) if a.startswith("f ") else "yc " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    _hi = 100 if _k == "stop_pct" else (1e12 if _k == "max_mc_usd" else _fs.hi)
+    _lo = 0 if _k in ("min_mc_usd", "min_liq_usd") else _fs.lo
+    SPECS.append(Spec("yc." + _k, YC_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices,
+                      tuple(_yc_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
+SPECS += [
+    _s("yc.dip_reserve_usd", 200.0, 0, 100000, aliases=("yc dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip (as Quick Flip had)
+]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
 CAP_KEYS = ("gmgn.cap_trade_usd", "gmgn.step_trade_usd", "gmgn.max_tickets_night", "gmgn.fallback_trade_usd", "gmgn.min_trade_usd", "gmgn.max_open")
@@ -647,6 +674,8 @@ PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: dete
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct", "qf.name_guard_hours"}            # DECISION 138 / 154: off switch and name guard picked up live
+PROTECTED |= {x.key for x in SPECS if x.key.startswith("yc.")}   # DECISION 156: every Young Coin LIVE setting is a money setting
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yc.enabled"}                   # DECISION 156: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
@@ -654,8 +683,8 @@ BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)
