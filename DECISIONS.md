@@ -1951,3 +1951,24 @@ Backups: `data/desk_pre_d154_20261203_1425.db`, `data/code_backup_pre_d154_20261
 Undo: set `qf.name_guard_hours` 0 (force; hot-loaded, no restart). Restore the window with `qf.watch_max_min` 95 (force, then restart when idle). Full undo: revert the commit and restore those backups, then restart when idle and 3+ min after the last restart.
 
 **Restart:** desk stopped 2:25:37 PM CT and started at **2:25:38 PM CT** Dec 3 2026 (last restart was DECISION 153 at 1:57:18 PM CT). Idle except frozen bags: waited for Quick Flip #481 (In Coupe Quick Run, filled 2:03:52 PM CT), which closed 2:20:59 PM CT at −$10.26 / −99.83% (`no server-side exit`). No live trade or mid-sell at restart. Health: service active; agent heartbeats on; no new tracebacks. Settings read back: `qf.watch_max_min=30`, `qf.name_guard_hours=24`, `qf.trail_arm_pct=45`, `qf.trail_pct=10`, `qf.time_exit_hold_band_pct=0`. The Name guard checklist row fails a same-name Warren Edward Buffett as `#478, open, sell-frozen`; the watch-window need-text is "within 30 min of migration". `tests/test_qf_name_guard.py`: 8 passed.
+
+
+## DECISION 155 — Quick Flip paused; Fluxbeam pools + creator 9xktsfVw… blocked; Jupiter sell-quote round-trip check (owner t871u, 2026-12-03)
+
+**Owner ask.** t871u "Yes go ahead", after research T868 (`/workspace/stopbt/T868_NOTES.md`): Fluxbeam coins are honeypot bait ramped by one creator (511 of 549 coins), the sim over-states their liquidity (sim $140–460K vs ~$1.7K real SOL side), and a Jupiter round trip on a normal coin returns ~99.99% of the SOL. Prior live honeypot: DECISION 21 (GTA / FluxBeam).
+
+**What changed (protected; source owner-chat t871u):**
+- `qf.enabled` **true → false** (force, hot-loaded 3:28:20 PM CT). Pauses only NEW Quick Flip buys; no open position or frozen bag was touched or sold, and QF exits stay on.
+- New global settings (protected, hot-loaded; no f./hd./qf. twins): `desk.blocked_pools` = `fluxbeam`, `desk.blocked_creators` = `9xktsfVwZqWfCFYusFpWvYZYU9MZJXfPaYqYco3ckZyg`, `desk.min_roundtrip_pct` = **80** (0 = off), `desk.roundtrip_timeout_s` = 3. "none" / empty clears a list.
+- **Block list** (new `buy_guard.py`): a coin is skipped when its pool label is a blocked pool type or its creator is a blocked creator (looked up from the coins table / pair). Enforced centrally in `GmgnTrader._f_buy` (Wide Dip, Hot Dip and Quick Flip all buy through it) and early in `quick_flip.process` (no network, no push spam). Skip reason is logged as `blocked by desk list: fluxbeam pool` / `creator`.
+- **Pre-buy sell-quote round trip**: right before a live buy, `buy_guard` asks Jupiter (lite-api, its own 50 rpm limit, NOT the GMGN rate gate) for a buy quote, then a sell quote for the intended token amount, and skips the buy when the SOL back is under `desk.min_roundtrip_pct` of the buy-in. A failed, no-route or timed-out quote counts as unknown and SKIPS the buy (fail closed), logged as such. Results are cached for a few seconds. It sits before the detect-lag check, so the lag guard still has the final say. GMGN quote is deliberately not called. No real-money test orders were placed; unit-tested with mocks.
+- Checklists (QF + Wide Dip + Hot Dip) gain two desk-gate rows: **Blocked pool / creator** and **Sell-quote round trip**. Like the name guard they are desk gates, not the coin's own entry rules.
+
+**Files.** New `buy_guard.py`, `tests/test_buy_guard.py` (13 tests). Edited `config.py`, `agents/gmgn_trader.py`, `quick_flip.py`, `qf_checks.py`, `dip_checks.py`, `strat_f.py`, `tests/conftest.py`, `tests/test_strat_f.py` (check id order). No `web/` change.
+
+**Caveats.** Fail-closed means a brand-new pool Jupiter has not indexed yet is skipped (by design). Ten tests that depend on the real clock failed before this change and still do; nothing new fails. 551 Fluxbeam coins and 513 coins from the blocked creator match in the coins table.
+
+Backups: `data/desk_pre_d155_20261203_1527.db`, `data/code_backup_pre_d155_20261203_1527.tgz` (excludes .secrets/.local).
+Undo (no restart needed, all hot-loaded, force): `qf.enabled` true to resume Quick Flip; `desk.min_roundtrip_pct` 0 turns the round-trip check off; `desk.blocked_pools` / `desk.blocked_creators` = `none` to unblock. Full undo: revert the commit and restore those backups, then restart only when idle and 3+ min after the last restart.
+
+**Restart:** desk stopped 3:29:42 PM CT and started at **3:29:43 PM CT** Dec 3 2026 (last restart was DECISION 154 at 2:25:38 PM CT). Idle except the six sell-frozen bags (#465, 466, 468, 469, 471, 478): no live order submitting, pending or exiting. Health: service active; all agent heartbeats on; no new traceback.

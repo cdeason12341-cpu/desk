@@ -606,6 +606,12 @@ SPECS += [
     # DECISION 154 (owner t861u / t865u): skip a Quick Flip buy when the same normalized name or symbol has an
     # open, sell-frozen, or losing Quick Flip trade in this many hours. 0 = off. Hot-loaded.
     _s("qf.name_guard_hours", 24.0, 0, 168, aliases=("qf name guard", "qf name guard hours"), fmt="{v:g}h"),
+    # DECISION 155 (owner t871u): desk-wide pre-buy guards for Wide Dip, Hot Dip and Quick Flip (buy_guard.py). Protected, hot-loaded.
+    # Blocked pool types / creator wallets: comma lists, "none" = empty. Round trip: buy-quote then sell-quote on Jupiter (not the GMGN gate); 0 = off.
+    _s("desk.blocked_pools", "fluxbeam", kind="str", aliases=("blocked pools", "block pools")),
+    _s("desk.blocked_creators", "9xktsfVwZqWfCFYusFpWvYZYU9MZJXfPaYqYco3ckZyg", kind="str", aliases=("blocked creators", "block creators")),
+    _s("desk.min_roundtrip_pct", 80.0, 0, 100, aliases=("min roundtrip", "roundtrip pct", "min round trip"), fmt="{v:g}%"),   # 0 = off
+    _s("desk.roundtrip_timeout_s", 3.0, 0.5, 10, aliases=("roundtrip timeout", "round trip timeout"), fmt="{v:g}s"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
@@ -641,6 +647,8 @@ PROTECTED |= {"f.max_detect_lag_s", "hd.max_detect_lag_s"}  # DECISION 145: dete
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.max_detect_lag_s", "hd.max_detect_lag_s"}
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138: every Quick Flip setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct", "qf.name_guard_hours"}            # DECISION 138 / 154: off switch and name guard picked up live
+PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
@@ -687,7 +695,8 @@ def resolve(name: str) -> Spec:
 
 OFF_ZERO = {"scanner.max_age_h", "scanner.min_market_cap_usd", "scanner.recheck_min_liq_usd",
             "scanner.recheck_min_mc_usd", "scanner.recheck_max_top10_pct", "scanner.recheck_max_h1_pct",
-            "scanner.young_priority_min", "scanner.surge_watch_max", "scanner.other_max_mc_usd"}   # 0 means off for these
+            "scanner.young_priority_min", "scanner.surge_watch_max", "scanner.other_max_mc_usd",
+            "desk.min_roundtrip_pct"}   # 0 means off for these
 
 
 def display(spec: Spec, v) -> str:
@@ -728,6 +737,18 @@ def parse_value(spec: Spec, raw) -> object:
                     raise SettingError("copy.wallet must be a Solana wallet address")
             if spec.key == "desk.rpc_url" and not r.startswith("https://"):
                 raise SettingError("rpc_url must start with https://")
+            if spec.key == "desk.blocked_pools":                                       # DECISION 155: "fluxbeam, other" or "none"
+                items = [x.strip().lower() for x in re.split(r"[,;\s]+", str(raw)) if x.strip()]
+                if any(not re.fullmatch(r"[a-z0-9:_-]{2,40}", x) for x in items):
+                    raise SettingError("desk.blocked_pools must be pool names like fluxbeam, or none")
+                return ",".join(x for x in items if x not in ("none", "off")) or "none"
+            if spec.key == "desk.blocked_creators":
+                import solana
+                items = [x.strip() for x in re.split(r"[,;\s]+", str(raw)) if x.strip()]
+                bad = [x for x in items if x.lower() not in ("none", "off") and not solana.is_pubkey(x)]
+                if bad:
+                    raise SettingError("desk.blocked_creators must be Solana wallet addresses, or none")
+                return ",".join(x for x in items if x.lower() not in ("none", "off")) or "none"
             if spec.key == "scanner.recheck_minutes":
                 return normalize_recheck_minutes(raw)
             if spec.key in ("a2.ticket_tiers", "f.ticket_tiers", "hd.ticket_tiers"):    # DECISION 111 / 126: "100,75,50"

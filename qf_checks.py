@@ -36,6 +36,7 @@ def rules_of(s) -> dict:
         "maxDetectLagS": float(g("qf.max_detect_lag_s") or 0),
         "maxTicketsNight": int(g("qf.max_tickets_night") or 0),
         "nameGuardHours": float(g("qf.name_guard_hours") or 0),
+        "minRoundtripPct": float(g("desk.min_roundtrip_pct") or 0),
         "enabled": bool(g("qf.enabled")), "mode": g("qf.mode") or "PAPER",
     }
 
@@ -175,14 +176,39 @@ def cur_of(c, r, now=None, px=None, mc=None, liq=None, sol_side=None, dts=None, 
             ng = _qg.name_guard_blocked(c.db, r.get("name"), r.get("symbol"), mint, now, hours)
     except Exception:
         ng = None
+    blk, rt = None, None
+    try:
+        import buy_guard as _bg
+        blk = _bg.block_reason(c.db, c.s, mint)
+        rt = (info.get("roundTrip") if isinstance(info.get("roundTrip"), dict) else None) or _bg.recall(mint, now)
+    except Exception:
+        blk, rt = None, None
     return {
-        "mint": mint, "name": r.get("name"), "symbol": r.get("symbol"),
+        "mint": mint, "name": r.get("name"), "symbol": r.get("symbol"), "blocked": blk, "roundTrip": rt,
         "mc": mc, "px": px, "liq": liq, "solSide": sol_side,
         "migratedAt": mig, "firstSeen": first, "decisionTs": dts, "now": now,
         "rebuy": rebuy, "rebuyLeftS": left, "held": held_why(c, mint),
         "nameGuard": ng, "slipPct": slip, "lagS": lag,
         "quoteAt": num(r.get("quote_at")),
     }
+
+
+def guard_rows(cur, s) -> list:
+    """DECISION 155: the blocked pool / creator row and the sell-quote round-trip row (desk gates, not coin entry rules)."""
+    import buy_guard as _bg
+    rows = []
+    why = cur.get("blocked")
+    need = _bg.blocklist_need_text(s)
+    if not _bg.blocked_pools(s) and not _bg.blocked_creators(s):
+        rows.append(_check("blocklist", "Blocked pool / creator", "off", need, True, kind="flag"))
+    else:
+        rows.append(_check("blocklist", "Blocked pool / creator", (why or "clear").replace("blocked by desk list: ", ""), need, why is None, kind="flag"))
+    mn = _bg.min_roundtrip_pct(s)
+    val, ok = _bg.roundtrip_row_value(cur.get("roundTrip"), mn)
+    need = "off" if mn <= 0 else f"selling back what the buy returns gives at least {mn:g}% of the buy-in (Jupiter quote)"
+    rows.append(_check("roundtrip", "Sell-quote round trip", val, need, ok, kind="flag",
+                       note=None if mn <= 0 else "checked right before each live buy; an unknown quote skips the buy"))
+    return rows
 
 
 def buy_checks(cur, s, desk=None) -> list:
@@ -338,6 +364,8 @@ def buy_checks(cur, s, desk=None) -> list:
         rows.append(_check("nameguard", "Name guard", ng_why, need_ng, False, kind="flag"))
     else:
         rows.append(_check("nameguard", "Name guard", "clear", need_ng, True, kind="flag"))
+
+    rows.extend(guard_rows(cur, s))
 
     held = cur.get("held")
     rows.append(_check("held", "Already in the wallet", held or "clear",

@@ -783,7 +783,7 @@ def test_scorecard_and_feed_export_checks_and_keep_old_fields(monkeypatch):
     assert x["mint"] == M and x["state"] == "signal (paper)" and x["mc"] and x["watchedMin"] == 60.0
     assert x["liq"] and "why" in x and "leftMin" in x and "liqEst" in x
     ids = [r["id"] for r in x["checks"]]
-    assert ids == ["mc", "liq", "top10", "bundles", "rise", "pull", "breakout", "vol", "up", "cooldown", "slots", "kill"]
+    assert ids == ["mc", "liq", "top10", "bundles", "rise", "pull", "breakout", "vol", "up", "cooldown", "blocklist", "roundtrip", "slots", "kill"]
     by = {r["id"]: r for r in x["checks"]}
     assert by["mc"]["pass"] is True and by["rise"]["pass"] is True and by["breakout"]["pass"] is True
     assert by["vol"]["pass"] is True and by["pull"]["pass"] is True and by["up"]["pass"] is True

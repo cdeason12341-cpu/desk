@@ -170,6 +170,13 @@ class QuickFlip:
         if not self.live():
             self.row(r, dts, "off", "Quick Flip is off or not LIVE")
             return
+        import buy_guard as _bg                               # DECISION 155: blocked pool types / creator wallets, before any network call
+        why = _bg.block_reason(c.db, c.s, mint)
+        if why:
+            self.row(r, dts, "passed", why)
+            self.counts["passed"] += 1
+            self._log("blocked_list", mint, name, why)
+            return
         why = _f.shared_rebuy_blocked(c.db, mint, c.clock())
         if why:
             self.row(r, dts, "passed", why)
@@ -240,7 +247,7 @@ class QuickFlip:
             why = str((res or {}).get("reason") or st or "no result")[:200]
             self.row(r, dts, "passed", why, px, mc, liq, oid, info)
             self.counts["passed"] += 1
-            if not any(k in why for k in ("already open", "budget", "keeping $", "night ticket")):   # DECISION 147: no push for every cap refusal
+            if not any(k in why for k in ("already open", "budget", "keeping $", "night ticket", "blocked by desk list")):   # DECISION 147: no push for every cap refusal
                 await self.push(f"Quick Flip: passed {name}\n{why} · MC ${mc:,.0f}", mint)
 
     def spawn(self, r, dts):

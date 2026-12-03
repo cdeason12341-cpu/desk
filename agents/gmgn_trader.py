@@ -1391,6 +1391,14 @@ class GmgnTrader:
         why = _f.buy_block(c, I)
         if why:
             return {"status": "refused", "reason": why}
+        # DECISION 155 (owner t871u): blocked pool types / creator wallets (T868: Fluxbeam bait-ramp honeypots).
+        import buy_guard as _bg
+        why = _bg.block_reason(c.db, self.s, mint, pair=self._f_pair)
+        if why:
+            self._log("LIVE", mint, f"{I.label} blocked-list skip", name, why)
+            if info is not None:
+                info["blocked"] = why
+            return {"status": "refused", "reason": why, "blocked": True}
         gated = gmgn.GATE.buy_blocked()
         if gated:
             self._gate_log(mint, f"{I.label} buy skipped", name, gated)
@@ -1450,6 +1458,19 @@ class GmgnTrader:
         extra = {"a_kind": I.a_kind, "no_surge": 1, "f_info": json.dumps(info) if info else None}
         # DECISION 145: last check before the signed swap — pool_read may have eaten the lag budget.
         # Quick Flip's max_detect_lag_s default is 0 (off). Wide Dip / Hot Dip default 15s.
+        # DECISION 155: read-only Jupiter buy-quote then sell-quote of the same tokens; skip if the sell-back is under
+        # desk.min_roundtrip_pct of the buy-in, or if the quote is unknown (fail closed). Not the GMGN rate gate.
+        rt_min = _bg.min_roundtrip_pct(self.s)
+        if rt_min > 0:
+            rt = await _bg.roundtrip(mint, lamports, rt_min, _bg.roundtrip_timeout_s(self.s))
+            _bg.remember(mint, rt)
+            if info is not None:
+                info["roundTrip"] = {k: rt.get(k) for k in ("status", "pct", "min", "reason", "route", "impact_pct")}
+            why_rt = _bg.skip_reason(rt)
+            if why_rt:
+                self._log("LIVE", mint, f"{I.label} sell-quote skip", name, rt.get("status"), why_rt)
+                return {"status": "refused", "reason": why_rt, "roundtrip": rt.get("status")}
+            self._log("LIVE", mint, f"{I.label} sell-quote ok", name, f"{rt.get('pct')}%", f"min={rt_min:g}%")
         import sell_guard as _sg
         why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), s.get("f.max_detect_lag_s"))
         if why_lag:

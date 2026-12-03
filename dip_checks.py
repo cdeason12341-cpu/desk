@@ -226,6 +226,17 @@ def buy_checks(cur, P, desk=None) -> list:
         need_c = f"{cool:g}s {since}"
     rows.append(_check("cooldown", "Cooldown", val, need_c, ok, fill=fill, mark=100.0, kind="flag"))
 
+    if "blocked" in cur or "roundTrip" in cur or P.get("rt_min") is not None:        # DECISION 155: buy guards (strat_f passes both)
+        why = cur.get("blocked")
+        rows.append(_check("blocklist", "Blocked pool / creator", (why or "clear").replace("blocked by desk list: ", ""),
+                           P.get("block_need") or "not on the blocked pool / creator list", why is None, kind="flag"))
+        import buy_guard as _bg
+        mn = float(P.get("rt_min") or 0)
+        val, ok = _bg.roundtrip_row_value(cur.get("roundTrip"), mn)
+        need = "off" if mn <= 0 else f"selling back what the buy returns gives at least {mn:g}% of the buy-in (Jupiter quote)"
+        rows.append(_check("roundtrip", "Sell-quote round trip", val, need, ok, kind="flag",
+                           note=None if mn <= 0 else "checked right before each live buy; an unknown quote skips the buy"))
+
     if desk is not None:
         mx, n = int(desk["maxOpen"]), int(desk["open"])
         left_s = max(0, mx - n)

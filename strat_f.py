@@ -800,10 +800,18 @@ class StratF:
         left = self._entry_left(c["mint"], now)
         atr = (feat.get("atr") if feat.get("atr") is not None else c.get("atr")) if P.get("atr_min") else None   # ATR row: Hot Dip only
         vol_text = "no new 1m candles" if stale else None
+        blk, rt = None, None
+        try:
+            import buy_guard as _bg                              # DECISION 155
+            blk = _bg.block_reason(self.c.db, self.c.s, c["mint"], pair=c.get("pair"))
+            rt = _bg.recall(c["mint"], now)
+        except Exception:
+            blk, rt = None, None
         return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
                 "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
                 "green": feat.get("green"), "volx": feat.get("volx"), "up": feat.get("up"),
-                "atr": atr, "coolLeftS": left if left > 0 else 0, "volText": vol_text}
+                "atr": atr, "coolLeftS": left if left > 0 else 0, "volText": vol_text,
+                "blocked": blk, "roundTrip": rt}
 
     def feed(self, now=None) -> list:
         """App scanner feed: every coin watched, state + reason, mc, liq, time watched,
@@ -815,6 +823,12 @@ class StratF:
             P["atr_min"] = ru["atrMin"]
         if not P.get("atr_min"):                              # DECISION 129: no ATR gate (Wide Dip) = no ATR row
             P.pop("atr_min", None)
+        try:
+            import buy_guard as _bg                              # DECISION 155: thresholds for the blocklist / round-trip rows
+            P["rt_min"] = _bg.min_roundtrip_pct(self.c.s)
+            P["block_need"] = _bg.blocklist_need_text(self.c.s)
+        except Exception:
+            pass
         desk = desk_gate(self.c, n_open=len(self.opens()), inst=self.I)
         out = []
         for c in self.watch.values():
