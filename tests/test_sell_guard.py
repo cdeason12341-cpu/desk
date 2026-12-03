@@ -159,3 +159,35 @@ def test_simulate_stuck_qf_loop_then_freeze():
     assert phase == "frozen"
     assert sg.already_frozen(repair)
     assert len(repair) <= sg.REPAIR_LOG_MAX
+
+
+def test_should_page_freeze_only_once():
+    """DECISION 148: page only the first time a position freezes; persist across restarts."""
+    fresh = {"repair": "", "frozen_alerted_at": None}
+    assert sg.should_page_freeze(fresh) is True
+    becoming = {"repair": "market_sell failed: no route", "frozen_alerted_at": None}
+    assert sg.should_page_freeze(becoming) is True
+    paged = {"repair": "sell_frozen", "frozen_alerted_at": 1700000000.0}
+    assert sg.should_page_freeze(paged) is False
+    assert sg.already_alerted(paged) is True
+    # pre-D148 bag already frozen, no stamp — do not page again on deploy/restart
+    pre = {"id": 465, "repair": "sell_frozen qf max hold", "frozen_alerted_at": None}
+    assert sg.should_page_freeze(pre) is False
+    assert sg.already_alerted(pre) is False
+    assert sg.already_alerted({"frozen_alerted_at": None}) is False
+    assert sg.already_alerted({"frozen_alerted_at": 0}) is False
+    assert sg.already_alerted({"frozen_alerted_at": ""}) is False
+    assert sg.already_alerted({}) is False
+    assert sg.already_alerted({"frozen_alerted_at": "nope"}) is False
+
+
+def test_freeze_alert_survives_restart_for_existing_bags():
+    """The five already-frozen Quick Flip bags must stay silent after a stamp, even if memory is empty."""
+    for oid in (465, 466, 468, 469, 471):
+        row = {"id": oid, "repair": "sell_frozen", "frozen_alerted_at": 1796320000.0}
+        assert sg.should_page_freeze(row) is False
+    # a brand-new freeze on a later order still pages once
+    assert sg.should_page_freeze({"id": 480, "repair": "", "frozen_alerted_at": None}) is True
+    # after the stamp is written, a "restart" (no in-memory set) still stays silent
+    after = {"id": 480, "repair": "sell_frozen", "frozen_alerted_at": 1796321000.0}
+    assert sg.should_page_freeze(after) is False

@@ -101,6 +101,8 @@ class DB:
                   ("gmgn_orders", "adapt_touched_15", "INTEGER"),
                   # DECISION 125: Strat F buy-time facts (signal, liquidity, txns, mint/freeze/LP, fill vs signal)
                   ("gmgn_orders", "f_info", "TEXT"),
+                  # DECISION 148: one-shot sell-frozen alert timestamp (survives restarts)
+                  ("gmgn_orders", "frozen_alerted_at", "REAL"),
                   ("strat_b_watch", "checks", "TEXT"), ("strat_b_watch", "eval_at", "REAL"), ("strat_b_watch", "evals", "INTEGER"),
                   ("strat_b_watch", "source", "TEXT"), ("strat_b_evals", "source", "TEXT"),
                   # Strategy B LIVE (DECISION 66): real GMGN orders share strat_b_orders, told apart by mode

@@ -1804,3 +1804,18 @@ Undo: set `qf.enabled` **false** (hot-loaded, force, owner-chat source) to stop 
 
 **Restart:** desk stopped, settings written, started at **12:47:02 PM CT** Dec 3 2026 (idle: only the 5 sell-frozen bags open; last restart was 10:02:31 AM CT). First Quick Flip buy 12:47:07 PM CT (Starknet Wolf, $10, TP +30
 **Restart:** desk stopped, settings written, started at **12:47:02 PM CT** Dec 3 2026 (idle: only the 5 sell-frozen bags open; last restart was 10:02:31 AM CT). First Quick Flip buy 12:47:07 PM CT (Starknet Wolf, $10, TP +30%). Startup also re-fired the D145 "sell frozen" alerts for the 5 stuck bags once; no sells were sent. Code commit f86f69c.
+
+## DECISION 148 — sell-frozen alert once per position (owner t830u, 2026-12-03)
+
+**Why.** Notifications were flooded with sell-frozen pages for the five stuck Quick Flip bags (#465 Termie, #466 dePad, #468 巴菲特, #469 TERMINUSCOIN, #471 ELON COIN). Root cause: `_note_sell_frozen` only remembered "already paged" in the in-memory set `_sell_frozen_alerted`. After every `desk.service` restart the set was empty, the trail / max-hold path called `safe_sell` / `desk_sell` on each still-open frozen bag, and the owner got five "Quick Flip: Desk: sell frozen on NAME" pushes (plus the Telegram backup and web push) again. This fired once per restart, not every loop tick: 15 pushes today, in three bursts (7:48 AM, 10:02 AM, and 12:47 PM CT) matching the D145 / D146 / D147 restarts. No other repeating frozen-bag alerts (no-route / "I'll retry") re-fired after those first failures on Dec 2; those paths are also gated now so they cannot start again.
+
+**Fix.** Persist `gmgn_orders.frozen_alerted_at` (DB migration). `_note_sell_frozen` stamps the column before paging and will not page again for that order, including after restarts. Bags already marked `sell_frozen` with no stamp (the pre-D148 five) are treated as already paged, so a deploy does not re-flood. The five existing bags were also stamped explicitly before this restart. Exit / sell-error / "pool empty" pushes on an already-frozen bag are suppressed. Trading is unchanged: the bags stay frozen and unsold; no sells were sent; no other settings changed.
+
+**Files.** `db.py` (column), `sell_guard.py` (`already_alerted` / `should_page_freeze`), `agents/gmgn_trader.py` (`_note_sell_frozen` and failed-sell alert guards), `tests/test_sell_guard.py`.
+
+**Tests.** `test_should_page_freeze_only_once`, `test_freeze_alert_survives_restart_for_existing_bags`, plus the existing sell_guard suite.
+
+Backups: `data/desk_pre_d148_20261203_1308.db`, `data/code_backup_pre_d148_20261203_1308.tgz` (excludes .secrets/.local).
+
+Undo: revert this commit (or restore the pre_d148 code tar) and restart only when idle, 3+ min after the last restart. The column can stay; it is unused by the old code. Do not unfreeze or sell the bags.
+

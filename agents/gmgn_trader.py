@@ -2297,7 +2297,8 @@ class GmgnTrader:
                                    first_fail_ts=first, now=now, max_n=max_n, max_s=max_s)
 
     async def _note_sell_frozen(self, o, reason):
-        """Stamp sell_frozen, page once, and stop automatic retries on this order."""
+        """Stamp sell_frozen, page once (persisted), and stop automatic retries on this order.
+        DECISION 148: alert only the first time a position becomes frozen, including after restarts."""
         import sell_guard as sg
         oid, o = o["id"], o
         cur = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,)) or o
@@ -2306,9 +2307,12 @@ class GmgnTrader:
         self._sell_frozen.add(oid)
         self._trail_retry[oid] = time.time() + 86400
         self._surge_retry[oid] = time.time() + 86400
-        if oid in self._sell_frozen_alerted:
-            return "frozen"
+        page = sg.should_page_freeze(cur) and oid not in self._sell_frozen_alerted
+        if not sg.already_alerted(cur):
+            self._upd(oid, frozen_alerted_at=time.time())
         self._sell_frozen_alerted.add(oid)
+        if not page:
+            return "frozen"
         label = sg.alert_label(cur.get("a_kind"))
         why = f"({reason})" if reason else ""
         await self.push(sg.freeze_alert(label, cur["name"], why), kind="gmgn_alert", mint=cur["mint"])
@@ -3180,6 +3184,10 @@ class GmgnTrader:
                 self._surge.pop(oid, None); return
             if res == "failed":
                 self._surge_retry[oid] = self._sell_retry_at(oid, now, SURGE_RETRY_S)
+                import sell_guard as sg
+                cur = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,)) or o
+                if oid in self._sell_frozen or sg.already_frozen(cur.get("repair") or "") or sg.already_alerted(cur):
+                    return  # DECISION 148: no repeating sell-error pages on a frozen bag
                 if not o["repair"] or "surge sell failed" not in (o["repair"] or ""):
                     self._upd(oid, repair=((self.c.db.one("SELECT repair FROM gmgn_orders WHERE id=?", (oid,)) or {}).get("repair") or "") + " surge sell failed")
                     await self.push(f"GMGN · ALERT {o['name']}: it surged and topped, but the market sell failed. "
@@ -3933,6 +3941,11 @@ class GmgnTrader:
                 return
             if res == "failed":
                 self._trail_retry[oid] = self._sell_retry_at(oid, now, TRAIL_RETRY_S)
+                import sell_guard as sg
+                cur = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,)) or o
+                if oid in self._sell_frozen or sg.already_frozen(cur.get("repair") or "") or sg.already_alerted(cur):
+                    return  # DECISION 148: no repeating sell-error / no-route pages on a frozen bag
+                o = cur
                 if o.get("a_kind") == "qf" and oid in self._no_route:        # DECISION 139: say so, once per order
                     if " qf noroute alerted" not in (o["repair"] or ""):
                         self._upd(oid, repair=((self.c.db.one("SELECT repair FROM gmgn_orders WHERE id=?", (oid,)) or {}).get("repair") or "")

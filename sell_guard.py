@@ -7,6 +7,7 @@
    then freeze further automatic sells on that mint and page a human. Repair notes stay short.
    A pre-existing runaway repair log (the still-open Quick Flip loops) is frozen immediately;
    it does not get a burst of "final" sells after a restart.
+   DECISION 148: the sell-frozen page is persisted per position and sent only once.
 """
 from __future__ import annotations
 import re
@@ -88,6 +89,28 @@ def failed_sell_count(repair) -> int:
 
 def already_frozen(repair) -> bool:
     return FROZEN_MARK in (repair or "")
+
+
+def already_alerted(row) -> bool:
+    """True if this position has already been paged for a sell-freeze (persisted, survives restarts)."""
+    try:
+        v = (row or {}).get("frozen_alerted_at")
+        return v is not None and v != "" and float(v) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def should_page_freeze(row) -> bool:
+    """Alert only the first time a position becomes frozen. Never again, including after a restart.
+
+    Bags already marked sell_frozen without a stamp (pre-DECISION 148) are treated as already paged
+    so a deploy or restart does not re-flood the owner.
+    """
+    if already_alerted(row):
+        return False
+    if already_frozen((row or {}).get("repair") or ""):
+        return False
+    return True
 
 
 def already_final(repair) -> bool:
