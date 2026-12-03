@@ -1706,3 +1706,11 @@ d. *No silent backoff:* when a Quick Flip sell fails with no-route / little-pool
 Tests: tests/test_qf_guard.py, tests/test_qf_d139.py (+ quick_flip / strat_f / hot_dip / fastprice / gmgn suites pass).
 Resume buys (owner decision): force `qf.enabled` true, source "owner-chat <id>" (hot-loaded, no restart).
 Undo: set `qf.enabled` false stays; revert commit, or restore `data/code_backup_pre_d139_*.tgz` and `data/desk_pre_d139_*.db`, then restart (only when no position needs the live exits).
+
+## DECISION 140 — Quick Flip MC roof $50k → $30k, then resume (owner t773u, Dec 2 2026 ~9:00 PM CT)
+Owner command (t773u): "Start it up with the fixes and the 30k." After D139's rug-protection (buys were left paused), the owner approved lowering the market-cap roof and turning buys back on.
+**Roof:** `qf.max_mc_usd` 50,000 → **30,000** (force, source owner-chat t773u). The $9,000 floor (`qf.min_mc_usd`) and the D139 SOL-side entry floor (`qf.min_sol_reserve_usd` = $2,000) are unchanged. Default in `QF_DEFAULTS` matches. This key is protected and not hot-loaded, so the running desk picks it up on restart.
+**Resume:** `qf.enabled` true (force, source owner-chat t773u, hot-loaded). D139 drain exit, live-price-only TP backup, and can't-sell alert stay on.
+**App:** the Quick Flip tab already prints the band from `strat_qf.json` (`qf.min_mc_usd`–`qf.max_mc_usd`); no web change.
+Research (T757 / t769 band sweep, $10, close/next-open and wick): a $9k–$30k roof cut rug-type losses vs $9k–$50k (touch: 0 rugs / 2 loss≥50% vs 3 / 10) with a higher $ per trade, both walk-forward halves green. Live 8-trade sample was much worse than the candle file; the $30k roof is a first cut, not a promise those rates hold live.
+Undo: set `qf.enabled` false (hot-loaded, no restart). To put the roof back: set `qf.max_mc_usd` 50000 (force) and restart, or revert this commit / restore `data/code_backup_pre_d140_*` + `data/desk_pre_d140_*`.

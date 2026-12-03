@@ -25,7 +25,7 @@ def test_settings_defaults_and_protected():
     s = c.s
     assert s["qf.enabled"] is False and s["qf.mode"] == "PAPER"          # off until the owner command
     assert (s["qf.trade_usd"], s["qf.max_open"], s["qf.budget_usd"], s["qf.loss_stop_usd"]) == (10, 5, 50, 50)
-    assert (s["qf.min_mc_usd"], s["qf.max_mc_usd"], s["qf.tp_pct"], s["qf.max_hold_min"], s["qf.delay_min"]) == (9000, 50000, 15, 10, 5)
+    assert (s["qf.min_mc_usd"], s["qf.max_mc_usd"], s["qf.tp_pct"], s["qf.max_hold_min"], s["qf.delay_min"]) == (9000, 30000, 15, 10, 5)
     assert s["qf.swap_slippage_pct"] == 5 and s["qf.backstop_pct"] == 95 and s["qf.stop_pct"] == 100
     for k in ("qf.enabled", "qf.mode", "qf.trade_usd", "qf.budget_usd", "qf.loss_stop_usd", "qf.max_open", "qf.min_mc_usd"):
         assert k in config.PROTECTED
@@ -171,5 +171,5 @@ def test_scorecard_separate_and_not_in_a(monkeypatch):
     _qf_live(c)
     d = QF.scorecard(c)
     assert d["name"] == "Quick Flip" and d["budgetUsd"] == 50 and d["tradeUsd"] == 10 and d["maxOpen"] == 5
-    assert "9,000" in d["entry"] and "50,000" in d["entry"] and "+15%" in d["exits"] and "10 min" in d["exits"]
+    assert "9,000" in d["entry"] and "30,000" in d["entry"] and "+15%" in d["exits"] and "10 min" in d["exits"]
     assert d["kill"]["limitUsd"] == 50

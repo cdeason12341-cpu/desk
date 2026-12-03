@@ -563,7 +563,7 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
 # DECISION 138 (owner t762s2649 / t763u): Quick Flip, LIVE. qf.* twins of the f.* keys (same engine path as Hot Dip) with its own numbers.
 QF_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 10.0, "ticket_tiers": "10", "min_trade_usd": 10.0,
                "liq_tiers": "0:10", "liq_pct_size": 0.0, "max_trade_usd": 10.0, "max_loss_usd": 0.0, "max_open": 5, "max_tickets_night": 300,
-               "live_wallet_share_pct": 100.0, "min_mc_usd": 9_000.0, "max_mc_usd": 50_000.0, "min_liq_usd": 0.0,
+               "live_wallet_share_pct": 100.0, "min_mc_usd": 9_000.0, "max_mc_usd": 30_000.0, "min_liq_usd": 0.0,
                "tp_pct": 15.0, "tp_backup_s": 4.0, "stop_pct": 100.0, "stop_confirm_s": 60, "backstop_pct": 95.0,
                "max_hold_min": 10.0, "max_signal_age_s": 120, "max_entry_slip_pct": 5.0, "swap_slippage_pct": 5,
                "prearm": False, "ws_detect": "off", "cooldown_s": 0, "cooldown_after_loss_only": False}

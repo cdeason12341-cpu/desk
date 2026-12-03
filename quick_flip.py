@@ -1,7 +1,7 @@
 """Quick Flip (DECISION 138, owner t762s2649 + t763u, Dec 2 2026): LIVE real-money fast flip of freshly migrated coins.
 
 Rule (T757 band result): buy every migrated coin at max(first_seen, migration + 5 min) when its market cap is
-$9k-$50k, $10 a ticket, nothing else filters the entry. Exit: resting GMGN take-profit +15% (the desk sells as a backup),
+$9k-$30k (DECISION 140), $10 a ticket, SOL-side reserve at least $2,000 (DECISION 139). Exit: resting GMGN take-profit +15% (the desk sells as a backup),
 or a market sell after 10 minutes held. No desk stop; GMGN gets a disaster backstop only (-95%, the widest it allows).
 
 All the money plumbing is the Wide Dip / Hot Dip path (GmgnTrader.f_buy with inst 'qf', a_kind 'qf'): GMGN rate gate, wallet
