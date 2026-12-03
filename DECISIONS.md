@@ -1766,3 +1766,16 @@ Code: new `sell_guard.py` (pure helpers) + tests in `tests/test_sell_guard.py` (
 
 Backups: `data/desk_pre_d145_20261203_0746.db`, `data/code_backup_pre_d145_20261203_0746.tgz` (excludes .secrets/.local).
 Undo: revert this commit, restore the pre_d145 DB only if you also need the pre-restart row state, then restart (only with no buy or sell in flight, 3+ min after the last restart). To leave the code and only loosen a cap: set `f.max_detect_lag_s` / `hd.max_detect_lag_s` to **0** (off) with force (hot-loaded); sell-retry keys are not protected.
+
+## DECISION 146 — Wide Dip and Hot Dip max ticket cap $200 → $100 (owner t815s2887, Dec 3 2026 10:02 AM CT)
+
+Owner approved (card t815s2887 "Yes, cap it at $100"). T815 research on the fuller 51-trade D144 sample: a $100 cap keeps the same or slightly more post-cut profit than $200 under harsh and good fills, and halves the worst day (one rug is −$100 instead of −$200).
+
+**Both strategies** (protected, not hot-loaded, force, source owner-chat t815s2887): `f.max_trade_usd` and `hd.max_trade_usd` **$200 → $100**. The sizer is unchanged: ticket = min($100, 0.1% × liq_est), whole cents, then whatever free SOL covers down to `*.min_trade_usd` $10 (skip below $10). `f.liq_pct_size` / `hd.liq_pct_size` stay **0.1**. No other settings changed (TP +12%, stop −45% after 60s, vol 2.3x, 4% entry guard, $100 daily kills, D141/D143 re-buy blocks, detect-lag 15s, Quick Flip still paused).
+
+App / heartbeat ticket text reads from the live settings (`0.1% of liq, max $100, min $10`); no web/ change. Examples: $80k liq → $80; $150k or $250k → $100 (cap).
+
+**Open positions at the change:** no Wide Dip or Hot Dip trade was open. The 5 stuck Quick Flip bags (Termie, dePad, 巴菲特, TERMINUSCOIN, ELON COIN, $10 each, sell_frozen since D145) stayed open and were not mid-sell. Restart required (these keys are protected and not in HOTLOAD_PROTECTED), done at **10:02:31 AM CT** after backups, more than 3 minutes after the 7:48:37 AM CT restart. The D145 sell-frozen alerts re-fired once on restart (in-memory "already paged" flag); no new sell was sent. config.py defaults still say $200; the live value is in the settings table.
+
+Backups: `data/desk_pre_d146_20261203_1001.db`, `data/code_backup_pre_d146_20261203_1001.tgz` (excludes .secrets/.local).
+Undo: set `f.max_trade_usd` and `hd.max_trade_usd` back to **200** (force, owner-chat source), then restart (only with no buy or sell in flight, 3+ min after the last restart). Or restore the pre_d146 backups and restart.
