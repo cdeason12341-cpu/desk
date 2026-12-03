@@ -2022,3 +2022,33 @@ Backups: `data/desk_pre_d157_20261203_1707.db` (integrity ok), `data/code_backup
 Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no restart). Full undo: revert the commit and restore those backups, then restart only when idle and 3+ min after the last restart.
 
 **Restart:** desk restarted at **5:07:59 PM CT** Dec 3 2026 (last restart was DECISION 156 at 4:59:59 PM CT; waited for MB-100's commit and restart first). Idle except the six sell-frozen Quick Flip bags (#465, 466, 468, 469, 471, 478, untouched); no live order submitting, pending or exiting. Health: service active, all agent heartbeats fresh, no new errors (only routine Gecko 429s). Setting read back `desk.near_ath_skip_pct`=10 (written with force, source owner-chat t890s3262, change_log #385). The Desk notice "Desk: Wide Dip and Hot Dip now skip buys within 10% of the all-time high" went out once (live push 1/1 + Telegram ok).
+
+## DECISION 158 — Shadow-buy logger and candidate dataset, research only (owner t894u, 2026-12-03)
+
+**Owner:** t894u ("Yeah start it"), approving the free parts of the outside review plan: a timing audit, shadow buys, and a dataset of skipped and rejected candidates. No paid data and no real-money actions.
+
+**What:** a new, separate systemd unit, `desk-shadow.service`, runs `shadow_logger.py`.
+- **Sources.** It tails these desk.db tables read-only (opened with `mode=ro` and `query_only`), from the rows present at its start onward: `strat_f_evals`, `strat_hd_evals`, `strat_f_signals`, `strat_hd_signals`, `strat_f_ws`, `strat_hd_ws` (rows other than "no signal"), `ypc_evals` and `skips`.
+- **Virtual positions.** Every Wide Dip, Hot Dip or Young Coin decision becomes a virtual position: bought, signal, refused, rejected (with the failing gate) or missed. Each is sampled at +0, 5, 15, 30, 60, 120, 180, 300, 600 and 1200 s.
+- **What each sample records:**
+  - pool price from the pool account over the public RPC, via `poolprice.py`, falling back to DexScreener for unsupported pools such as Fluxbeam
+  - return vs the signal price and vs our first read
+  - SOL-side and token-side reserves and liquidity in USD
+  - AMM impact of a $10 and a $100 buy
+  - a Jupiter lite-api buy+sell round trip at +5 s and +120 s, for priority candidates only (signals, refusals, missed, and Young Coin rows with liquidity)
+- **Storage.** It writes only `data/shadow.db` (tables `shadow_cands`, `shadow_samples` and `shadow_state`), so there is no lock contention with desk.db.
+
+**Safety:**
+- It places **no orders**. It has no GMGN calls, no wallet or keys, and doesn't import any trading module, only the pure-function `poolprice.py`.
+- **Rate budgets:**
+  - RPC: at most 40 calls/min, at least 1 s apart, batched `getMultipleAccounts`, with a 20 s backoff on 429
+  - Jupiter: at most 6 calls/min, so the desk's own 50/min budget on the same IP is untouched, with a 5 min backoff on 429
+  - DexScreener: at most 20 calls/min
+- **Resource caps:** Nice=10, CPUQuota=15%, MemoryMax=150M, and at most 400 open virtual positions (rejected rows are capped first).
+- desk.service was **not** restarted or edited for this.
+
+**Dataset:** `scripts/shadow_export.py` (read-only) writes `data/shadow_export/candidates.csv` and `samples.csv`.
+- `candidates.csv` has one row per decision since each table began. Each row carries the observation time `obs_ts`, the data-availability time `data_ts` (bar close for candle strategies, signal time for Young Coin), the logger's `seen_ts`, the failing gate, features, the linked live-order P&L, and the shadow outcomes.
+- On the box, `/workspace/stopbt/t894/export_dataset.sh` pulls both CSVs to `/workspace/stopbt/t894/dataset/`.
+
+**Undo:** `systemctl disable --now desk-shadow`. This doesn't affect trading.
