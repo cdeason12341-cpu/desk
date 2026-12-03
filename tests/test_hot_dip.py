@@ -45,6 +45,7 @@ def test_hd_settings_own_defaults_protected_hotload():
     assert s["hd.tp_pct"] == 12 and s["hd.stop_pct"] == 40 and s["hd.stop_confirm_s"] == 60 and s["hd.backstop_pct"] == 60
     assert s["hd.max_hold_min"] == 120 and s["hd.max_open"] == 3 and s["hd.cooldown_s"] == 3600 and s["hd.max_loss_usd"] == 100
     assert s["hd.ticket_tiers"] == "100,40" and s["hd.min_trade_usd"] == 10 and s["hd.max_entry_slip_pct"] == 4
+    assert s["hd.liq_pct_size"] == 0.1 and s["hd.max_trade_usd"] == 200 and s["hd.max_loss_usd"] == 100
     # Wide Dip untouched: its own floors, no ATR gate, the estimate
     assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000 and s["f.min_atr_pct"] == 0 and s["f.liq_source"] == "est"
     assert v["f.min_mc_usd"] == 300_000 and v["gmgn.mode"] == s["gmgn.mode"]           # the view maps f.* -> hd.* only
@@ -93,7 +94,7 @@ def test_hd_buy_live_rows_labels_and_strategy(monkeypatch):
     res = _hdbuy(t)
     assert res["status"] == "open" and res["order_id"] == 1
     o = _o(c)
-    assert o["a_kind"] == "hd" and o["mode"] == "LIVE" and o["size_usd"] == 100.0 and o["exits_phase"] is None
+    assert o["a_kind"] == "hd" and o["mode"] == "LIVE" and o["size_usd"] == 150.0 and o["exits_phase"] is None  # 0.1% of $150k
     conds = json.loads(o["conditions"])
     assert conds[0]["order_type"] == "profit_stop" and 12 < float(conds[0]["price_scale"]) < 15  # +12% net, fees on top (~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}
@@ -235,6 +236,7 @@ def test_hd_buy_checklist_uses_hot_dip_rules_atr_and_desk(monkeypatch):
     ru = card["rules"]
     assert ru["minMcUsd"] == 300_000 and ru["minLiqUsd"] == 100_000 and ru["atrMin"] == 7 and ru["maxOpen"] == 3
     assert card["desk"]["maxOpen"] == 3 and card["desk"]["killLimitUsd"] == 100
+    assert card["tiers"] == "0.1% of liq, max $200, min $10"
     row = [x for x in card["feed"] if x["mint"] == M][0]
     by = {r["id"]: r for r in row["checks"]}
     assert by["atr"]["needText"] == "at least 7%" and by["atr"]["pass"] is True

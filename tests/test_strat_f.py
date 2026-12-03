@@ -48,6 +48,7 @@ def test_settings_protected_and_hotload():
     c, *_ = _setup()
     s = c.s
     assert s["f.enabled"] is False and s["f.mode"] == "PAPER" and s["f.trade_usd"] == 100 and s["f.max_loss_usd"] == 100
+    assert s["f.liq_pct_size"] == 0.1 and s["f.max_trade_usd"] == 200 and s["f.min_trade_usd"] == 10
     assert s["f.max_open"] == 3 and s["f.tp_pct"] == 12 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 131: TP +12%
     assert s["f.stop_confirm_s"] == 60 and s["f.rise_pct"] == 15 and s["f.max_hold_min"] == 120
     assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 6 and s["f.prearm"] is True
@@ -137,7 +138,7 @@ def test_f_buy_live_resting_tp_and_backstop(monkeypatch):
     assert 12 < float(conds[0]["price_scale"]) < 15                 # +12% over the cost basis (fees on top, ~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}   # DECISION 127: -60% backstop
     assert json.loads(o["body"])["slippage"] == 6                   # the swap aborts past 6% (guard is 4%)
-    assert o["size_usd"] == 100.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05
+    assert o["size_usd"] == 150.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05   # DECISION 133: 0.1% of $150k liq
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
     assert any(h.startswith("Wide Dip: buying Cat") for h in heads) and any(h.startswith("Wide Dip: bought Cat") for h in heads)
     assert not any(h.startswith("GMGN · ") for h in heads)
@@ -320,7 +321,7 @@ def test_f_ticket_tiers_then_wallet_min10():
     c, *_ = _setup()
     s = c.s
     assert s["f.ticket_tiers"] == "100,60,40" and s["f.min_trade_usd"] == 10 and "f.ticket_tiers" in config.PROTECTED
-    assert gt.f_tiers(s) == [100.0, 60.0, 40.0] and SF._tiers(s) == "liq>=100k:$100 liq>=75k:$60 else:$40 min$10"
+    assert gt.f_tiers(s) == [100.0, 60.0, 40.0] and SF._tiers(s) == "0.1% of liq, max $200, min $10"
     sol = 200.0
     need = lambda usd: gt.buy_cost_lamports(s, int(math.floor(usd / sol * gt.LAMPORTS)))
     assert gt.pick_a2_size(s, need(100), sol, None, tiers=gt.f_tiers(s), low=10)[0] == 100
@@ -351,7 +352,7 @@ def test_f_buy_sizes_down_when_wallet_short(monkeypatch):
     t.sol_usd = su
     res = _fbuy(t)
     assert res["status"] == "open", res
-    assert _o(c)["size_usd"] == 40.0          # $100k+ liq ticket is $100; wallet covers $50 so it steps to $40
+    assert 10 <= _o(c)["size_usd"] <= 50      # 0.1% of $150k is $150; wallet covers $50 so it shrinks to ~$50
 
 
 
@@ -538,14 +539,20 @@ def test_phases_schedule_prearm_fire_then_next_tick(monkeypatch):
 
 
 def test_liquidity_tiered_ticket_and_wide_dip_defaults():
-    """DECISION 132 (owner t710u): $100 at liq >= $100k, $60 at $75-100k, $40 below; mc >= $1M, liq floor $50k; wallet cap, $10 min."""
+    """DECISION 133 (owner t717s2471): ticket = min($200, 0.1% of liq_est); leftover liq_tiers apply only when pct is 0."""
     import config
     from agents import gmgn_trader as gt
     c, *_ = _setup()
     s = c.s
     assert s["f.min_mc_usd"] == 1_000_000 and s["f.min_liq_usd"] == 50_000
+    assert s["f.liq_pct_size"] == 0.1 and s["f.max_trade_usd"] == 200
+    assert {"f.liq_pct_size", "f.max_trade_usd"} <= config.PROTECTED
+    for liq, want in ((80_000, 80), (150_000, 150), (250_000, 200), (199_999, 199.99), (10_000, 10), (9_000, 9), (None, 0), (0, 0)):
+        assert gt.f_ticket_for(s, liq) == want, (liq, gt.f_ticket_for(s, liq))
+    assert SF._tiers(s) == "0.1% of liq, max $200, min $10"
+    # leftover bands still work when the pct is turned off
+    s.set("f.liq_pct_size", 0, source="owner-chat t717s2471", force=True)
     assert s["f.liq_tiers"] == "100000:100,75000:60,0:40" and "f.liq_tiers" in config.PROTECTED
-    assert {"f.min_mc_usd", "f.min_liq_usd"} <= config.PROTECTED
     for liq, want in ((250_000, 100), (100_000, 100), (99_999, 60), (75_000, 60), (74_999, 40), (50_000, 40), (None, 40), (0, 40)):
         assert gt.f_ticket_for(s, liq) == want, liq
     sol = 100.0
@@ -568,7 +575,7 @@ def test_liquidity_tiered_ticket_and_wide_dip_defaults():
 
 
 def test_f_buy_uses_liquidity_tier_and_records_it(monkeypatch):
-    """A $85k-liquidity coin buys the $60 ticket; the order's f_info says which liquidity set the ticket."""
+    """A $85k-liquidity coin buys 0.1% = $85; the order's f_info records the liquidity that set the ticket."""
     monkeypatch.setattr(asyncio, "sleep", _yield)
     c, clock, t, fc, ch = _setup()
     _f_live(c)
@@ -576,7 +583,7 @@ def test_f_buy_uses_liquidity_tier_and_records_it(monkeypatch):
     assert r.get("status") != "refused", r
     row = c.db.one("SELECT size_usd, f_info FROM gmgn_orders WHERE a_kind='f' ORDER BY id DESC LIMIT 1")
     info = json.loads(row["f_info"])
-    assert abs(row["size_usd"] - 60) < 0.5 and info["liqTicket"] == 60 and info["sizeLiq"] == 85_000
+    assert abs(row["size_usd"] - 85) < 0.5 and info["liqTicket"] == 85 and info["sizeLiq"] == 85_000
 
 
 def test_wide_dip_name_everywhere_and_hot_dip_untouched():
@@ -705,3 +712,34 @@ def test_buy_checks_atr_gate_only_when_present():
     assert {r["id"]: r for r in SF.buy_checks(dict(cur, atr=3), P2)}["atr"]["pass"] is False
     miss = {r["id"]: r for r in SF.buy_checks(cur, P2)}
     assert miss["atr"]["pass"] is None and "not known" in miss["atr"]["value"]
+
+
+def test_liq_pct_ticket_function_and_text():
+    """DECISION 133: min($200, 0.1% of liq_est); skip under $10; app text; leftover tiers if pct is 0."""
+    from agents import gmgn_trader as gt
+    c, *_ = _setup()
+    s = c.s
+    assert gt.f_ticket_for(s, 80_000) == 80
+    assert gt.f_ticket_for(s, 150_000) == 150
+    assert gt.f_ticket_for(s, 250_000) == 200
+    assert gt.f_liq_size_text(s) == "0.1% of liq, max $200, min $10" == SF._tiers(s)
+    s.set("f.liq_pct_size", 0.2, source="owner-chat t717s2471", force=True)
+    s.set("f.max_trade_usd", 150, source="owner-chat t717s2471", force=True)
+    assert gt.f_ticket_for(s, 80_000) == 150 and gt.f_ticket_for(s, 40_000) == 80
+    assert "0.2% of liq, max $150, min $10" == SF._tiers(s)
+
+
+def test_liq_pct_ticket_uses_liq_est_not_dex(monkeypatch):
+    """Sizing uses the t716 / fss_bt estimate (info.liqEst), not DexScreener dex_liq, when both are present."""
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, ch = _setup()
+    _f_live(c)
+    info = {"sigPx": 3.0e-05, "liqEst": 80_000, "dexLiq": 250_000}
+    r = run(t.f_buy(M, "Cat", "CAT", 3.0e-05, 250_000, 2_000_000, info))
+    assert r.get("status") != "refused", r
+    row = c.db.one("SELECT size_usd, f_info FROM gmgn_orders WHERE a_kind='f' ORDER BY id DESC LIMIT 1")
+    got = json.loads(row["f_info"])
+    assert abs(row["size_usd"] - 80) < 0.5 and got["liqTicket"] == 80 and got["sizeLiq"] == 80_000
+    # below the $10 floor (liq_est $5k -> $5) the buy is skipped
+    r = run(t.f_buy("OTHERMINT", "Dog", "DOG", 3.0e-05, 250_000, 2_000_000, {"sigPx": 3.0e-05, "liqEst": 5_000}))
+    assert r["status"] == "refused" and ("minimum" in (r.get("reason") or "") or "too thin" in (r.get("reason") or ""))

@@ -19,7 +19,7 @@ Buy right after the bar closes (GmgnTrader.f_buy: gmgn_orders a_kind='f'), with 
 (profit_stop, 100%) and a -f.backstop_pct server-side loss_stop attached to the buy. The desk also sells:
 +f.tp_pct (backup, only if GMGN's take-profit hasn't filled after f.tp_backup_s), -f.stop_pct after the price has
 stayed below it for f.stop_confirm_s, and f.max_hold_min max hold.
-Limits: ticket by pool liquidity f.liq_tiers (DECISION 132: $100 at liq >= $100k, $60 at $75-100k, $40 below; then whatever the wallet covers down to f.min_trade_usd $10; f.ticket_tiers wallet steps), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
+Limits: ticket = min(f.max_trade_usd, f.liq_pct_size% of liq_est) (DECISION 133: 0.1% of the fss_bt / t716 estimate, capped at $200; then whatever the wallet covers down to f.min_trade_usd $10; skip below $10), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
 "Desk: Wide Dip kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
 tonight. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
@@ -422,9 +422,11 @@ async def kill_check(c, push=None, inst=None) -> str | None:
 
 
 def _tiers(s) -> str:
-    from agents.gmgn_trader import f_liq_text, f_liq_tiers, f_tiers, tiers_text
+    from agents.gmgn_trader import f_liq_text, f_liq_tiers, f_tiers, f_liq_pct, f_liq_size_text, tiers_text
+    if f_liq_pct(s) > 0:
+        return f_liq_size_text(s, s["f.min_trade_usd"])
     t = f_liq_tiers(s)
-    if len(t) == 1 and t[0][0] == 0:          # Hot Dip: a flat ticket, show the wallet steps ($100>$40>min$10)
+    if len(t) == 1 and t[0][0] == 0:          # leftover flat ladder (Hot Dip before DECISION 133)
         return tiers_text(f_tiers(s), s["f.min_trade_usd"])
     return f_liq_text(s, s["f.min_trade_usd"])
 
@@ -812,8 +814,11 @@ class StratF:
 
     def buy_info(self, c, sig) -> dict:
         """Cheap facts logged at buy time: DexScreener liquidity / txns, the auditor's mint, freeze and LP lock."""
+        # DECISION 133: liqEst is always the fss_bt estimate (the t716 sizing measure), even when the
+        # Hot Dip gate used DexScreener dex_liq. sig["liq"] stays the gate's measure.
         info = {"dexLiq": c.get("dex_liq"), "dexPx": c.get("dex_px"), "txns": c.get("txns"), "sigPx": sig["px"],
-                "mc": sig["mc"], "liqEst": sig["liq"], "barTs": sig["bar_ts"], "lagS": round(sig.get("lag") or 0, 1)}
+                "mc": sig["mc"], "liqEst": liq_est(c.get("liq0"), c.get("mc_from"), sig["mc"]),
+                "barTs": sig["bar_ts"], "lagS": round(sig.get("lag") or 0, 1)}
         try:
             a = self.c.db.one("SELECT json FROM audits WHERE mint=? ORDER BY ts DESC LIMIT 1", (c["mint"],))
             d = json.loads(a["json"]) if a and a.get("json") else {}

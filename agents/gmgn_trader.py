@@ -356,8 +356,30 @@ def f_liq_tiers(s) -> list:
     return [x for x in v if x[1] > 0] or [(0.0, float(s["f.trade_usd"]))]
 
 
+def f_liq_pct(s) -> float:
+    """DECISION 133: f.liq_pct_size as a percent (0.1 = 0.1% of liquidity). 0 = use f.liq_tiers."""
+    try:
+        return max(0.0, float(s["f.liq_pct_size"] or 0))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def f_max_trade(s) -> float:
+    try:
+        return max(0.0, float(s["f.max_trade_usd"] or 0))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
 def f_ticket_for(s, liq) -> float:
-    """The ticket the pool's liquidity earns; unknown liquidity gets the smallest ticket."""
+    """DECISION 133: min(max_trade_usd, liq_pct_size% of liq_est), whole cents, when the pct is on.
+    Unknown or zero liquidity yields 0 (the buy is skipped below min_trade_usd). When pct is 0, the
+    leftover f.liq_tiers bands apply and unknown liquidity gets the smallest band."""
+    pct, cap = f_liq_pct(s), f_max_trade(s)
+    if pct > 0 and cap > 0:
+        if not liq:
+            return 0.0
+        return math.floor(min(cap, pct / 100.0 * float(liq)) * 100 + 1e-9) / 100.0
     t = f_liq_tiers(s)
     if not liq:
         return min(b for _, b in t)
@@ -365,6 +387,12 @@ def f_ticket_for(s, liq) -> float:
         if float(liq) >= floor:
             return amt
     return t[-1][1]
+
+
+def f_liq_size_text(s, low=None) -> str:
+    """App / heartbeat ticket line, e.g. '0.1% of liq, max $200, min $10'."""
+    low = float(s["f.min_trade_usd"] if low is None else low)
+    return f"{f_liq_pct(s):g}% of liq, max ${f_max_trade(s):g}, min ${low:g}"
 
 
 def f_liq_text(s, low) -> str:
@@ -637,12 +665,24 @@ def mint_held_live(db, mint: str) -> str | None:
     return None
 
 
+def f_trade_cap(s, strategy=None) -> float:
+    """DECISION 133: per-trade cap is max_trade_usd when liq-proportional sizing is on, else trade_usd."""
+    if strategy == "HD":
+        pct = 0.0
+        try:
+            pct = float(s["hd.liq_pct_size"] or 0)
+        except (KeyError, TypeError, ValueError):
+            pass
+        return float(s["hd.max_trade_usd"] if pct > 0 else s["hd.trade_usd"])
+    pct = f_liq_pct(s)
+    return float(s["f.max_trade_usd"] if pct > 0 else s["f.trade_usd"])
+
+
 def check_caps(s, db, night, mode, size_usd, lamports, sol_usd, wallet_lamports, strategy: str | None = None) -> None:
     """Hard caps. Raises CapError with a plain reason. Called before the order row exists.
     strategy='A'|'B' (DECISION 71): that strategy's own open slots / night tickets, and its share of the wallet."""
-    cap = (a2_cap_usd(s) if strategy == "A2" else float(s["f.trade_usd"]) if strategy == "F"
-           else float(s["hd.trade_usd"]) if strategy == "HD"
-           else float(s["gmgn.cap_trade_usd"]))   # DECISION 111: A2.0 has its own top tier; DECISION 125: F its ticket
+    cap = (a2_cap_usd(s) if strategy == "A2" else f_trade_cap(s, strategy) if strategy in ("F", "HD")
+           else float(s["gmgn.cap_trade_usd"]))   # DECISION 111 / 125 / 133: F and Hot Dip cap is max_trade_usd when pct sizing is on
     if strategy is None:
         mx, tickets = int(s["gmgn.max_open"]), int(s["gmgn.max_tickets_night"])
     else:
@@ -1330,13 +1370,25 @@ class GmgnTrader:
                 why = f"price ran {info['preBuySlipPct']:.1f}% above the signal price (limit {lim:g}%): skipped"
                 self._log("LIVE", mint, f"{I.label} slippage skip", why, f"sig={sig_px:.10g}", f"pool={pool_px:.10g}")
                 return {"status": "refused", "reason": why, "slip": True}
-        # DECISION 127 (t680u): ticket by pool liquidity (dex_liq, else the signal's estimate), then whatever the wallet covers down to the minimum
-        size_liq = liq or (info or {}).get("dexLiq") or (info or {}).get("liqEst")
+        # DECISION 133: ticket = min(max_trade, pct of liq_est) — the t716 backtest measure, not DexScreener dex_liq.
+        # Then whatever free SOL covers, down to f.min_trade_usd ($10); skip below that. No leftover $100/$60/$40 steps.
+        size_liq = (info or {}).get("liqEst")
+        if not size_liq:
+            size_liq = liq or (info or {}).get("dexLiq")
         top = f_ticket_for(s, size_liq)
         if info is not None:
             info["sizeLiq"], info["liqTicket"] = size_liq, top
+        low = float(s["f.min_trade_usd"])
+        if f_liq_pct(s) > 0 and top < low:
+            why = f"ticket ${top:,.2f} is under the ${low:,.2f} minimum"
+            self._refuse(mint, name, "LIVE", 0, f"{I.label}: {why}")
+            return {"status": "refused", "reason": why}
+        if f_liq_pct(s) > 0:
+            steps = [top]
+        else:
+            steps = [top] + [x for x in f_tiers(s) if x < top]
         size, lamports, why = pick_a2_size(s, strategy_free_lamports(s, c.db, I.strategy, wallet), sol_usd, self.pool_cap_usd(liq),
-                                           tiers=[top] + [x for x in f_tiers(s) if x < top], low=float(s["f.min_trade_usd"]))
+                                           tiers=steps, low=low)
         if size is None:
             self._refuse(mint, name, "LIVE", 0, f"{I.label}: {why}")
             return {"status": "refused", "reason": why}

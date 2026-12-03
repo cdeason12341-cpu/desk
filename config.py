@@ -473,7 +473,10 @@ SPECS: list[Spec] = [
     _s("f.trade_usd", 100.0, 1, 10000, aliases=("f size", "f ticket"), fmt="${v:,.2f}"),  # DECISION 132
     _s("f.ticket_tiers", "100,60,40", kind="str", aliases=("f tiers", "f ticket tiers")),         # DECISION 132: wallet steps under the liq ticket
     _s("f.min_trade_usd", 10.0, 1, 1000, aliases=("f min ticket",), fmt="${v:,.2f}"),
-    # DECISION 132 (owner t710u): ticket by pool liquidity = $100 at liq >= $100k, $60 at $75-100k, $40 below
+    # DECISION 133 (owner t717s2471): ticket = min(max_trade_usd, liq_pct_size% of liq_est); 0 pct falls back to f.liq_tiers
+    _s("f.liq_pct_size", 0.1, 0, 10, aliases=("f liq pct", "f liq size pct"), fmt="{v:g}%"),
+    _s("f.max_trade_usd", 200.0, 0, 10000, aliases=("f max trade", "f max ticket"), fmt="${v:,.2f}"),
+    # DECISION 132 (owner t710u): leftover band tickets, used only when f.liq_pct_size is 0
     _s("f.liq_tiers", "100000:100,75000:60,0:40", kind="str", aliases=("f liq tiers", "f liquidity tiers")),
     _s("f.max_loss_usd", 100.0, 0, 10000, aliases=("f loss limit", "f max loss"), fmt="${v:,.2f}"),  # DECISION 132: $100 daily kill; 0 = off; 8 AM-8 AM CT
     _s("f.max_open", 3, 1, 20, aliases=("f max open",), fmt="{v}"),
@@ -533,9 +536,9 @@ SPECS: list[Spec] = [
 ]
 # DECISION 129 (owner t678u + t681u, Dec 2 2026): Hot Dip, a second Wide Dip engine in Strat A's old slot. Every f.* key
 # gets an hd.* twin with Hot Dip's own default (never Wide Dip's live values): mc $300k-$100M, DexScreener liquidity
-# $100k+, 30-bar ATR >= 7%, TP +12% (DECISION 131), the V1 stops, $100 > $40 > min $10 tickets, max 3 open, its own $100 daily kill (DECISION 132).
+# $100k+, 30-bar ATR >= 7%, TP +12% (DECISION 131), the V1 stops, ticket 0.1% of liq_est capped at $200 min $10 (DECISION 133), max 3 open, its own $100 daily kill (DECISION 132).
 HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 100.0, "ticket_tiers": "100,40", "min_trade_usd": 10.0,
-               "liq_tiers": "0:100", "max_loss_usd": 100.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
+               "liq_tiers": "0:100", "liq_pct_size": 0.1, "max_trade_usd": 200.0, "max_loss_usd": 100.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
                "watch_h": 6.0, "min_mc_usd": 300_000.0, "max_mc_usd": 100_000_000.0, "min_liq_usd": 100_000.0,
                "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
                "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 12.0,
@@ -578,6 +581,7 @@ HOTLOAD_PROTECTED = {"f.enabled"}   # DECISION 125: protected, but the running d
 PROTECTED |= {"f.min_atr_pct", "f.liq_source"}   # DECISION 129: entry gates are money settings too
 PROTECTED |= {"hd." + k[2:] for k in PROTECTED if k.startswith("f.")}   # DECISION 129: Hot Dip's twins are protected like Wide Dip's
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled"}                 # DECISION 129: Hot Dip off switch, picked up live
+PROTECTED |= {"f.liq_pct_size", "f.max_trade_usd", "hd.liq_pct_size", "hd.max_trade_usd"}  # DECISION 133: liq-proportional ticket
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
