@@ -1801,3 +1801,6 @@ Owner authorized (t828u "send quick fill live with the changes you think", t829u
 
 Backups: `data/desk_pre_d147_20261203_1246.db`, `data/code_backup_pre_d147_20261203_1246.tgz` (excludes .secrets/.local).
 Undo: set `qf.enabled` **false** (hot-loaded, force, owner-chat source) to stop new buys at once; open positions keep their exits. To restore the old Quick Flip numbers: `qf.min_mc_usd` 9000, `qf.max_mc_usd` 30000, `qf.tp_pct` 15, `qf.max_hold_min` 10, `qf.watch_max_min` 0 (force), then restart (only with no buy or sell in flight, 3+ min after the last restart). Code undo: revert this commit (or restore the pre_d147 code tar) and restart.
+
+**Restart:** desk stopped, settings written, started at **12:47:02 PM CT** Dec 3 2026 (idle: only the 5 sell-frozen bags open; last restart was 10:02:31 AM CT). First Quick Flip buy 12:47:07 PM CT (Starknet Wolf, $10, TP +30
+**Restart:** desk stopped, settings written, started at **12:47:02 PM CT** Dec 3 2026 (idle: only the 5 sell-frozen bags open; last restart was 10:02:31 AM CT). First Quick Flip buy 12:47:07 PM CT (Starknet Wolf, $10, TP +30%). Startup also re-fired the D145 "sell frozen" alerts for the 5 stuck bags once; no sells were sent. Code commit f86f69c.
