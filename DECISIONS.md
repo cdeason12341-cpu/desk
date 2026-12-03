@@ -1738,3 +1738,15 @@ Owner approved (card t788s2759): "Yes make the rebuy block shared across all str
 The hard gate is in `GmgnTrader._f_buy` (the path all three engines use). Wide Dip / Hot Dip also skip the coin in their signal path; Quick Flip records a "passed" before it spends a Dex/GMGN call. No new setting; the window is 24 hours in code (`SHARED_REBUY_S`). Quick Flip buys stay paused (`qf.enabled` false, D142).
 Tests: tests/test_shared_rebuy.py.
 Undo: revert this commit and restart (only when no sell or buy is in flight). Or restore `data/code_backup_pre_d143_*` + `data/desk_pre_d143_*` and restart the same way. Open positions keep their exits either way.
+
+## DECISION 144 — Wide Dip and Hot Dip: breakout volume 1.5x → 2.3x, desk stop −40% → −45% (owner t799u, Dec 2 2026 10:31 PM CT)
+Owner approved (t799u): "Ok make the change" — option #3 from the T792 backtest, at today's ticket size (not doubled).
+**Change (live settings, force, source owner-chat t799u; change_log ids 347-350, 10:31:20 PM CT):**
+- `f.vol_x` and `hd.vol_x` **1.5 → 2.3** (breakout candle volume vs the average of the bars in the 15-minute breakout window). Unprotected, hot-loaded.
+- `f.stop_pct` and `hd.stop_pct` **40 → 45** (desk stop, still confirmed over `stop_confirm_s` = 60s). Protected and not hot-loaded, so the desk was restarted at 10:31:34 PM CT with no buy or sell in flight.
+- Unchanged: TP +12%, GMGN backstop −60%, 120m max hold, 4% entry guard, ticket min($200, 0.1% of liq), max 3 open, $100 daily kill, D141/D143 re-buy blocks, Quick Flip.
+**Why (T792, /workspace/stopbt/T792_NOTES.md on the box):** joint Wide Dip + Hot Dip book, 5%/5% fills: before Nov 24 12:30 PM CT +$1.6/day, after +$18.1/day (baseline −$32.4 / +$0.3), n=38 (22 after), no trade losing 30%+ of its ticket, worst day −$28. With 2.5%/2.5% fills +$15.5 / +$27.9. Risks: fewer trades (~2.4/day vs 3.0); the 2.3x line sits just above two big losers (2.22x, 2.26x), so 2.0–2.2x would have earned much less; with 30s-late fills it was negative (−$9/day after the cut).
+**Live volume vs the backtest:** the backtest ratio = the signal bar's Gecko 1m volume / the mean volume of the bars in the 15-minute breakout window (same as `signal_at`). Live with `ws_detect=live`: on a calibrated pool the ws bar volume is divided by rho and cut by `ws_vol_margin_pct` (25%) before the 2.3x check, so it passes outright only at ~3.07x of the estimated volume; bars that pass only without the cut go to Gecko confirmation, and uncalibrated pools use Gecko's own volume — the backtest definition.
+**Open position at the change:** Hot Dip Santa Claudia (#472, $163.35, about −27%) stayed open; its desk stop now reads `hd.stop_pct` live, so it uses −45% after 60s. Its GMGN −60% backstop is unchanged.
+Backups: `data/desk_pre_d144_20261202_2231.db`, `data/code_backup_pre_d144_20261202_2231.tgz` (excludes .secrets/.local).
+Undo: set `f.vol_x`/`hd.vol_x` back to **1.5** and `f.stop_pct`/`hd.stop_pct` back to **40** (force, owner-chat source), then restart for the stop (only with no buy or sell in flight, 3+ min after the last restart).
