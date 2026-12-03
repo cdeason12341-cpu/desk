@@ -18,13 +18,16 @@ pool's 1-minute candles from GeckoTerminal (the same candles the backtest used),
     When f.cooldown_after_loss_only is on (DECISION 136): the 1h cooldown starts only after a losing
     exit (stop, backstop, max-hold at a loss, or any close with negative realized P&L). After a
     take-profit (or any profitable close) the coin can be re-bought on the next signal, immediately.
+  * DECISION 143: a shared 24h per-mint re-buy block across Wide Dip, Hot Dip and Quick Flip. Once any
+    of those engines has a LIVE fill or close on a mint, none of them can buy it for 24 hours, measured
+    from the later of the last fill and the last close. The per-engine cooldown still applies on top.
 Buy right after the bar closes (GmgnTrader.f_buy: gmgn_orders a_kind='f'), with a resting GMGN take-profit
 (profit_stop, 100%) and a -f.backstop_pct server-side loss_stop attached to the buy. The desk also sells:
 +f.tp_pct (backup, only if GMGN's take-profit hasn't filled after f.tp_backup_s), -f.stop_pct after the price has
 stayed below it for f.stop_confirm_s, and f.max_hold_min max hold.
 Limits: ticket = min(f.max_trade_usd, f.liq_pct_size% of liq_est) (DECISION 133: 0.1% of the fss_bt / t716 estimate, capped at $200; then whatever the wallet covers down to f.min_trade_usd $10; skip below $10), f.max_open open, f.max_loss_usd realized net daily kill (8 AM-8 AM CT) with one
 "Desk: Wide Dip kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
-tonight. Never places FOMO orders. Never signs anything itself."""
+tonight, and (DECISION 143) never a mint Wide Dip, Hot Dip or Quick Flip filled or closed in the last 24h. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
 import asyncio, json, math, time
 from ctx import iso, make_logger
@@ -102,6 +105,48 @@ def inst_of(x) -> Inst:
     if isinstance(x, dict):
         x = x.get("a_kind")
     return INSTS.get(x or "f", F)
+
+
+# DECISION 143 (owner t788s2759): shared 24h re-buy block across Wide Dip, Hot Dip and Quick Flip.
+SHARED_REBUY_S = 86400
+SHARED_REBUY_KINDS = A_KINDS
+
+
+def shared_rebuy_event(db, mint) -> tuple | None:
+    """(ts, a_kind) of the latest LIVE fill or close on this mint across f/hd/qf, else None.
+    Refused, failed, and paper rows do not count. An open fill counts (the clock starts at the buy;
+    a later close moves it forward)."""
+    rows = db.rows(
+        "SELECT a_kind, filled_at, closed_at FROM gmgn_orders "
+        "WHERE mint=? AND mode='LIVE' AND a_kind IN ('f','hd','qf') AND status NOT IN ('refused','failed')",
+        (mint,))
+    best = None
+    for r in rows:
+        for k in ("closed_at", "filled_at"):
+            if r[k] is not None:
+                ts = float(r[k])
+                if best is None or ts > best[0]:
+                    best = (ts, r["a_kind"])
+    return best
+
+
+def shared_rebuy_left(db, mint, now, window_s=SHARED_REBUY_S) -> float:
+    ev = shared_rebuy_event(db, mint)
+    if ev is None:
+        return 0.0
+    return max(0.0, float(window_s) - (float(now) - ev[0]))
+
+
+def shared_rebuy_blocked(db, mint, now, window_s=SHARED_REBUY_S) -> str | None:
+    """Reason this mint cannot be bought by f/hd/qf, or None if the shared block is clear."""
+    ev = shared_rebuy_event(db, mint)
+    if ev is None:
+        return None
+    ts, kind = ev
+    if float(now) - ts >= float(window_s):
+        return None
+    label = INSTS.get(kind, F).label
+    return f"already traded by {label} in the last 24h"
 
 
 class View:
@@ -613,7 +658,7 @@ class StratF:
             return False
         if c.get("bp") is not None and c["bp"] > P["bp_max"]:
             return False
-        if self._cd_blocked(c["mint"], self.c.clock()):
+        if self._entry_blocked(c["mint"], self.c.clock()):
             return False
         return True
 
@@ -647,6 +692,13 @@ class StratF:
             return 0.0
         return max(0.0, float(self.s["f.cooldown_s"]) - (now - a))
 
+    def _entry_blocked(self, mint, now) -> bool:
+        """Per-engine cooldown or the DECISION 143 shared 24h re-buy block."""
+        return self._cd_blocked(mint, now) or bool(shared_rebuy_blocked(self.c.db, mint, now))
+
+    def _entry_left(self, mint, now) -> float:
+        return max(self._cd_left(mint, now), shared_rebuy_left(self.c.db, mint, now))
+
 
     def _far_why(self, c) -> str:
         P = params(self.s); mc = c.get("dex_mc")
@@ -662,6 +714,9 @@ class StratF:
             return f"top10 {c['top10']:.0f}%"
         if c.get("bp") is not None and c["bp"] > P["bp_max"]:
             return f"bundles {c['bp']:.0f}%"
+        why = shared_rebuy_blocked(self.c.db, c["mint"], self.c.clock())
+        if why:
+            return why
         if self._cd_blocked(c["mint"], self.c.clock()):
             return "cooldown after a losing exit" if P.get("cd_after_loss") else "cooldown after a signal"
         return f"{'liq' if P['liq_src'] == 'dex' and c.get('dex_liq') else 'est. liq'} ${liq_of(c, mc, P)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
@@ -677,7 +732,7 @@ class StratF:
 
         mc = c.get("dex_mc") if c.get("dex_mc") is not None else feat.get("mc")
         liq = liq_of(c, mc, P) if mc else feat.get("liq")       # DECISION 129: Hot Dip shows DexScreener liquidity
-        left = self._cd_left(c["mint"], now)
+        left = self._entry_left(c["mint"], now)
         atr = (feat.get("atr") if feat.get("atr") is not None else c.get("atr")) if P.get("atr_min") else None   # ATR row: Hot Dip only
         return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
                 "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
@@ -848,10 +903,13 @@ class StratF:
             self._ws_gecko_verdict(c, closed, i, P, sig, why)
             c["state"], c["why"] = ("signal", "breakout") if sig else (state_of(why), why_text(why, P))
             if sig:
-                self.last_sig[c["mint"]] = sig["tclose"]      # backtest: the cooldown starts at every signal
-                sig["lag"] = self.c.clock() - sig["tclose"]
-                sig["t_detect"] = time.time()
-                out = sig
+                if (block := shared_rebuy_blocked(self.c.db, c["mint"], now)):
+                    c["state"], c["why"] = "cooldown", block
+                else:
+                    self.last_sig[c["mint"]] = sig["tclose"]      # backtest: the cooldown starts at every signal
+                    sig["lag"] = self.c.clock() - sig["tclose"]
+                    sig["t_detect"] = time.time()
+                    out = sig
         self.last_eval[c["mint"]] = closed[-1][0]
         if out and out["lag"] > float(self.s["f.max_signal_age_s"]):
             self._signal_row(c, out, "stale", f"bar closed {out['lag']:.0f}s ago")
@@ -1100,6 +1158,11 @@ class StratF:
                 c["state"], c["why"] = "waiting for breakout", "armed, but the candle did not close above the 15m high"
                 self._log("early skip", c["mint"], c["name"], f"pool={px:.10g} hi={a['hi']:.10g} open={a['open']:.10g}")
                 continue
+            if self._entry_blocked(c["mint"], self.c.clock()):
+                why = shared_rebuy_blocked(self.c.db, c["mint"], self.c.clock()) or "cooldown"
+                c["state"], c["why"] = "cooldown", why
+                self._log("early skip", c["mint"], c["name"], why)
+                continue
             sig = dict(a["sig"], px=px, mc=px * (c.get("k_mc") or 0), tclose=end, bar_ts=a["bar_ts"], early=True,
                        lag=self.c.clock() - end, t_detect=time.time())
             self.last_sig[c["mint"]] = end
@@ -1188,7 +1251,7 @@ class StratF:
             return
         P = params(self.s)
         tclose = bar_ts + 60
-        if self._cd_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts or self._held(mint):
+        if self._entry_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts or self._held(mint):
             return
         if not wbar[6]:
             return                                            # no trade in the minute: cannot be a green breakout
@@ -1241,7 +1304,7 @@ class StratF:
             self.ws_n["confirmed"] += 1
             src = "ws+gecko"
         # re-check after the awaits: the Gecko path may have signalled this coin meanwhile
-        if self._cd_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts:
+        if self._entry_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts:
             return self._ws_row(c, bar_ts, row, src, 1, "", t_ws, "already decided by the Gecko path")
         sig.update(px=wbar[4], mc=wbar[4] * c["k_mc"], lag=self.c.clock() - tclose, t_detect=time.time(), early=True, src=src,
                    t_ws=t_ws)

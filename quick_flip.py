@@ -5,7 +5,7 @@ $9k-$30k (DECISION 140), $10 a ticket, SOL-side reserve at least $2,000 (DECISIO
 or a market sell after 10 minutes held. No desk stop; GMGN gets a disaster backstop only (-95%, the widest it allows).
 
 All the money plumbing is the Wide Dip / Hot Dip path (GmgnTrader.f_buy with inst 'qf', a_kind 'qf'): GMGN rate gate, wallet
-caps, already-held-by-another-strategy refusals, final slippage guard, on-chain fill. This module only decides WHEN to call it
+caps, already-held-by-another-strategy refusals, the DECISION 143 24h shared re-buy block, final slippage guard, on-chain fill. This module only decides WHEN to call it
 and enforces Quick Flip's own money limits:
   * $50 budget: at most qf.budget_usd of open cost (5 x $10) at once (check_caps, GmgnTrader);
   * loss stop: realized net P&L since the last re-enable at or below -qf.loss_stop_usd stops new buys until re-enabled
@@ -142,6 +142,11 @@ class QuickFlip:
             return
         if not self.live():
             self.row(r, dts, "off", "Quick Flip is off or not LIVE")
+            return
+        why = _f.shared_rebuy_blocked(c.db, mint, c.clock())
+        if why:
+            self.row(r, dts, "passed", why)
+            self.counts["passed"] += 1
             return
         g = getattr(c, "gmgn", None)
         if g is None:

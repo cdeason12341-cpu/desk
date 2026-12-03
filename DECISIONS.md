@@ -1731,3 +1731,10 @@ Owner t787u (9:19 PM CT), immediately after: "So dont start quick flip yet."
 **Pause:** `qf.enabled` **false** (force, source owner-chat t787u, hot-loaded at 9:20:24 PM CT, no restart). Stays off until the owner says otherwise. Open Quick Flip positions keep their exits.
 Unchanged: `qf.loss_stop_usd` $50, `qf.dip_reserve_usd` $200, `qf.trade_usd` $10, band $9,000–$30,000, D139 rug guards.
 Undo: set `qf.enabled` true (force, owner-chat, hot-loaded, no restart). Budget and max open are already back at $50 and 5.
+
+## DECISION 143 — Shared 24h re-buy block across Wide Dip, Hot Dip and Quick Flip (owner t788s2759, Dec 2 2026 ~9:22 PM CT)
+Owner approved (card t788s2759): "Yes make the rebuy block shared across all strategies." After DECISION 141, each of Wide Dip and Hot Dip had its own 24h per-mint cooldown, but one engine did not see the other's trades. Tonight Wide Dip sold Santa Claudia at 8:36:22 PM CT (after a losing re-buy), and Hot Dip bought the same mint at 9:08:03 PM CT.
+**Change:** a shared 24h per-mint block across Wide Dip (f), Hot Dip (hd) and Quick Flip (qf). Once any of those engines has a LIVE fill or close on a mint, none of them can buy that mint for 24 hours, measured from the later of the last fill and the last close. Refused, failed, and paper rows do not count. The existing per-engine cooldowns (f/hd.cooldown_s, cooldown_after_loss_only) stay in place and still apply on top. An already-open position is not sold or changed; another engine is still refused with "already held" while it is open, and with the shared 24h block after it closes.
+The hard gate is in `GmgnTrader._f_buy` (the path all three engines use). Wide Dip / Hot Dip also skip the coin in their signal path; Quick Flip records a "passed" before it spends a Dex/GMGN call. No new setting; the window is 24 hours in code (`SHARED_REBUY_S`). Quick Flip buys stay paused (`qf.enabled` false, D142).
+Tests: tests/test_shared_rebuy.py.
+Undo: revert this commit and restart (only when no sell or buy is in flight). Or restore `data/code_backup_pre_d143_*` + `data/desk_pre_d143_*` and restart the same way. Open positions keep their exits either way.

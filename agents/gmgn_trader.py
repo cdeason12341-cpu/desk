@@ -1368,6 +1368,9 @@ class GmgnTrader:
         ph = ",".join("?" * len(ACTIVE))
         if c.db.one(f"SELECT id FROM gmgn_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})", (mint, *ACTIVE)):
             return {"status": "refused", "reason": "already held in the wallet by another strategy"}
+        why = _f.shared_rebuy_blocked(c.db, mint, c.clock())
+        if why:
+            return {"status": "refused", "reason": why}
         if _b_live(c.db, f"SELECT id FROM strat_b_orders WHERE mode='LIVE' AND mint=? AND status IN ({ph})", (mint, *ACTIVE)):
             return {"status": "refused", "reason": "held by Strategy B"}
         if c.db.one("SELECT id FROM gmgn_orders WHERE mint=? AND night=? AND a_kind='a2' AND status NOT IN ('refused','failed')", (mint, c.night)):

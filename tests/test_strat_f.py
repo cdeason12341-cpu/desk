@@ -841,11 +841,12 @@ def test_cooldown_after_loss_only_feed_allows_next_bar_after_tp(monkeypatch):
     run(sf.tick())
     feed = sf.feed()
     by = {r["id"]: r for r in feed[0]["checks"]}
-    assert by["cooldown"]["pass"] is True
-    assert "losing exit" in by["cooldown"]["needText"]
+    # DECISION 143: a LIVE close starts the shared 24h block, even when the per-engine
+    # cooldown-after-loss-only flag would have allowed an immediate re-buy after a TP.
+    assert by["cooldown"]["pass"] is False
     assert sf._cd_blocked(M, clock.t) is False
-    # engine still records last_sig, but it must not start a 1h lock
-    assert sf.last_sig.get(M)
+    assert sf._entry_blocked(M, clock.t) is True
+    # per-engine cooldown still does not start from this TP (last_sig must not lock)
     assert sf._cd_anchor(M) is None
     # a fresh engine (restart) with a losing close an hour minus 1s ago is still blocked
     c.s.set("f.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
