@@ -104,6 +104,9 @@ class Desk:
         self.wsbars.add_listener(self.strat_f.on_ws_close)
         self.wsbars.add_listener(self.strat_hd.on_ws_close)
         self.ctx.strat_hd = self.strat_hd
+        from young_coin import YoungCoin                           # Young Coin (paper), DECISION 135: PAPER ONLY, no order path
+        self.young_coin = YoungCoin(self.ctx, log_files=log_files)
+        self.ctx.young_coin = self.young_coin
         from overrides import Overrides
         self.overrides = Overrides(self)
         from reentry import ReEntry
@@ -454,7 +457,7 @@ class Desk:
                 "strat_b_feed": self.strat_b_feed.loop, "gmgn_dip": self.dip.loop,
                 "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
-                "ws_bars": self.wsbars.loop}
+                "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop

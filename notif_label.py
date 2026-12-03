@@ -9,12 +9,14 @@ from __future__ import annotations
 import re
 
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
-LABELS = ("Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
+LABELS = ("Young Coin (paper)", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
 
 def who(kind: str, text: str) -> str:
     kind = kind or "info"
     first = (text or "").split("\n", 1)[0]
+    if kind == "young_paper" or first.startswith("Young Coin (paper) "):   # DECISION 135: paper only, never Strat A
+        return "Young Coin (paper)"
     if kind == "strat_b2" or first.startswith("Strat B2.0 "):   # DECISION 100
         return "Strat B2.0"
     if kind == "strat_a2" or first.startswith("Strat A2.0 "):   # DECISION 105

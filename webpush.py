@@ -237,6 +237,8 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
     # ---- DECISION 105: Strat A2.0 (PAPER), in B's old notification category
     if kind == "strat_f":                                # DECISION 125
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"f-{mint}" if mint else None, url="#/strf")
+    if kind == "young_paper":                            # DECISION 135: Young Coin (paper), milestone only
+        return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), "ypc", url="#/home")
     if kind == "strat_hd":                               # DECISION 129: Hot Dip (Strat A's tab)
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"hd-{mint}" if mint else None, url="#/strhd")
     if kind == "strat_a2":
