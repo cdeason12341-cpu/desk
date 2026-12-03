@@ -15,6 +15,9 @@ pool's 1-minute candles from GeckoTerminal (the same candles the backtest used),
   * a pullback of >= f.pull_pct from the prior f.brk_win_min-minute high, then a green close above that high on
     >= f.vol_x x the window's average volume, with >= f.buy_share of the last 5 bars' volume on up bars;
   * one signal per coin per f.cooldown_s (signals inside the cooldown are ignored, bought or not).
+    When f.cooldown_after_loss_only is on (DECISION 136): the 1h cooldown starts only after a losing
+    exit (stop, backstop, max-hold at a loss, or any close with negative realized P&L). After a
+    take-profit (or any profitable close) the coin can be re-bought on the next signal, immediately.
 Buy right after the bar closes (GmgnTrader.f_buy: gmgn_orders a_kind='f'), with a resting GMGN take-profit
 (profit_stop, 100%) and a -f.backstop_pct server-side loss_stop attached to the buy. The desk also sells:
 +f.tp_pct (backup, only if GMGN's take-profit hasn't filled after f.tp_backup_s), -f.stop_pct after the price has
@@ -157,6 +160,7 @@ def params(s) -> dict:
                 age_min=float(s["f.min_age_min"]), age_max=10 ** 9, valid_rise=float(s["f.rise_pct"]),
                 valid_win=int(s["f.rise_win_min"]), pull=float(s["f.pull_pct"]), brk_win=int(s["f.brk_win_min"]),
                 vol_x=float(s["f.vol_x"]), buy_share=float(s["f.buy_share"]), cooldown=float(s["f.cooldown_s"]),
+                cd_after_loss=bool(s["f.cooldown_after_loss_only"]),
                 atr_min=float(s["f.min_atr_pct"] or 0), liq_src=str(s["f.liq_source"] or "est"))
 
 
@@ -276,7 +280,9 @@ def why_text(why, P) -> str:
     if w.startswith("liq est "):
         return f"est. liquidity {w[8:]} under ${P['liq_min']/1e3:g}K"
     if w == "cooldown":
-        return "1 h cooldown after a signal"
+        hours = P["cooldown"] / 3600
+        unit = f"{hours:g} h" if hours >= 1 and abs(hours - round(hours)) < 1e-9 else f"{P['cooldown']/60:g} m"
+        return f"{unit} cooldown after a losing exit" if P.get("cd_after_loss") else f"{unit} cooldown after a signal"
     if w.startswith("atr "):
         return f"too calm: 1-minute range averages {w[4:]} over 30 min (needs {P.get('atr_min', 0):g}%)"
     return w
@@ -442,6 +448,20 @@ def _tiers(s) -> str:
     return f_liq_text(s, s["f.min_trade_usd"])
 
 
+
+def loss_exit(o) -> bool:
+    """True when a closed trade should start the per-coin cooldown (DECISION 136).
+    Any close with negative realized P&L counts; if P&L is missing, stop / backstop / floor / rug do too.
+    A take-profit or other profitable close does not."""
+    pnl = num(o.get("pnl_usd"))
+    if pnl is not None:
+        return pnl < 0
+    er = (o.get("exit_reason") or "").lower()
+    if "take profit" in er or er in ("tp", "trail", "desk trail"):
+        return False
+    return any(k in er for k in ("stop", "backstop", "floor", "honeypot", "rug"))
+
+
 # ---------------- the watcher
 class StratF:
     name = "strat_f"
@@ -457,7 +477,8 @@ class StratF:
         self.last_note = ""
         self.watch: dict = {}            # mint -> coin dict
         self.last_eval: dict = {}        # mint -> last evaluated bar ts
-        self.last_sig: dict = {}         # mint -> last signal close time (cooldown)
+        self.last_sig: dict = {}         # mint -> last signal close time (cooldown when flag is off)
+        self.last_exit: dict = {}        # mint -> (closed_at, is_loss); DECISION 136
         self.near = 0
         self.fetched = 0
         self.gecko_stamps: list = []
@@ -473,6 +494,7 @@ class StratF:
         self.first_signals: list = []
         self.ws_rows: dict = {}          # (mint, bar_ts) -> strat_*_ws row id (Gecko's verdict is added when it decides the bar)
         self.ws_n = {"eval": 0, "fired": 0, "shadow": 0, "no": 0, "fallback": 0, "confirm_timeout": 0, "confirmed": 0}
+        self._sync_last_exit()
         self.ws_last = ""
         self.shared = None                                    # set only while two engines share (a lone engine fetches as before)
         if share is not None:
@@ -585,12 +607,40 @@ class StratF:
             return False
         if c.get("bp") is not None and c["bp"] > P["bp_max"]:
             return False
-        if self.c.clock() - self.last_sig.get(c["mint"], -1e18) < P["cooldown"]:
+        if self._cd_blocked(c["mint"], self.c.clock()):
             return False
         return True
 
     def _held(self, mint) -> bool:
         return bool(self.c.db.one(f"SELECT id FROM gmgn_orders WHERE mint=? AND a_kind='{self.I.a_kind}' AND status IN ('submitting','pending','open','exiting')", (mint,)))
+
+    def _sync_last_exit(self):
+        """Each mint's latest closed trade for this engine, so cooldown-after-loss survives a restart."""
+        rows = self.c.db.rows(
+            "SELECT mint, closed_at, pnl_usd, exit_reason FROM gmgn_orders "
+            "WHERE a_kind=? AND status='closed' AND closed_at IS NOT NULL ORDER BY closed_at",
+            (self.I.a_kind,))
+        for r in rows:
+            self.last_exit[r["mint"]] = (float(r["closed_at"]), loss_exit(r))
+
+    def _cd_anchor(self, mint):
+        """Timestamp the per-coin cooldown is measured from, or None if the coin is not in cooldown."""
+        if self.s.get("f.cooldown_after_loss_only"):
+            ev = self.last_exit.get(mint)
+            return ev[0] if ev and ev[1] else None
+        t = self.last_sig.get(mint)
+        return None if t is None or t <= -1e17 else float(t)
+
+    def _cd_blocked(self, mint, now) -> bool:
+        a = self._cd_anchor(mint)
+        return bool(a is not None and now - a < float(self.s["f.cooldown_s"]))
+
+    def _cd_left(self, mint, now) -> float:
+        a = self._cd_anchor(mint)
+        if a is None:
+            return 0.0
+        return max(0.0, float(self.s["f.cooldown_s"]) - (now - a))
+
 
     def _far_why(self, c) -> str:
         P = params(self.s); mc = c.get("dex_mc")
@@ -606,8 +656,8 @@ class StratF:
             return f"top10 {c['top10']:.0f}%"
         if c.get("bp") is not None and c["bp"] > P["bp_max"]:
             return f"bundles {c['bp']:.0f}%"
-        if self.c.clock() - self.last_sig.get(c["mint"], -1e18) < P["cooldown"]:
-            return "cooldown after a signal"
+        if self._cd_blocked(c["mint"], self.c.clock()):
+            return "cooldown after a losing exit" if P.get("cd_after_loss") else "cooldown after a signal"
         return f"{'liq' if P['liq_src'] == 'dex' and c.get('dex_liq') else 'est. liq'} ${liq_of(c, mc, P)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
 
     def _cur_of(self, c, now, P) -> dict:
@@ -621,8 +671,7 @@ class StratF:
 
         mc = c.get("dex_mc") if c.get("dex_mc") is not None else feat.get("mc")
         liq = liq_of(c, mc, P) if mc else feat.get("liq")       # DECISION 129: Hot Dip shows DexScreener liquidity
-        last = self.last_sig.get(c["mint"])
-        left = (P["cooldown"] - (now - last)) if last is not None else 0
+        left = self._cd_left(c["mint"], now)
         atr = (feat.get("atr") if feat.get("atr") is not None else c.get("atr")) if P.get("atr_min") else None   # ATR row: Hot Dip only
         return {"mc": mc, "liq": liq, "top10": c.get("top10"), "bp": c.get("bp"),
                 "rise": pick("rise"), "pull": pick("pull"), "above": pick("above"),
@@ -780,7 +829,7 @@ class StratF:
         out = None
         start = len(closed) - 1 if last is None else next((j for j, b in enumerate(closed) if b[0] > last), len(closed))
         for i in range(start, len(closed)):
-            sig, why = signal_at(closed, i, P, c, self.last_sig.get(c["mint"], -1e18))
+            sig, why = signal_at(closed, i, P, c, self._cd_anchor(c["mint"]) or -1e18)
             e = self.early.get(c["mint"])
             if e and not sig and e["bar_ts"] == closed[i][0]:     # DECISION 127: the early buy's candle has closed: did it confirm?
                 sig2, why2 = signal_at(closed, i, P, c, -1e18)
@@ -922,6 +971,7 @@ class StratF:
     async def tick(self, now=None):
         now = now or self.c.clock()
         self._tick_min = int(self._wall() // 60)
+        self._sync_last_exit()
         self.refresh_watch(now)
         if not self.watch:
             self.near = 0
@@ -1014,7 +1064,7 @@ class StratF:
         elapsed = min(60.0, max(30.0, got - cur))
         part[5] = part[5] * 60.0 / elapsed                    # a full minute's volume at this pace
         test = bars[:-1] + [part]
-        sig, why = signal_at(test, len(test) - 1, P, c, self.last_sig.get(c["mint"], -1e18))
+        sig, why = signal_at(test, len(test) - 1, P, c, self._cd_anchor(c["mint"]) or -1e18)
         if sig:
             c["armed"] = {"bar_ts": cur, "hi": sig["hi"], "open": part[1], "sig": sig}
             self._log("armed", c["mint"], c["name"], f"hi={sig['hi']:.10g}", f"partial_close={part[4]:.10g}",
@@ -1132,7 +1182,7 @@ class StratF:
             return
         P = params(self.s)
         tclose = bar_ts + 60
-        if tclose - self.last_sig.get(mint, -1e18) < P["cooldown"] or (self.last_eval.get(mint) or -1e18) >= bar_ts or self._held(mint):
+        if self._cd_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts or self._held(mint):
             return
         if not wbar[6]:
             return                                            # no trade in the minute: cannot be a green breakout
@@ -1152,7 +1202,7 @@ class StratF:
             wb.unusable(why)
             self.ws_n["fallback"] += 1
             return self._ws_row(c, bar_ts, row, "fallback", 0, why, t_ws, "gecko path")
-        last = self.last_sig.get(mint, -1e18)
+        last = self._cd_anchor(mint) or -1e18
         cur = [bar_ts, wbar[1], wbar[2], wbar[3], wbar[4]]
         h0 = [b[:5] + [b[5] or 0.0] for b in hist]
         sig, why = signal_at(h0 + [cur + [1e30]], len(h0), P, c, last)          # price gates only
@@ -1185,7 +1235,7 @@ class StratF:
             self.ws_n["confirmed"] += 1
             src = "ws+gecko"
         # re-check after the awaits: the Gecko path may have signalled this coin meanwhile
-        if tclose - self.last_sig.get(mint, -1e18) < P["cooldown"] or (self.last_eval.get(mint) or -1e18) >= bar_ts:
+        if self._cd_blocked(mint, tclose) or (self.last_eval.get(mint) or -1e18) >= bar_ts:
             return self._ws_row(c, bar_ts, row, src, 1, "", t_ws, "already decided by the Gecko path")
         sig.update(px=wbar[4], mc=wbar[4] * c["k_mc"], lag=self.c.clock() - tclose, t_detect=time.time(), early=True, src=src,
                    t_ws=t_ws)
@@ -1222,7 +1272,7 @@ class StratF:
             if g is not None:
                 prior = [b for b in bars if b[0] < bar_ts]
                 test = prior + [cur + [g[5]]]
-                sig, why = signal_at(test, len(test) - 1, P, c, self.last_sig.get(c["mint"], -1e18))
+                sig, why = signal_at(test, len(test) - 1, P, c, self._cd_anchor(c["mint"]) or -1e18)
                 return sig, why, g[5]
             if self._wall() + WS_CONFIRM_GAP_S > deadline:
                 return None, "timeout", None

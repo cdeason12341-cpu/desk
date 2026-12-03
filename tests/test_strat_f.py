@@ -54,6 +54,10 @@ def test_settings_protected_and_hotload():
     assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 3 and s["f.prearm"] is True
     for k in ("f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"):
         assert k in config.PROTECTED
+    assert s["f.cooldown_after_loss_only"] is False and s["hd.cooldown_after_loss_only"] is False
+    assert s["f.cooldown_s"] == 3600 and s["hd.cooldown_s"] == 3600
+    for k in ("f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"):
+        assert k in config.PROTECTED and k in config.HOTLOAD_PROTECTED
     try:
         s.set("f.mode", "LIVE", source="x")
         assert False
@@ -743,3 +747,125 @@ def test_liq_pct_ticket_uses_liq_est_not_dex(monkeypatch):
     # below the $10 floor (liq_est $5k -> $5) the buy is skipped
     r = run(t.f_buy("OTHERMINT", "Dog", "DOG", 3.0e-05, 250_000, 2_000_000, {"sigPx": 3.0e-05, "liqEst": 5_000}))
     assert r["status"] == "refused" and ("minimum" in (r.get("reason") or "") or "too thin" in (r.get("reason") or ""))
+
+def _close_f(c, mint, pnl, reason, closed_at, a_kind="f"):
+    c.db.x(
+        "INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,size_usd,pnl_usd,exit_reason,closed_at,a_kind) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (closed_at - 60, c.night, "LIVE", mint, "Cat", "closed", 100, pnl, reason, closed_at, a_kind))
+
+
+def test_cooldown_after_loss_only_hotloads_and_is_protected():
+    c, *_ = _setup()
+    s = c.s
+    try:
+        s.set("f.cooldown_after_loss_only", True, source="x")
+        assert False
+    except config.SettingError:
+        pass
+    other = config.Settings(c.db)
+    other.set("f.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
+    other.set("hd.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
+    assert "f.cooldown_after_loss_only" in s.sync() and s["f.cooldown_after_loss_only"] is True
+    s.sync()
+    assert s["hd.cooldown_after_loss_only"] is True
+    other.set("f.cooldown_after_loss_only", "off", source="owner-chat t741u", force=True)
+    s.sync()
+    assert s["f.cooldown_after_loss_only"] is False
+
+
+def test_cooldown_after_loss_only_rebuy_after_tp_and_blocks_after_loss():
+    """DECISION 136: after a TP the coin can fire again immediately; after a losing exit the 1h cooldown applies."""
+    c, clock, *_ = _setup()
+    c.s.set("f.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
+    P = SF.params(c.s)
+    assert P["cd_after_loss"] is True
+    b = _bars()
+    sig, why = SF.signal_at(b, len(b) - 1, P, COIN)
+    assert sig and why == ""
+    # a recent signal would have blocked under the old rule; with the flag it does not
+    sig2, w2 = SF.signal_at(b, len(b) - 1, P, COIN, last_signal=b[-1][0] + 60)
+    # last_signal is still honoured by signal_at itself; the engine passes _cd_anchor instead, which is None here
+    assert sig2 is None and w2 == "cooldown"
+    sf = SF.StratF(c, log_files=False)
+    assert sf._cd_anchor(M) is None and sf._cd_blocked(M, clock.t) is False
+    # profitable take-profit: no cooldown
+    _close_f(c, M, 12.5, "server-side take profit", clock.t - 10)
+    sf._sync_last_exit()
+    assert sf.last_exit[M][1] is False
+    assert sf._cd_blocked(M, clock.t) is False
+    assert sf._cd_left(M, clock.t) == 0
+    # losing stop (later than the TP): 1h cooldown from closed_at
+    loss_at = clock.t - 5
+    _close_f(c, M, -40.0, "stop", loss_at)
+    sf._sync_last_exit()
+    assert sf.last_exit[M][1] is True and sf.last_exit[M][0] == loss_at
+    assert sf._cd_blocked(M, clock.t) is True
+    assert 3590 <= sf._cd_left(M, clock.t) <= 3600
+    assert sf._cd_blocked(M, loss_at + 3600 - 1) is True
+    assert sf._cd_blocked(M, loss_at + 3600) is False
+    # a later take-profit on the same mint clears the loss cooldown
+    _close_f(c, M, 8.0, "server-side take profit", clock.t)
+    sf._sync_last_exit()
+    assert sf.last_exit[M][1] is False
+    assert sf._cd_blocked(M, clock.t) is False
+    # max-hold at a loss counts; max-hold in profit does not
+    m2 = "LossMint1111111111111111111111111111111"
+    _close_f(c, m2, -3.2, "max hold", clock.t - 30)
+    sf._sync_last_exit()
+    assert sf._cd_blocked(m2, clock.t) is True
+    m3 = "WinMint11111111111111111111111111111111"
+    _close_f(c, m3, 2.0, "max hold", clock.t - 30)
+    sf._sync_last_exit()
+    assert sf._cd_blocked(m3, clock.t) is False
+    # missing P&L + stop still counts; missing P&L + take profit does not
+    m4 = "NoPnlStop111111111111111111111111111111"
+    _close_f(c, m4, None, "desk stop", clock.t - 30)
+    sf._sync_last_exit()
+    assert sf._cd_blocked(m4, clock.t) is True
+    m5 = "NoPnlTp11111111111111111111111111111111"
+    _close_f(c, m5, None, "server-side take profit", clock.t - 30)
+    sf._sync_last_exit()
+    assert sf._cd_blocked(m5, clock.t) is False
+    # a close loaded after a restart
+    sf2 = SF.StratF(c, log_files=False)
+    assert sf2._cd_blocked(M, clock.t) is False
+    assert sf2._cd_blocked(m2, clock.t) is True
+
+
+def test_cooldown_after_loss_only_feed_allows_next_bar_after_tp(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _yield)
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    c.s.set("f.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
+    _close_f(c, M, 9.0, "server-side take profit", clock.t - 30)
+    run(sf.tick())
+    feed = sf.feed()
+    by = {r["id"]: r for r in feed[0]["checks"]}
+    assert by["cooldown"]["pass"] is True
+    assert "losing exit" in by["cooldown"]["needText"]
+    assert sf._cd_blocked(M, clock.t) is False
+    # engine still records last_sig, but it must not start a 1h lock
+    assert sf.last_sig.get(M)
+    assert sf._cd_anchor(M) is None
+    # a fresh engine (restart) with a losing close an hour minus 1s ago is still blocked
+    c.s.set("f.cooldown_after_loss_only", True, source="owner-chat t741u", force=True)
+    m = "RestartMint111111111111111111111111111"
+    _close_f(c, m, -12.0, "backstop", clock.t - 3599)
+    sf3 = SF.StratF(c, log_files=False)
+    assert sf3._cd_blocked(m, clock.t) is True
+    assert "losing exit" in SF.why_text("cooldown", SF.params(c.s))
+
+
+def test_cooldown_after_loss_only_off_still_blocks_on_signal():
+    c, clock, *_ = _setup()
+    assert c.s["f.cooldown_after_loss_only"] is False
+    sf = SF.StratF(c, log_files=False)
+    sf.last_sig[M] = clock.t - 10
+    assert sf._cd_blocked(M, clock.t) is True
+    P = SF.params(c.s)
+    assert P["cd_after_loss"] is False
+    assert "after a signal" in SF.why_text("cooldown", P)
+    # checklist copy stays "since the last signal"
+    rows = SF.buy_checks(dict(mc=2_000_000, liq=180_000, coolLeftS=1800), P)
+    by = {r["id"]: r for r in rows}
+    assert "since the last signal" in by["cooldown"]["needText"]

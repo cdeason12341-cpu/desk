@@ -496,6 +496,7 @@ SPECS: list[Spec] = [
     _s("f.vol_x", 1.5, 0, 100, aliases=("f volume x",), fmt="{v:g}x"),
     _s("f.buy_share", 0.5, 0, 1, aliases=("f up share",), fmt="{v:g}"),
     _s("f.cooldown_s", 3600, 0, 86400, aliases=("f cooldown",), fmt="{v}s"),
+    _s("f.cooldown_after_loss_only", False, aliases=("f cooldown after loss", "f cooldown after loss only")),  # DECISION 136 (t741u): after a TP, re-enter immediately; 1h cooldown only after a losing exit
     _s("f.tp_pct", 12.0, 1, 1000, aliases=("f tp", "f take profit"), fmt="+{v:g}%"),  # DECISION 131 (t708u / t706s2417): +12%
     _s("f.tp_backup_s", 4.0, 0, 120, aliases=("f tp backup",), fmt="{v:g}s"),
     _s("f.stop_pct", 40.0, 1, 90, aliases=("f stop",), fmt="-{v:g}%", neg=True),
@@ -545,7 +546,7 @@ HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 100.0, "ticket_ti
                "liq_tiers": "0:100", "liq_pct_size": 0.1, "max_trade_usd": 200.0, "max_loss_usd": 100.0, "max_open": 3, "max_tickets_night": 40, "live_wallet_share_pct": 100.0,
                "watch_h": 6.0, "min_mc_usd": 300_000.0, "max_mc_usd": 100_000_000.0, "min_liq_usd": 100_000.0,
                "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
-               "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 12.0,
+               "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "cooldown_after_loss_only": False, "tp_pct": 12.0,
                "tp_backup_s": 4.0, "stop_pct": 40.0, "stop_confirm_s": 60, "backstop_pct": 60.0, "max_hold_min": 120.0,
                "gecko_rpm": 20, "max_signal_age_s": 90, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 3, "prearm": True,
                "min_atr_pct": 7.0, "liq_source": "dex"}
@@ -587,6 +588,8 @@ PROTECTED |= {"f.min_atr_pct", "f.liq_source"}   # DECISION 129: entry gates are
 PROTECTED |= {"hd." + k[2:] for k in PROTECTED if k.startswith("f.")}   # DECISION 129: Hot Dip's twins are protected like Wide Dip's
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled", "hd.ws_detect"}                 # DECISION 129: Hot Dip off switch, picked up live
 PROTECTED |= {"f.liq_pct_size", "f.max_trade_usd", "hd.liq_pct_size", "hd.max_trade_usd"}  # DECISION 133: liq-proportional ticket
+PROTECTED |= {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}  # DECISION 136: TP-only re-entry, owner t741u
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"f.cooldown_after_loss_only", "hd.cooldown_after_loss_only"}
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}

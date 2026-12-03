@@ -216,12 +216,13 @@ def buy_checks(cur, P, desk=None) -> list:
         just = cool and left >= cool - 120
         val = (("just signaled · " if just else "") + (f"{m:.0f} min until the next buy" if m >= 1 else "under 1 min left"))
         ok, fill = False, max(0.0, min(100.0, 100.0 * (1 - left / cool))) if cool else 0.0
+    since = "since the last losing exit" if P.get("cd_after_loss") else "since the last signal"
     if cool >= 3600 and cool % 3600 == 0:
-        need_c = f"{cool / 3600:g}h since the last signal"
+        need_c = f"{cool / 3600:g}h {since}"
     elif cool >= 60 and cool % 60 == 0:
-        need_c = f"{cool / 60:g}m since the last signal"
+        need_c = f"{cool / 60:g}m {since}"
     else:
-        need_c = f"{cool:g}s since the last signal"
+        need_c = f"{cool:g}s {since}"
     rows.append(_check("cooldown", "Cooldown", val, need_c, ok, fill=fill, mark=100.0, kind="flag"))
 
     if desk is not None:
