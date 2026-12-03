@@ -35,8 +35,19 @@ CREATE INDEX IF NOT EXISTS strat_f_signals_mint ON strat_f_signals(mint, ts);
 CREATE TABLE IF NOT EXISTS strat_f_evals(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT, bar_ts REAL,
   px REAL, mc REAL, liq_est REAL, dex_liq REAL, age_min REAL, rise_pct REAL, pull_pct REAL, above_hi_pct REAL, green INTEGER,
   vol_x REAL, up_share REAL, top10 REAL, bp REAL, ok INTEGER, why TEXT);
-CREATE INDEX IF NOT EXISTS strat_f_evals_ts ON strat_f_evals(ts);"""
+CREATE INDEX IF NOT EXISTS strat_f_evals_ts ON strat_f_evals(ts);
+CREATE TABLE IF NOT EXISTS strat_f_ws(id INTEGER PRIMARY KEY, ts REAL, night TEXT, mint TEXT, name TEXT, bar_ts REAL,
+  o REAL, h REAL, l REAL, c REAL, ws_vol REAL, n INTEGER, rho REAL, n_cal INTEGER, est_volx REAL, path TEXT, ws_ok INTEGER,
+  ws_why TEXT, detect_s REAL, action TEXT, gecko_ok INTEGER, gecko_why TEXT, gecko_px REAL, gecko_vol REAL, gecko_volx REAL,
+  gecko_ts REAL);
+CREATE INDEX IF NOT EXISTS strat_f_ws_mint ON strat_f_ws(mint, bar_ts);"""
 EVAL_KEEP_S = 21 * 86400
+WS_KEEP_S = 7 * 86400
+WS_WANT_MAX = 12                  # DECISION 134: near-window coins per engine handed to the ws candle builder
+WS_MAX_GAP_BARS = 3               # ws bars may fill at most this many minutes Gecko had not returned yet
+WS_CONT_PCT = 8.0                 # ws bar open vs Gecko's last close: further apart = something is off -> Gecko path
+WS_CONFIRM_GAP_S = 3.0            # Gecko re-asked this often while confirming volume (inside f.ws_confirm_s)
+WALLET_WARM_S = 15.0
 GECKO_GAP_S = 1.5                 # GeckoTerminal's free API 429s bursts from the droplet: space calls out
 GECKO_429_BACKOFF = (2.0, 4.0)    # retry a 429 twice inside the same minute
 TICK_OFFSET_S = 3.0               # DECISION 127: evaluate the closed candle 3 s after the minute (was 8 s)
@@ -460,6 +471,9 @@ class StratF:
         self._sleep = asyncio.sleep
         self._wall = clock or time.time
         self.first_signals: list = []
+        self.ws_rows: dict = {}          # (mint, bar_ts) -> strat_*_ws row id (Gecko's verdict is added when it decides the bar)
+        self.ws_n = {"eval": 0, "fired": 0, "shadow": 0, "no": 0, "fallback": 0, "confirm_timeout": 0, "confirmed": 0}
+        self.ws_last = ""
         self.shared = None                                    # set only while two engines share (a lone engine fetches as before)
         if share is not None:
             share.shared = share.shared or {"bars": {}, "inflight": {}}
@@ -491,8 +505,20 @@ class StratF:
                 + f" slip<={float(self.s['f.max_entry_slip_pct']):g}%(swap {float(self.s['f.swap_slippage_pct']):g}%)"
                 + f" prearm={'on' if self.s['f.prearm'] else 'off'}" + (f" {self.last_lag}" if self.last_lag else "")
                 + self._gate_note()
+                + self._ws_note()
                 + f" candles={self.fetched} g429={self.gecko_429}"
                 + (f" gecko_err={self.last_gecko_err[:40]}" if self.last_gecko_err else ""))
+
+    def ws_mode(self) -> str:
+        return str(self.s.get("f.ws_detect") or "off")
+
+    def _ws_note(self) -> str:
+        m = self.ws_mode()
+        if m == "off":
+            return " ws=off"
+        n = self.ws_n
+        return (f" ws={m} ws_eval={n['eval']} fired={n['fired']} shadow={n['shadow']} no={n['no']} fb={n['fallback']} "
+                f"confirm={n['confirmed']}/{n['confirm_timeout']}to" + (f" last={self.ws_last}" if self.ws_last else ""))
 
     def bg(self, coro):
         """Fire-and-forget (a Telegram send must never sit between a signal and the swap)."""
@@ -685,7 +711,7 @@ class StratF:
             await self._sleep(max(GECKO_GAP_S - gap, 60 - (now - self.gecko_stamps[0]) + 0.05 if len(self.gecko_stamps) >= rpm else 0, 0.05))
         self.gecko_stamps.append(self._wall())
 
-    async def gecko_bars(self, pool, bust=True) -> list:
+    async def gecko_bars(self, pool, bust=True, fresh=False) -> list:
         """DECISION 129: Wide Dip and Hot Dip share one fetch per pool: a fetch already in flight is awaited, and an answer
         fetched in this same minute less than SHARE_TTL_S ago is reused (both engines run their phases at the same seconds)."""
         sh = self.shared
@@ -693,10 +719,10 @@ class StratF:
             return await self._gecko_fetch(pool, bust)
         now = self._wall()
         hit = sh["bars"].get(pool)
-        if hit and int(hit[0] // 60) == int(now // 60) and now - hit[0] < SHARE_TTL_S:
+        if hit and not fresh and int(hit[0] // 60) == int(now // 60) and now - hit[0] < SHARE_TTL_S:
             return [b[:] for b in hit[1]]
         fut = sh["inflight"].get(pool)
-        if fut is not None and not fut.done():
+        if fut is not None and not fut.done() and not fresh:
             return [b[:] for b in await asyncio.shield(fut)]
         fut = asyncio.get_event_loop().create_future()
         sh["inflight"][pool] = fut
@@ -742,6 +768,7 @@ class StratF:
         bars = await self.gecko_bars(c["pool"])
         self.fetched += 1
         c["bars_seen"] = True
+        self._gecko_seen(c, bars)
         if bars:
             h = [x for x in (c.get("hist") or []) if x[0] > bars[-1][0] + 60]
             c["hist"] = [(b[0] + 60, b[4], b[2]) for b in bars if b[0] >= now - 75 * 60] + h
@@ -758,10 +785,12 @@ class StratF:
             if e and not sig and e["bar_ts"] == closed[i][0]:     # DECISION 127: the early buy's candle has closed: did it confirm?
                 sig2, why2 = signal_at(closed, i, P, c, -1e18)
                 self._confirm_early(c, e, sig2, why2)
+                self._ws_gecko_verdict(c, closed, i, P, sig2, why2)
                 why = why2
                 self._eval_row(c, closed, i, P, why2 or "confirmed (bought at the close)", bool(sig2))
                 continue
             self._eval_row(c, closed, i, P, why, bool(sig))
+            self._ws_gecko_verdict(c, closed, i, P, sig, why)
             c["state"], c["why"] = ("signal", "breakout") if sig else (state_of(why), why_text(why, P))
             if sig:
                 self.last_sig[c["mint"]] = sig["tclose"]      # backtest: the cooldown starts at every signal
@@ -799,6 +828,9 @@ class StratF:
         if now - getattr(self, "_pruned", 0) > 3600:
             self._pruned = now
             self.c.db.x(f"DELETE FROM {self.I.tbl}_evals WHERE ts<?", (now - EVAL_KEEP_S,))
+            self.c.db.x(f"DELETE FROM {self.I.tbl}_ws WHERE ts<?", (now - WS_KEEP_S,))
+            for k in [k for k in self.ws_rows if k[1] < now - 3600]:
+                self.ws_rows.pop(k, None)
 
     def _signal_row(self, c, sig, action, reason, oid=None, info=None):
         self.c.db.x(f"INSERT INTO {self.I.tbl}_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,age_min,rise_pct,pull_pct,hi,vol_x,up_share,"
@@ -844,9 +876,12 @@ class StratF:
             return self._signal_row(c, sig, "refused", "no GMGN client")
         info = self.buy_info(c, sig)
         info["early"] = bool(sig.get("early"))
-        info["t"] = {"tick": self._tick_t0 or None, "detect": sig.get("t_detect"), "act": time.time()}
+        if sig.get("src"):
+            info["src"] = sig["src"]                                  # DECISION 134: 'ws' (calibrated) | 'ws+gecko' (Gecko volume)
+        info["t"] = {"tick": (None if sig.get("src") else self._tick_t0) or None, "ws_close": sig.get("t_ws"),
+                     "detect": sig.get("t_detect"), "act": time.time()}
         res = await g.f_buy(c["mint"], c["name"], c.get("symbol"), c.get("dex_px") or sig["px"], c.get("dex_liq"), sig["mc"], info,
-                            inst=self.I.key)
+                            inst=self.I.key, pair=c.get("pair"))
         st = (res or {}).get("status")
         oid = (res or {}).get("order_id")
         if st in ("open", "pending"):
@@ -903,6 +938,7 @@ class StratF:
         self.prune(now)
         start = self._tick_t0 = self._wall()
         cands.sort(key=self._breakout_rank)                 # DECISION 127: closest to the 15m high first
+        self._ws_want(cands)
         for c in cands:
             ok, why = self.wants_bars(c, self.c.clock())
             if not ok:
@@ -1016,6 +1052,207 @@ class StratF:
             self._passed_push(c, sig)
             await self.act(c, sig)
 
+    # ---------------- DECISION 134: the websocket candle builder (wsbars.py)
+    def _wallet_warm(self):
+        """Keep GmgnTrader's cached wallet balance under 30 s old across the minute close, so the buy path doesn't spend a
+        GMGN round trip on it. One user_info call a minute at most (both engines share the cache)."""
+        g = getattr(self.c, "gmgn", None)
+        if g is None or not (self.enabled() and self.s["f.mode"] == "LIVE") or not self.near:
+            return
+        if g.bal_fresh(WALLET_WARM_S):
+            return
+        self.bg(g.wallet_lamports(fresh=True))
+
+    def _ws_want(self, cands):
+        wb = getattr(self.c, "wsbars", None)
+        if wb is None or self.ws_mode() == "off":
+            return
+        wb.want(self.I.key, [(c["mint"], c.get("pair")) for c in cands if c.get("pool") or c.get("pair")][:WS_WANT_MAX])
+
+    def _gecko_seen(self, c, bars, at=None):
+        """Every Gecko answer: keep it for the ws path's history and pair finished bars for the volume calibration."""
+        at = self._wall() if at is None else at
+        if bars:
+            c["gbars"] = (at, [b[:] for b in bars])
+        wb = getattr(self.c, "wsbars", None)
+        if wb is not None and bars:
+            try:
+                wb.calibrate(c["mint"], bars, at)
+            except Exception as e:
+                self.c.error(self.name, "ws calibrate", str(e)[:200])
+
+    def _ws_history(self, c, bar_ts, wb, rho, cur_open=None):
+        """Gecko's closed bars before bar_ts, plus ws bars for the (at most WS_MAX_GAP_BARS) minutes Gecko had not returned yet.
+        -> (bars, filled, why). A filled bar's volume is ws/rho, or None when uncalibrated."""
+        g = c.get("gbars")
+        if not g:
+            return None, 0, "no Gecko history yet"
+        at, gb = g
+        hist = [b[:] for b in gb if b[0] + 60 <= at - 1 and b[0] < bar_ts]
+        if not hist:
+            return None, 0, "no Gecko history yet"
+        filled = 0
+        ts = hist[-1][0] + 60
+        if (bar_ts - ts) / 60 > WS_MAX_GAP_BARS:
+            return None, int((bar_ts - ts) / 60), "Gecko history too old"
+        while ts < bar_ts:
+            filled += 1
+            w = wb.bar(c["mint"], ts)
+            if not w:
+                return None, filled, "history gap not covered by ws"
+            hist.append([ts, w[1], w[2], w[3], w[4], (w[5] / rho) if rho else None])
+            ts += 60
+        first = hist[len(hist) - filled] if filled else None
+        ref = hist[len(hist) - filled - 1][4]
+        o = first[1] if first else cur_open
+        if ref and o and abs(o / ref - 1) * 100 > WS_CONT_PCT:
+            return None, filled, f"ws open {100 * (o / ref - 1):+.1f}% off Gecko's last close"
+        return hist, filled, ""
+
+    async def on_ws_close(self, mint, bar_ts, wbar):
+        """The ws builder finished the minute starting bar_ts for mint (wbar = [ts, o, h, l, c, ws_vol, n]).
+        Volume rule (owner t726u: never buy on uncalibrated ws volume): price gates use the ws bar; the volume gates use
+          * calibrated pool (>= 4 ws/Gecko bar pairs agreeing within 2x): ws_vol / rho, cut by f.ws_vol_margin_pct; a bar
+            that passes only without the cut is ambiguous and goes to Gecko confirmation;
+          * otherwise Gecko's own volume for this bar, if Gecko returns it within f.ws_confirm_s of the close.
+        Anything unusable (ws stale/down, no pool spec, not subscribed for the whole bar, Gecko history gap) = no ws
+        decision: the Gecko path decides the bar exactly as before."""
+        try:
+            await self._on_ws_close(mint, bar_ts, wbar)
+        except Exception as e:
+            self.c.error(self.name, "ws close", f"{mint} {str(e)[:250]}")
+
+    async def _on_ws_close(self, mint, bar_ts, wbar):
+        mode = self.ws_mode()
+        if mode not in ("live", "shadow") or not self.enabled():
+            return
+        c = self.watch.get(mint)
+        wb = getattr(self.c, "wsbars", None)
+        if not c or wb is None or not c.get("k_mc") or not self._near(c):
+            return
+        P = params(self.s)
+        tclose = bar_ts + 60
+        if tclose - self.last_sig.get(mint, -1e18) < P["cooldown"] or (self.last_eval.get(mint) or -1e18) >= bar_ts or self._held(mint):
+            return
+        if not wbar[6]:
+            return                                            # no trade in the minute: cannot be a green breakout
+        t_ws = time.time()
+        self.ws_n["eval"] += 1
+        row = {"o": wbar[1], "h": wbar[2], "l": wbar[3], "c": wbar[4], "ws_vol": wbar[5], "n": wbar[6]}
+        ok, why = wb.usable(mint, bar_ts)
+        if not ok:
+            wb.unusable(why)
+            self.ws_n["fallback"] += 1
+            return self._ws_row(c, bar_ts, row, "fallback", 0, why, t_ws, "gecko path")
+        cal = wb.rho(mint)
+        rho = cal[0] if cal else None
+        row.update(rho=rho, n_cal=cal[1] if cal else len(wb.cal.get(mint) or []))
+        hist, filled, why = self._ws_history(c, bar_ts, wb, rho, wbar[1])
+        if hist is None:
+            wb.unusable(why)
+            self.ws_n["fallback"] += 1
+            return self._ws_row(c, bar_ts, row, "fallback", 0, why, t_ws, "gecko path")
+        last = self.last_sig.get(mint, -1e18)
+        cur = [bar_ts, wbar[1], wbar[2], wbar[3], wbar[4]]
+        h0 = [b[:5] + [b[5] or 0.0] for b in hist]
+        sig, why = signal_at(h0 + [cur + [1e30]], len(h0), P, c, last)          # price gates only
+        if not sig:
+            self.ws_n["no"] += 1
+            return self._ws_row(c, bar_ts, row, "price", 0, why, t_ws, "no signal")
+        src = None
+        if rho and all(b[5] is not None for b in hist):
+            margin = float(self.s.get("f.ws_vol_margin_pct") or 0) / 100
+            est = wbar[5] / rho
+            sig, why = signal_at(hist + [cur + [est * (1 - margin)]], len(hist), P, c, last)
+            row["est_volx"] = sig["volx"] if sig else None
+            if sig:
+                src = "ws"
+            else:
+                hi_sig, _w = signal_at(hist + [cur + [est * (1 + margin)]], len(hist), P, c, last)
+                if not hi_sig:
+                    self.ws_n["no"] += 1
+                    return self._ws_row(c, bar_ts, row, "calibrated", 0, why, t_ws, "no signal")
+        if src is None:                                       # uncalibrated or ambiguous: Gecko's volume decides
+            sig, why, gvol = await self._ws_confirm(c, bar_ts, cur, P)
+            row["gecko_vol"] = gvol
+            if sig is None and why == "timeout":
+                self.ws_n["confirm_timeout"] += 1
+                return self._ws_row(c, bar_ts, row, "confirm", 0, f"Gecko had no bar within {float(self.s['f.ws_confirm_s']):g}s",
+                                    t_ws, "gecko path")
+            if not sig:
+                self.ws_n["no"] += 1
+                return self._ws_row(c, bar_ts, row, "confirm", 0, why, t_ws, "no signal")
+            self.ws_n["confirmed"] += 1
+            src = "ws+gecko"
+        # re-check after the awaits: the Gecko path may have signalled this coin meanwhile
+        if tclose - self.last_sig.get(mint, -1e18) < P["cooldown"] or (self.last_eval.get(mint) or -1e18) >= bar_ts:
+            return self._ws_row(c, bar_ts, row, src, 1, "", t_ws, "already decided by the Gecko path")
+        sig.update(px=wbar[4], mc=wbar[4] * c["k_mc"], lag=self.c.clock() - tclose, t_detect=time.time(), early=True, src=src,
+                   t_ws=t_ws)
+        self.ws_last = f"{c['name'][:12]} {src} +{sig['lag']:.1f}s"
+        if mode == "shadow":
+            self.ws_n["shadow"] += 1
+            self._log("ws signal (shadow)", mint, c["name"], src, f"px={wbar[4]:.10g}", f"lag={sig['lag']:.1f}s")
+            return self._ws_row(c, bar_ts, row, src, 1, "", t_ws, "shadow: not bought")
+        self.ws_n["fired"] += 1
+        self.last_sig[mint] = tclose
+        self.early[mint] = {"bar_ts": bar_ts, "fired": time.time(), "src": src}
+        c["state"], c["why"] = "signal", "breakout (pool websocket candle)"
+        self._ws_row(c, bar_ts, row, src, 1, "", t_ws, "buy")
+        self._log("ws signal", mint, c["name"], src, f"px={wbar[4]:.10g}", f"rho={rho}", f"lag={sig['lag']:.1f}s")
+        self._passed_push(c, sig)
+        await self.act(c, sig)
+
+    async def _ws_confirm(self, c, bar_ts, cur, P):
+        """Ask Gecko (fresh, cache-busted, inside the shared rate gate) for the bar just closed until f.ws_confirm_s after the
+        close. -> (sig, why, gecko_vol) with ws prices + Gecko's volume, or (None, 'timeout', None)."""
+        wait = float(self.s.get("f.ws_confirm_s") or 0)
+        deadline = bar_ts + 60 + wait
+        if wait <= 0:
+            return None, "timeout", None
+        while True:
+            try:
+                bars = await self.gecko_bars(c["pool"], fresh=True)
+                self.fetched += 1
+                self._gecko_seen(c, bars)
+            except Exception as e:
+                self._log("ws confirm gecko", c["mint"], f"{type(e).__name__} {str(e)[:60]}")
+                bars = []
+            g = next((b for b in bars if b[0] == bar_ts), None)
+            if g is not None:
+                prior = [b for b in bars if b[0] < bar_ts]
+                test = prior + [cur + [g[5]]]
+                sig, why = signal_at(test, len(test) - 1, P, c, self.last_sig.get(c["mint"], -1e18))
+                return sig, why, g[5]
+            if self._wall() + WS_CONFIRM_GAP_S > deadline:
+                return None, "timeout", None
+            await self._sleep(WS_CONFIRM_GAP_S)
+
+    def _ws_row(self, c, bar_ts, row, path, ok, why, t_ws, action):
+        try:
+            cur = self.c.db.x(f"INSERT INTO {self.I.tbl}_ws(ts,night,mint,name,bar_ts,o,h,l,c,ws_vol,n,rho,n_cal,est_volx,path,ws_ok,"
+                              "ws_why,detect_s,action,gecko_vol) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (self.c.clock(), self.c.night, c["mint"], c["name"], bar_ts, row.get("o"), row.get("h"), row.get("l"),
+                               row.get("c"), row.get("ws_vol"), row.get("n"), row.get("rho"), row.get("n_cal"), row.get("est_volx"),
+                               path, int(ok), why or ("signal" if ok else ""), round(t_ws - (bar_ts + 60), 2), action, row.get("gecko_vol")))
+            rid = getattr(cur, "lastrowid", None)
+            if rid:
+                self.ws_rows[(c["mint"], bar_ts)] = rid
+        except Exception as e:
+            self.c.error(self.name, "ws row", str(e)[:200])
+
+    def _ws_gecko_verdict(self, c, bars, i, P, sig, why):
+        """Gecko decided bar i: add its verdict next to the ws one (shadow comparison)."""
+        rid = self.ws_rows.pop((c["mint"], bars[i][0]), None)
+        if not rid:
+            return
+        try:
+            f = features(bars, i, P, c)
+            self.c.db.x(f"UPDATE {self.I.tbl}_ws SET gecko_ok=?, gecko_why=?, gecko_px=?, gecko_vol=?, gecko_volx=?, gecko_ts=? WHERE id=?",
+                        (int(bool(sig)), why or "signal", bars[i][4], bars[i][5], f.get("volx"), self.c.clock(), rid))
+        except Exception as e:
+            self.c.error(self.name, "ws verdict", str(e)[:200])
+
     async def _announce_online(self):
         """One-shot 'Wide Dip online' push (meta f_online_announce), so the owner sees notifications work."""
         if not self.c.db.meta(f"{self.I.meta}_online_announce"):
@@ -1050,6 +1287,7 @@ class StratF:
         m = int(now // 60 * 60)
         if now < m + PREARM_AT_S + 5:
             await self._sleep_to(m + PREARM_AT_S)
+            self._wallet_warm()
             try:
                 await asyncio.wait_for(self.prearm(), max(1.0, m + 59.7 - self._wall()))
             except asyncio.TimeoutError:

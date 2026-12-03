@@ -51,7 +51,7 @@ def test_settings_protected_and_hotload():
     assert s["f.liq_pct_size"] == 0.1 and s["f.max_trade_usd"] == 200 and s["f.min_trade_usd"] == 10
     assert s["f.max_open"] == 3 and s["f.tp_pct"] == 12 and s["f.stop_pct"] == 40 and s["f.backstop_pct"] == 60     # DECISION 131: TP +12%
     assert s["f.stop_confirm_s"] == 60 and s["f.rise_pct"] == 15 and s["f.max_hold_min"] == 120
-    assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 6 and s["f.prearm"] is True
+    assert s["f.max_entry_slip_pct"] == 4 and s["f.swap_slippage_pct"] == 3 and s["f.prearm"] is True
     for k in ("f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"):
         assert k in config.PROTECTED
     try:
@@ -137,7 +137,7 @@ def test_f_buy_live_resting_tp_and_backstop(monkeypatch):
     assert conds[0]["order_type"] == "profit_stop" and conds[0]["sell_ratio"] == "100"
     assert 12 < float(conds[0]["price_scale"]) < 15                 # +12% over the cost basis (fees on top, ~13.5)
     assert conds[1] == {"order_type": "loss_stop", "side": "sell", "price_scale": "60", "sell_ratio": "100"}   # DECISION 127: -60% backstop
-    assert json.loads(o["body"])["slippage"] == 6                   # the swap aborts past 6% (guard is 4%)
+    assert json.loads(o["body"])["slippage"] == 3                   # DECISION 134: the swap aborts past 3% (was 6; guard is 4%)
     assert o["size_usd"] == 150.0 and json.loads(o["f_info"])["sigPx"] == 3.0e-05   # DECISION 133: 0.1% of $150k liq
     heads = [m["text"].split("\n")[0] for m in c.notifier.sent]
     assert any(h.startswith("Wide Dip: buying Cat") for h in heads) and any(h.startswith("Wide Dip: bought Cat") for h in heads)

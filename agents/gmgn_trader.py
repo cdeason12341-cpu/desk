@@ -1141,6 +1141,8 @@ class GmgnTrader:
         self.client = client
         self.lock = asyncio.Lock()
         self._pool_px: dict = {}           # DECISION 127: last on-chain pool price the pre-buy gate read, per mint
+        self._f_pair = None                # DECISION 134: the DexScreener pair of the Wide Dip / Hot Dip buy in flight
+        self._bgs: set = set()
         self._f_info = None
         self._sol = (0.0, None)          # (ts, usd)
         self._bal = (0.0, None)          # (ts, lamports)
@@ -1304,7 +1306,17 @@ class GmgnTrader:
         if inf is not None:
             inf.setdefault("t", {})[key] = round(time.time(), 3)
 
-    async def f_buy(self, mint, name, symbol, price, liq, mc=None, info=None, inst="f"):
+    def bal_fresh(self, max_age=30.0) -> bool:
+        """DECISION 134: the cached wallet balance is recent enough for a Wide Dip / Hot Dip buy (no fill/close since)."""
+        return self._bal[1] is not None and not self._bal_stale and time.time() - self._bal[0] < max_age
+
+    def bg(self, coro):
+        f = asyncio.ensure_future(coro)
+        self._bgs.add(f)
+        f.add_done_callback(self._bgs.discard)
+        return f
+
+    async def f_buy(self, mint, name, symbol, price, liq, mc=None, info=None, inst="f", pair=None):
         """inst 'f' = Wide Dip, 'hd' = Hot Dip (DECISION 129). Same lock: the two never buy at the same moment, so the
         held-coin check and the fresh wallet balance below always see the other engine's last buy."""
         I = f_inst(inst)
@@ -1312,6 +1324,7 @@ class GmgnTrader:
             self._f_ctx = mint
             self._f_kind = I.a_kind
             self._f_info = info
+            self._f_pair = pair
             self.fmark("buy_enter")
             try:
                 res = await self._f_buy(mint, name, symbol, price, liq, mc, info, I)
@@ -1326,6 +1339,7 @@ class GmgnTrader:
                 self._f_ctx = None
                 self._f_kind = None
                 self._f_info = None
+                self._f_pair = None
 
     async def _f_buy(self, mint, name, symbol, price, liq, mc, info, I=None):
         import strat_f as _f
@@ -1349,10 +1363,16 @@ class GmgnTrader:
         if gated:
             self._gate_log(mint, f"{I.label} buy skipped", name, gated)
             return {"status": "refused", "reason": gated}
-        # DECISION 127: the pool read, SOL price and fresh wallet balance run together (they were three round trips in a row)
+        # DECISION 127: the pool read, SOL price and wallet balance run together (they were three round trips in a row).
+        # DECISION 134: the wallet balance comes from the cache when < 30 s old (refreshed in the background by the engines;
+        # any fill or close marks it stale = a fresh read), and the pool read uses the ws price / cached pool spec.
         sol_task = asyncio.ensure_future(self.sol_usd())
-        wal_task = asyncio.ensure_future(self.wallet_lamports(fresh=True))
-        blocked = await self._dex_pool_gate(mint, name, price, mode="LIVE")
+        cached = self.bal_fresh(30.0)
+        wal_task = asyncio.ensure_future(self.wallet_lamports(fresh=not cached))
+        if info is not None:
+            info["walletCached"] = cached
+        blocked = await self._dex_pool_gate(mint, name, price, mode="LIVE", pair=self._f_pair, fast=True)
+        self.fmark("pool_read")
         sol_usd, wallet = await sol_task, await wal_task
         self.fmark("gate_done")
         if blocked:
@@ -1655,16 +1675,30 @@ class GmgnTrader:
         self._row(ts=self.c.clock(), night=self.c.night, mode=mode, mint=mint, name=name, status="refused", reason=reason, size_usd=size or 0)
         self._log(mode, mint, "refused", reason)
 
-    async def _dex_pool_gate(self, mint, name, dex_price, mode=None):
+    async def _dex_pool_gate(self, mint, name, dex_price, mode=None, pair=None, fast=False):
         """DECISION 86: skip a new buy when DexScreener is more than max_dex_pool_diff_pct off the on-chain pool.
-        If the pool can't be read, do not block. Never applied to already-open positions."""
+        If the pool can't be read, do not block. Never applied to already-open positions.
+        fast (DECISION 134, Wide Dip / Hot Dip): the pool price comes from the websocket bars (no network) or one read on the
+        cached pool spec; the old describe-the-pool read is only the fallback."""
         import fastprice as fp
         sol = None
         try:
             sol = await self.sol_usd()
         except Exception:
             sol = None
-        res = await fp.check_buy_dex_pool(self.c, mint, dex_price, sol_usd=sol)
+        res = None
+        if fast:
+            import wsbars as _wb
+            try:
+                px, src = await _wb.pool_usd(self.c, mint, pair=pair, sol_usd=sol)
+            except Exception:
+                px, src = None, "error"
+            if px:
+                res = self._gate_res(dex_price, px)
+                if self._f_info is not None:
+                    self._f_info["poolSrc"] = src
+        if res is None:
+            res = await fp.check_buy_dex_pool(self.c, mint, dex_price, sol_usd=sol, pair=pair)
         self._pool_px[mint] = (res.get("pool_usd"), time.time())     # DECISION 127: Wide Dip's slippage guard reuses this read
         if res.get("error") and res["error"] != "off":
             self._log(self.mode(), mint, "dex vs pool: no pool price, not blocking", res["error"],
@@ -1680,6 +1714,55 @@ class GmgnTrader:
         self._refuse(mint, name, mode or self.mode(), 0, why)
         await self.push(f"{self.prefix()}Skipped {name}: {why}", kind="gmgn_refused", mint=mint)
         return {"status": "refused", "reason": why}
+
+    def _gate_res(self, dex_price, pool):
+        """fastprice.check_buy_dex_pool's answer for a pool price read elsewhere (DECISION 134)."""
+        import fastprice as fp
+        try:
+            max_pct = float(self.s["gmgn.max_dex_pool_diff_pct"] or 0)
+        except Exception:
+            max_pct = 30.0
+        out = {"blocked": False, "reason": None, "dex_usd": dex_price, "pool_usd": pool, "diff_pct": None, "error": None, "max_pct": max_pct}
+        if max_pct <= 0:
+            out["error"] = "off"
+            return out
+        try:
+            dex = float(dex_price or 0)
+        except (TypeError, ValueError):
+            dex = 0.0
+        if dex <= 0:
+            out["error"] = "no dex price"
+            return out
+        diff = fp.dex_pool_diff_pct(dex, pool)
+        out["diff_pct"] = diff
+        if diff is not None and abs(diff) > max_pct + 1e-9:
+            out["blocked"] = True
+            out["reason"] = fp.dex_pool_skip_reason(dex, pool, diff)
+        return out
+
+    async def _f_final_guard(self, mint, kind, sol_usd):
+        """DECISION 134: the last price read right before the signed swap (ws price, else the cached pool spec): refuse when
+        the pool is more than f.max_entry_slip_pct above the signal price. An unreadable pool does not block (the earlier
+        guard read it a moment ago)."""
+        import wsbars as _wb
+        info = self._f_info
+        sig = (info or {}).get("sigPx")
+        lim = float(f_view(self.s, kind)["f.max_entry_slip_pct"] or 0)
+        try:
+            px, src = await _wb.pool_usd(self.c, mint, pair=self._f_pair, sol_usd=sol_usd)
+        except Exception as e:
+            px, src = None, type(e).__name__
+        self.fmark("final_guard")
+        if info is not None:
+            info["finalSrc"] = src
+        if not (px and sig):
+            return None
+        slip = round(100 * (px / float(sig) - 1), 2)
+        if info is not None:
+            info["finalPx"], info["finalSlipPct"] = px, slip
+        if lim > 0 and slip > lim + 1e-9:
+            return f"price ran {slip:.1f}% above the signal price right before the swap (limit {lim:g}%): skipped"
+        return None
 
     async def _on_pass(self, mint, name, symbol, price, liq, score, reentry=None, mc=None, approved=False, from_dip=False, loop=None):
         """loop (DECISION 99): {chain, n, max_usd, bouncePct} for an a_loop buy-back: LIVE scanner profile only, skips the
@@ -1931,7 +2014,7 @@ class GmgnTrader:
                 self._refuse(mint, name, "LIVE", size, why)
                 self._log("LIVE", mint, "buy refused", why)
                 return {"status": "refused", "reason": why}
-        fresh_ok = kind in F_KINDS and self._bal[1] is not None and time.time() - self._bal[0] < 5    # DECISION 127: just read by _f_buy
+        fresh_ok = kind in F_KINDS and self.bal_fresh(30.0)    # DECISION 127 / 134: _f_buy just read it or it is < 30 s old
         wallet = await self.wallet_lamports(fresh=not fresh_ok)
         try:
             check_caps(s, c.db, c.night, "LIVE", size, lamports, sol_usd, wallet,
@@ -1949,6 +2032,11 @@ class GmgnTrader:
         if gated:
             self._gate_log(mint, "buy skipped", name, gated)
             return {"status": "refused", "reason": gated}
+        if kind in F_KINDS:
+            why = await self._f_final_guard(mint, kind, sol_usd)
+            if why:
+                self._log("LIVE", mint, "final slippage skip", why)
+                return {"status": "refused", "reason": why, "slip": True}
         oid = self._row(ts=c.clock(), night=c.night, mode="LIVE", mint=mint, name=name, symbol=symbol, status="submitting",
                         reason=REENTRY_REASON if reentry is not None else None,
                         size_usd=size, sol_usd=sol_usd, lamports=lamports, entry_price=price, peak=price, last_price=price, last_liq=liq,
@@ -1970,27 +2058,31 @@ class GmgnTrader:
         self._log("LIVE", mint, "swap sent", r.get("order_id"), r.get("status"))
         tag = ("RE-ENTRY · " if reentry is not None else "") + ("SMALL · " if (extra or {}).get("a_kind") == "small" else "") + ("GROUP · " if (extra or {}).get("a_kind") == "group" else "")
         why = f" · bounced +{reentry['bouncePct']:.0f}% off post-sell low" if reentry is not None and reentry.get("bouncePct") is not None else ""
-        await self.push(f"GMGN · {tag}Buying {name} · ${size:,.2f} ({lamports / LAMPORTS:.4f} SOL){why} · {self.open_label('LIVE')}\n{exits}", mint=mint)
+        text = f"GMGN · {tag}Buying {name} · ${size:,.2f} ({lamports / LAMPORTS:.4f} SOL){why} · {self.open_label('LIVE')}\n{exits}"
+        if kind in F_KINDS:                               # DECISION 134: the push never delays the first fill poll (~1.5 s)
+            self.bg(self.push(text, mint=mint))
+            return await self.settle(oid, r, polls=9, gap=5, first_gap=1.5)
+        await self.push(text, mint=mint)
         return await self.settle(oid, r, polls=8, gap=5)
 
-    async def settle(self, oid, r=None, polls=8, gap=5.0):
+    async def settle(self, oid, r=None, polls=8, gap=5.0, first_gap=None):
         """Poll query_order until confirmed/failed; on confirm make sure a server-side exit exists.
         Runs once per order at a time: the watcher skips orders being settled (DECISION 39)."""
         if oid in self._settling:
             return {"status": "pending"}
         self._settling.add(oid)
         try:
-            return await self._settle(oid, r, polls, gap)
+            return await self._settle(oid, r, polls, gap, first_gap)
         finally:
             self._settling.discard(oid)
 
-    async def _settle(self, oid, r=None, polls=8, gap=5.0):
+    async def _settle(self, oid, r=None, polls=8, gap=5.0, first_gap=None):
         o = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,))
         st = (r or {}).get("status")
         for i in range(polls):
             if st in ("confirmed", "successful", "failed", "expired"):
                 break
-            await asyncio.sleep(gap)
+            await asyncio.sleep(first_gap if (i == 0 and first_gap is not None) else gap)
             try:
                 r = await self.client.query_order(o["order_id"])
                 st = r.get("status")

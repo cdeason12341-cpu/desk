@@ -505,8 +505,12 @@ SPECS: list[Spec] = [
     _s("f.gecko_rpm", 20, 1, 30, aliases=("f gecko rpm",), fmt="{v}/min"),
     _s("f.max_signal_age_s", 90, 30, 600, aliases=("f signal age",), fmt="{v}s"),
     _s("f.max_entry_slip_pct", 4.0, 0, 50, aliases=("f entry slippage", "f max slippage"), fmt="{v:g}%"),   # DECISION 127: 0 = off
-    _s("f.swap_slippage_pct", 6, 1, 50, aliases=("f swap slippage",), fmt="{v:g}%"),                        # DECISION 127: on-chain abort
+    _s("f.swap_slippage_pct", 3, 1, 50, aliases=("f swap slippage",), fmt="{v:g}%"),                        # DECISION 127: on-chain abort; DECISION 134: 6 -> 3
     _s("f.prearm", True, aliases=("f prearm",)),                                                             # DECISION 127: decide at the close
+    # DECISION 134 (owner t726u): signal from 1m bars built off the pool websocket (wsbars.py). off | shadow (log only) | live.
+    _s("f.ws_detect", "off", kind="choice", choices=("off", "shadow", "live"), aliases=("f ws detect", "f ws")),
+    _s("f.ws_confirm_s", 10.0, 0, 10, aliases=("f ws confirm",), fmt="{v:g}s"),          # uncalibrated volume: wait this long for Gecko's
+    _s("f.ws_vol_margin_pct", 25.0, 0, 90, aliases=("f ws vol margin",), fmt="{v:g}%"),  # calibrated ws volume is cut by this before the gates
     _s("f.min_atr_pct", 0.0, 0, 100, aliases=("f min atr", "f atr"), fmt="{v:g}%"),          # DECISION 129: 0 = off (Wide Dip); Hot Dip 5
     _s("f.liq_source", "est", kind="choice", choices=("est", "dex"), aliases=("f liq source",)),   # DECISION 129: est = backtest estimate
     _s("gmgn.loop_tp_pct", 0.0, 0, 1000, aliases=("a take profit", "a loop tp"), fmt="+{v:g}%"),          # DECISION 104, 0 = off
@@ -543,7 +547,7 @@ HD_DEFAULTS = {"enabled": False, "mode": "PAPER", "trade_usd": 100.0, "ticket_ti
                "max_top10_pct": 50.0, "max_bundle_pct": 15.0, "min_age_min": 15.0, "rise_pct": 15.0, "rise_win_min": 60,
                "pull_pct": 5.0, "brk_win_min": 15, "vol_x": 1.5, "buy_share": 0.5, "cooldown_s": 3600, "tp_pct": 12.0,
                "tp_backup_s": 4.0, "stop_pct": 40.0, "stop_confirm_s": 60, "backstop_pct": 60.0, "max_hold_min": 120.0,
-               "gecko_rpm": 20, "max_signal_age_s": 90, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 6, "prearm": True,
+               "gecko_rpm": 20, "max_signal_age_s": 90, "max_entry_slip_pct": 4.0, "swap_slippage_pct": 3, "prearm": True,
                "min_atr_pct": 7.0, "liq_source": "dex"}
 
 
@@ -576,11 +580,12 @@ PROTECTED |= {"a2.partial_tp_pct", "a2.partial_tp_frac"}   # DECISION 120: A2.0 
 PROTECTED |= {"a2.adaptive_stop_enabled", "a2.adaptive_p_min", "a2.adaptive_widen_pct", "a2.adaptive_budget_usd"}  # DECISION 121
 PROTECTED |= {"f.enabled", "f.mode", "f.trade_usd", "f.max_loss_usd", "f.max_open", "f.max_tickets_night",
               "f.live_wallet_share_pct", "f.stop_pct", "f.tp_pct", "f.backstop_pct", "f.max_hold_min",
-              "f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm"}   # DECISION 125: Wide Dip LIVE money settings
-HOTLOAD_PROTECTED = {"f.enabled"}   # DECISION 125: protected, but the running desk picks it up without a restart (off switch)
+              "f.max_entry_slip_pct", "f.swap_slippage_pct", "f.prearm",
+              "f.ws_detect", "f.ws_confirm_s", "f.ws_vol_margin_pct"}   # DECISION 125: Wide Dip LIVE money settings
+HOTLOAD_PROTECTED = {"f.enabled", "f.ws_detect"}   # DECISION 125: protected, but the running desk picks it up without a restart (off switch)
 PROTECTED |= {"f.min_atr_pct", "f.liq_source"}   # DECISION 129: entry gates are money settings too
 PROTECTED |= {"hd." + k[2:] for k in PROTECTED if k.startswith("f.")}   # DECISION 129: Hot Dip's twins are protected like Wide Dip's
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled"}                 # DECISION 129: Hot Dip off switch, picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"hd.enabled", "hd.ws_detect"}                 # DECISION 129: Hot Dip off switch, picked up live
 PROTECTED |= {"f.liq_pct_size", "f.max_trade_usd", "hd.liq_pct_size", "hd.max_trade_usd"}  # DECISION 133: liq-proportional ticket
 PROTECTED |= {"a.s1_enabled", "a.retired"}   # DECISION 118: switches A's PAPER track between S1 no-chase 60s and the old loop path
 BY_KEY = {s.key: s for s in SPECS}

@@ -41,6 +41,7 @@ HB_JOBS = {
     "strat_a_s1": ("strat_a_s1",),
     "strat_f": ("strat_f",),
     "hot_dip": ("hot_dip",),                                     # DECISION 129
+    "ws_bars": ("ws_bars",),                                     # DECISION 134
 }
 
 
@@ -97,6 +98,11 @@ class Desk:
         self.ctx.strat_f = self.strat_f
         import strat_f as _sf                                       # Hot Dip, a second Wide Dip engine in Strat A's slot (DECISION 129)
         self.strat_hd = StratF(self.ctx, log_files=log_files, inst=_sf.HD, share=self.strat_f)   # one Gecko gate + candle cache
+        from wsbars import WsBars                                   # DECISION 134: 1m bars from the pool websocket, both engines
+        self.wsbars = WsBars(self.ctx, log_files=log_files)
+        self.ctx.wsbars = self.wsbars
+        self.wsbars.add_listener(self.strat_f.on_ws_close)
+        self.wsbars.add_listener(self.strat_hd.on_ws_close)
         self.ctx.strat_hd = self.strat_hd
         from overrides import Overrides
         self.overrides = Overrides(self)
@@ -447,7 +453,8 @@ class Desk:
                 "publisher": self.publisher.loop, "strat_b": self.strat_b.loop, "strat_b_live": self.strat_b.live.loop,
                 "strat_b_feed": self.strat_b_feed.loop, "gmgn_dip": self.dip.loop,
                 "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
-                "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop}
+                "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
+                "ws_bars": self.wsbars.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop
