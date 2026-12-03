@@ -21,6 +21,7 @@ from gmgn import GmgnError, LAMPORTS, MAIN_WALLET, SOL
 from ctx import iso
 
 ACTIVE = ("submitting", "pending", "open", "exiting")          # count toward caps / block a 2nd buy
+QF_NOT_FROZEN = " AND COALESCE(repair,'') NOT LIKE '%sell_frozen%'"   # DECISION 147: Quick Flip slots/budget ignore sell-frozen (stuck) bags
 COUNTED = ACTIVE + ("closed", "unknown")                        # tickets used tonight
 GATE_RULE = "LIVE gate: 1 full PAPER night -> 2h PAPER, user request 2026-11-14 5:42 PM CT"
 
@@ -233,6 +234,8 @@ def open_count(db, mode: str, strategy: str | None = None) -> int:
     n = 0
     if strategy in (None, "A", "G", "A2", "F", "HD", "QF"):       # t511u: 'G' = A's group buys (own slots); 'A' excludes them
         g = SQL_KIND[strategy]                          # DECISION 106: 'A2' = Strat A2.0 LIVE rows (a_kind='a2')
+        if strategy == "QF":
+            g += QF_NOT_FROZEN                          # DECISION 147: stuck, sell-frozen Quick Flip bags do not take a slot
         n += int(db.one(f"SELECT COUNT(*) n FROM gmgn_orders WHERE mode=? AND status IN ({ph}){g}", (mode, *ACTIVE))["n"])
     if mode == "LIVE" and strategy in (None, "B"):
         r = _b_live(db, f"SELECT COUNT(*) n FROM strat_b_orders WHERE mode='LIVE' AND status IN ({ph})", ACTIVE)
@@ -727,7 +730,7 @@ def check_caps(s, db, night, mode, size_usd, lamports, sol_usd, wallet_lamports,
                            f"(${av / LAMPORTS * sol_usd:,.2f}), this buy needs {cost / LAMPORTS:.4f} SOL with fees")
         if strategy == "QF":                              # DECISION 138: $50 budget + room kept for Hot Dip / Wide Dip
             ph_ = ",".join("?" * len(ACTIVE))
-            held = float(db.one(f"SELECT COALESCE(SUM(size_usd),0) u FROM gmgn_orders WHERE mode='LIVE' AND a_kind='qf' AND status IN ({ph_})", ACTIVE)["u"] or 0)
+            held = float(db.one(f"SELECT COALESCE(SUM(size_usd),0) u FROM gmgn_orders WHERE mode='LIVE' AND a_kind='qf' AND status IN ({ph_}){QF_NOT_FROZEN}", ACTIVE)["u"] or 0)
             bud = float(s["qf.budget_usd"])
             if held + size_usd > bud + 1e-6:
                 raise CapError(f"Quick Flip budget ${bud:,.0f}: ${held:,.2f} already open, +${size_usd:,.2f} would exceed it")
@@ -798,7 +801,7 @@ EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
 F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain")
 EXIT_LABEL.update({"hd tp": "take profit (desk backup)", "hd stop": "Hot Dip stop", "hd max hold": "max hold time"})   # DECISION 129
-EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "10-minute time exit",
+EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "time exit",
                    "qf drain": "pool draining"})   # DECISION 138 / 139
 F_KINDS = ("f", "hd", "qf")                    # DECISION 129: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 

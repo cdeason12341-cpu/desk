@@ -592,6 +592,9 @@ SPECS += [
     _s("qf.loss_stop_usd", 50.0, 0, 10000, aliases=("qf loss stop",), fmt="${v:,.2f}"),   # realized loss since last re-enable stops buys
     _s("qf.dip_reserve_usd", 200.0, 0, 100000, aliases=("qf dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip
     _s("qf.min_sol_reserve_usd", 2000.0, 0, 1000000, aliases=("qf min sol reserve",), fmt="${v:,.2f}"),   # DECISION 139: SOL-side pool reserve needed to buy
+    # DECISION 147 (owner t828u/t829u): first-cross watch. 0 = off (old one-shot check at decision time); N>0 = keep watching a coin
+    # that is outside the band at decision time and buy the FIRST time its market cap is inside the band, until migration + N minutes.
+    _s("qf.watch_max_min", 0.0, 0, 115, aliases=("qf watch",), fmt="{v:g}m"),
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.

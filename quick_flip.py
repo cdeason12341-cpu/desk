@@ -11,6 +11,10 @@ and enforces Quick Flip's own money limits:
   * loss stop: realized net P&L since the last re-enable at or below -qf.loss_stop_usd stops new buys until re-enabled
     (reenable() / the 'qf_loss_since' meta), not a daily reset;
   * dip priority: a buy is refused when it would leave less than qf.dip_reserve_usd free in the wallet for Hot / Wide Dip.
+
+DECISION 147 (owner t828u / t829u, T816 frozen rule): with qf.watch_max_min > 0 a coin that is outside the band at decision time is not dropped:
+it is watched (batched DexScreener reads every WATCH_S) and bought the FIRST time its market cap is inside the band, until migration + N
+minutes. qf.watch_max_min = 0 keeps the old one-shot check. Stuck sell-frozen Quick Flip bags do not count against the slots / budget.
 Never signs anything itself."""
 from __future__ import annotations
 import asyncio, json, time
@@ -20,6 +24,8 @@ import strat_f as _f
 
 SCAN_S = 2.0
 RETRY_S = 4.0
+WATCH_S = 15.0          # DECISION 147: first-cross watch poll interval
+WATCH_BATCH = 30        # mints per DexScreener call
 LOSS_SINCE, LOSS_TRIPPED = "qf_loss_since", "qf_loss_tripped"
 PUSH_KIND = "strat_qf"
 
@@ -86,6 +92,8 @@ class QuickFlip:
         self.inflight: set = set()
         self.next_try: dict = {}
         self.counts = {"signals": 0, "bought": 0, "passed": 0}
+        self.watch: dict = {}            # DECISION 147: mint -> coin row, outside the band so far
+        self.next_watch = 0.0
 
     def _log(self, *parts):
         self.log.info("\t".join([iso()] + [str(p) for p in parts]))
@@ -116,8 +124,16 @@ class QuickFlip:
         out.sort(key=lambda x: x[1])
         return out
 
+    def watch_s(self) -> float:
+        """Seconds after migration the first-cross watch lasts; 0 = off."""
+        try:
+            return max(0.0, float(self.c.s["qf.watch_max_min"])) * 60.0
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+
     def row(self, r, dts, action, reason, px=None, mc=None, liq=None, oid=None, info=None):
         c = self.c
+        self.watch.pop(r["mint"], None)
         self.counts["signals"] += 1
         c.db.x("INSERT INTO strat_qf_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,lag_s,mode,action,reason,order_id,info)"
                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -165,6 +181,8 @@ class QuickFlip:
             self.next_try[mint] = time.time() + RETRY_S
             return
         if not in_band(mc, lo, hi):
+            if mint in self.watch:      # DECISION 147: not crossed yet, keep watching (the scan writes the final row)
+                return
             self.row(r, dts, "passed", f"market cap ${mc:,.0f} outside ${lo:,.0f}-${hi:,.0f}", px, mc, liq)
             self.counts["passed"] += 1
             return
@@ -199,7 +217,47 @@ class QuickFlip:
             why = str((res or {}).get("reason") or st or "no result")[:200]
             self.row(r, dts, "passed", why, px, mc, liq, oid, info)
             self.counts["passed"] += 1
-            await self.push(f"Quick Flip: passed {name}\n{why} · MC ${mc:,.0f}", mint)
+            if not any(k in why for k in ("already open", "budget", "keeping $", "night ticket")):   # DECISION 147: no push for every cap refusal
+                await self.push(f"Quick Flip: passed {name}\n{why} · MC ${mc:,.0f}", mint)
+
+    def spawn(self, r, dts):
+        m = r["mint"]
+        self.inflight.add(m)
+        t = asyncio.create_task(self.process(r, dts), name=f"qf_{m[:6]}")
+        self.tasks.add(t)
+        t.add_done_callback(lambda _t, m=m: (self.tasks.discard(_t), self.inflight.discard(m),
+                                             _t.cancelled() or (_t.exception() and self.c.error("quick_flip", "process", repr(_t.exception())[:200]))))
+
+    async def watch_scan(self, now):
+        """DECISION 147: batch-read every watched coin; spawn a buy for the first one whose market cap is in the band; expire old ones."""
+        from agents.scanner import pick_pair, market_cap
+        c, s = self.c, self.s
+        win = self.watch_s()
+        lo, hi = float(s["f.min_mc_usd"]), float(s["f.max_mc_usd"])
+        for m, r in list(self.watch.items()):
+            if m in self.inflight:
+                continue
+            if win <= 0 or now > float(r["migrated_at"]) + win:
+                self.row(r, now, "passed", f"never inside ${lo:,.0f}-${hi:,.0f} within {win / 60:g} min of migration" if win > 0 else "first-cross watch off")
+                self.counts["passed"] += 1
+        todo = [m for m in self.watch if m not in self.inflight and self.next_try.get(m, 0) <= now]
+        for i in range(0, len(todo), WATCH_BATCH):
+            chunk = todo[i:i + WATCH_BATCH]
+            try:
+                pairs = await c.net.dex_tokens(chunk)
+            except Exception as e:
+                c.error("quick_flip", "watch", f"{type(e).__name__} {str(e)[:120]}")
+                continue
+            for m in chunk:
+                r = self.watch.get(m)
+                if r is None or m in self.inflight or len(self.tasks) >= 6:
+                    continue
+                pair = pick_pair(pairs, m)
+                if not pair:
+                    continue
+                mc = market_cap(pair)
+                if mc is not None and in_band(mc, lo, hi):
+                    self.spawn(r, time.time())
 
     async def loss_watch(self):
         c = self.c
@@ -217,8 +275,12 @@ class QuickFlip:
                 now = time.time()
                 if self.live():
                     await self.loss_watch()
+                    wmode = self.watch_s() > 0
                     for r, dts in self.candidates(now):
                         m = r["mint"]
+                        if wmode:                # DECISION 147: first-cross watch instead of the one-shot check
+                            self.watch.setdefault(m, r)
+                            continue
                         if len(self.tasks) >= 6:
                             break
                         if m in self.inflight or self.next_try.get(m, 0) > now:
@@ -228,6 +290,9 @@ class QuickFlip:
                         self.tasks.add(t)
                         t.add_done_callback(lambda _t, m=m: (self.tasks.discard(_t), self.inflight.discard(m),
                                                            _t.cancelled() or (_t.exception() and self.c.error("quick_flip", "process", repr(_t.exception())[:200]))))
+                    if (wmode or self.watch) and now >= self.next_watch:
+                        self.next_watch = now + WATCH_S
+                        await self.watch_scan(now)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

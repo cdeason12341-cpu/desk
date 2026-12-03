@@ -1779,3 +1779,25 @@ App / heartbeat ticket text reads from the live settings (`0.1% of liq, max $100
 
 Backups: `data/desk_pre_d146_20261203_1001.db`, `data/code_backup_pre_d146_20261203_1001.tgz` (excludes .secrets/.local).
 Undo: set `f.max_trade_usd` and `hd.max_trade_usd` back to **200** (force, owner-chat source), then restart (only with no buy or sell in flight, 3+ min after the last restart). Or restore the pre_d146 backups and restart.
+
+## DECISION 147 — Quick Flip LIVE again with the T816 frozen rule: first cross of $200–400k, TP +30%, 20-minute hold, $10 tickets, $50 total (owner t828u / t829u, Dec 3 2026)
+
+Owner authorized (t828u "send quick fill live with the changes you think", t829u "50 dollars total 10 dollar trades"). Research basis: T814/T816 (`/workspace/stopbt/T812_NOTES.md`, `T816_NOTES.md`, ledger `t816_ledger.csv`). The frozen rule is green on 50 fresh out-of-sample trades under harsh 4s/8s fills (EV +$13.55, rug 6%) but it **fails the 30-second slow-fill stress (S30 EV −$2.81, rug 16%)** and half the fresh profit is one day (Dec 2). The T816 verdict was "dead / not paper-trial worthy"; this is the owner's call, sized small: $10 tickets, $50 of open exposure, the existing $50 realized-loss stop.
+
+**Settings (protected, force, source `owner-chat t829u`; written with the desk stopped, so the hot-loaded `qf.enabled` never ran old code):**
+- `qf.enabled` false → **true** (`qf.mode` was already LIVE)
+- `qf.min_mc_usd` 9,000 → **200,000**, `qf.max_mc_usd` 30,000 → **400,000**
+- `qf.tp_pct` 15 → **30**; `qf.max_hold_min` 10 → **20**
+- new `qf.watch_max_min` default 0 (off) → **95** (see code)
+- unchanged: `qf.trade_usd` $10, `qf.max_open` 5, `qf.budget_usd` $50, `qf.delay_min` 5, `qf.loss_stop_usd` $50 (realized, until re-enabled), `qf.stop_pct` 100 (no desk stop) with the GMGN −95% backstop, `qf.dip_reserve_usd` $200, `qf.min_sol_reserve_usd` $2,000, D139 drain exit, D145 sell_guard, D143 24h shared re-buy block. No other strategy's settings changed.
+
+**Code:**
+1. `quick_flip.py`: new first-cross watch. The backtest bought the FIRST bar at or after migration + 5 min whose market cap was inside the band (up to ~migration + 98 min); the old live code made one check at decision time and dropped a coin that was outside the band. With `qf.watch_max_min > 0` a coin outside the band at decision time (below or above) is watched: batched DexScreener reads (30 mints per call) every 15s, and the first read inside the band spawns the normal buy path (`GmgnTrader.f_buy`, inst qf: GMGN rate gate, caps, slippage guard). A coin never inside by migration + N minutes gets one `passed` row. `qf.watch_max_min` = 0 restores the old one-shot behavior. Cap refusals ("N/5 open", budget, night tickets) are logged in `strat_qf_signals` but no longer pushed each time, so the watch cannot spam; other passes still push `Quick Flip: passed …`. Notification prefixes unchanged (`Quick Flip: …`, push + Telegram backup).
+2. `config.py`: new setting `qf.watch_max_min` (protected like every qf.* key).
+3. `agents/gmgn_trader.py`: `open_count(…, "QF")` and the QF $ budget ignore Quick Flip orders stamped `sell_frozen`, so the 5 stuck bags (#465 #466 #468 #469 #471, $10 each, status open) do not take the 5 slots or the $50 budget. They are not touched: not sold, not unfrozen, still shown open. New QF exposure is still capped at 5 × $10 = $50 (the global GMGN view and every other strategy still count them). Exit label "10-minute time exit" → "time exit".
+4. `tests/test_qf_watch.py` (4 tests: first cross, expiry row, frozen bags off slots/budget with new exposure still $50, default off + protected). With the existing 10 Quick Flip tests: 14/14. Related suites (hot dip, strat f, sell guard, gmgn, a2 live, rate gate) show the same 11 failures before and after the change (test-runner stub limits: `pytest.approx`, `raises().value`, timing), 102 pass.
+
+**Differences from the backtest rule:** entry price is the live DexScreener market cap read every ~15s plus the buy latency, not a 1-minute bar close + 4s (T816's 15s-lag variant matched H4). Backtest sizes against an AMM impact model; live also requires a SOL-side pool reserve ≥ $2,000 (D139) and ≥ $200 free wallet for the dip strategies. The 5 open max, 24h re-buy, TP +30 resting on GMGN with the desk backup, 20-min market-sell, and drain exit match. The backtest dropped a signal when 5 were open; live does the same (no queue). Marks/MC use DexScreener MC, the backtest used price × 1e9.
+
+Backups: `data/desk_pre_d147_20261203_1246.db`, `data/code_backup_pre_d147_20261203_1246.tgz` (excludes .secrets/.local).
+Undo: set `qf.enabled` **false** (hot-loaded, force, owner-chat source) to stop new buys at once; open positions keep their exits. To restore the old Quick Flip numbers: `qf.min_mc_usd` 9000, `qf.max_mc_usd` 30000, `qf.tp_pct` 15, `qf.max_hold_min` 10, `qf.watch_max_min` 0 (force), then restart (only with no buy or sell in flight, 3+ min after the last restart). Code undo: revert this commit (or restore the pre_d147 code tar) and restart.
