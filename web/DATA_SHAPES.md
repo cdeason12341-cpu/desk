@@ -241,3 +241,7 @@ sha256(endpoint), so the app can tell whether the desk has this phone. Categorie
 The phone reaches the desk by POSTing a `{"v":1,"iv","ct"}` envelope (same key as the data) to `https://ntfy.sh/gbdesk-<sha256("grok-bot-desk/v1/push:"+token)[:40]>`:
 `{type:"sub", sub, cats, device, ts}` · `{type:"test", endpoint, ts}` · `{type:"unsub", endpoint, ts}` (ts in ms, rejected after 15 min).
 Push payload (JSON, aes128gcm): `{cat, title, body, tag, url, renotify, ts, actions?, aid?, bot?, requireInteraction?}`.
+
+## ypc.json (Paper tab) — DECISION 137
+Young Coin (paper) only. Never mixed into trades.json / wallet P&L. `{v, ts, name:"Young Coin", mode:"PAPER", paperOnly:true, off, note, passBar:{trades,winRate,worstDay,rugPct}, entry, exits, books:{tp12,tp20}, open[], closed[], funnel:[{reason,n}]}`.
+Each book: `{label, tpPct, trades, wins, winRate, net, todayNet, todayTrades, worstDay, rugs, rugPct, maxDd, worstTrade, open, checks, pass, progress}`. `todayNet` uses the desk night (resets 8 AM CT). Rows: `{id,book,label,mint,name,status,sizeUsd,tpPct,entry,last,openedAt,closedAt,exit,pnlUsd,pct,openPct,holdMin,rug,fillVsSig,impactPct}`.

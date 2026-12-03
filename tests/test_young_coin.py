@@ -221,3 +221,40 @@ def test_gecko_down_falls_back_to_dex_buy_share(monkeypatch):
     assert asyncio.run(y.dex_buy_share("MINT1")) == 0.8
     c.net.pairs["MINT2"] = pair("MINT2", buys_m5=1, sells_m5=1)
     assert asyncio.run(y.dex_buy_share("MINT2")) is None                  # too few trades to judge
+
+
+def test_scorecard_is_paper_only_and_uses_8am_night():
+    c, clock = make_ctx()
+    c.db.c.executescript(yc.SCHEMA)
+    c.db.x("INSERT INTO ypc_orders(ts,night,book,mint,name,status,size_usd,tp_pct,sol_usd,sig_ts,sig_px,fill_ts,fill_px,mid_px,basis_px,tokens,liq,impact_pct,guard_pct,peak_px,min_ret_pct,last_px,last_ok,exit_reason,exit_px,pnl_usd,pct,closed_at,rug,hold_s) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (1, c.night, "tp12", "M1", "Alpha", "closed", 100, 12, 70, 1, 1, 10, 1.01, 1, 1.02, 98, 60000, 0.3, 1.0, 1.2, 0, 1.14, 20, "tp", 1.14, 12.0, 12.0, 20, 0, 10))
+    c.db.x("INSERT INTO ypc_orders(ts,night,book,mint,name,status,size_usd,tp_pct,sol_usd,sig_ts,sig_px,fill_ts,fill_px,mid_px,basis_px,tokens,liq,impact_pct,guard_pct,peak_px,min_ret_pct,last_px,last_ok,exit_reason,exit_px,pnl_usd,pct,closed_at,rug,hold_s) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (1, "2026-11-01-0800", "tp12", "M2", "Beta", "closed", 100, 12, 70, 1, 1, 10, 1.01, 1, 1.02, 98, 60000, 0.3, 1.0, 1.0, -40, 0.7, 20, "stop", 0.7, -30.0, -30.0, 20, 0, 10))
+    c.db.x("INSERT INTO ypc_orders(ts,night,book,mint,name,status,size_usd,tp_pct,sol_usd,sig_ts,sig_px,fill_ts,fill_px,mid_px,basis_px,tokens,liq,impact_pct,guard_pct,peak_px,min_ret_pct,last_px,last_ok) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (clock(), c.night, "tp20", "M3", "Gamma", "open", 100, 20, 70, clock(), 1, clock(), 1.01, 1, 1.02, 98, 60000, 0.3, 1.0, 1.1, 0, 1.05, clock()))
+    c.db.x("INSERT INTO ypc_evals(ts,mint,name,decision_ts,result,reason) VALUES(?,?,?,?,?,?)", (1, "M9", "SkipMe", 1, "skip", "liquidity $10,000"))
+    sc = yc.scorecard(c)
+    assert sc["paperOnly"] is True and sc["mode"] == "PAPER" and sc["name"] == "Young Coin" and sc["off"] is False
+    assert sc["books"]["tp12"]["trades"] == 2 and sc["books"]["tp12"]["todayNet"] == 12.0 and sc["books"]["tp12"]["todayTrades"] == 1
+    assert sc["books"]["tp12"]["net"] == -18.0 and sc["books"]["tp12"]["pass"] is False
+    assert sc["books"]["tp20"]["trades"] == 0 and sc["books"]["tp20"]["open"] == 1 and sc["books"]["tp20"]["todayNet"] == 0
+    assert sc["open"][0]["name"] == "Gamma" and sc["open"][0]["label"] == "TP 20%" and sc["open"][0]["openPct"] is not None
+    assert {x["name"] for x in sc["closed"]} == {"Alpha", "Beta"}
+    assert sc["funnel"] and sc["funnel"][0]["n"] >= 1
+    assert "Paper money only" in sc["note"]
+    assert c.db.one("SELECT COUNT(*) n FROM gmgn_orders")["n"] == 0 and c.db.one("SELECT COUNT(*) n FROM positions")["n"] == 0
+
+
+def test_publisher_ypc_json_is_separate_from_trades():
+    import publisher
+    from tests.test_publisher_gmgn import DeskStub
+    c, clock = make_ctx()
+    c.db.c.executescript(yc.SCHEMA)
+    c.db.x("INSERT INTO ypc_orders(ts,night,book,mint,name,status,size_usd,tp_pct,fill_ts,basis_px,tokens,liq,pnl_usd,pct,closed_at,exit_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (1, c.night, "tp12", "M1", "YcPaperOnly", "closed", 100, 12, 1, 1.0, 100, 60000, 12.0, 12.0, 2, "tp"))
+    files = publisher.Builder(DeskStub(c)).build()
+    assert "ypc.json" in files and files["ypc.json"]["paperOnly"] is True
+    assert files["ypc.json"]["books"]["tp12"]["todayNet"] == 12.0
+    blob = json.dumps(files.get("trades.json") or {})
+    assert "YcPaperOnly" not in blob and "ypc_orders" not in blob
+    assert "#/paper" in open("web/index.html").read() and "ypc.json" in open("web/app.js").read()

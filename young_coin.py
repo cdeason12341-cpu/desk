@@ -248,8 +248,66 @@ def format_summary(s) -> str:
     return "\n".join(L)
 
 
+BOOK_LABEL = {"tp12": "TP 12%", "tp20": "TP 20%"}
+
+
+def scorecard(c, limit_n=30) -> dict:
+    """Read-only payload for the phone app's Paper tab (ypc.json). Never reads or writes real-order tables."""
+    try:
+        c.db.c.executescript(SCHEMA)
+    except Exception:
+        pass
+    night, now = c.night, c.clock()
+
+    def view(o):
+        closed = o.get("status") == "closed"
+        e, last = num(o.get("basis_px")), num(o.get("exit_px") if closed else (o.get("last_px") or o.get("mid_px")))
+        fill = num(o.get("fill_ts")) or num(o.get("ts"))
+        return {"id": o["id"], "book": o["book"], "label": BOOK_LABEL.get(o["book"], o["book"]), "mint": o["mint"],
+                "name": o.get("name"), "status": o["status"], "sizeUsd": o.get("size_usd"), "tpPct": o.get("tp_pct"),
+                "entry": e, "last": last, "openedAt": iso(fill) if fill else None,
+                "closedAt": iso(o["closed_at"]) if o.get("closed_at") else None, "exit": o.get("exit_reason"),
+                "pnlUsd": o.get("pnl_usd"), "pct": o.get("pct"),
+                "openPct": round(100 * (last / e - 1), 1) if (e and last and not closed) else None,
+                "holdMin": round(((o.get("closed_at") or now) - fill) / 60, 1) if fill else None,
+                "rug": bool(o.get("rug")), "fillVsSig": o.get("guard_pct"), "impactPct": o.get("impact_pct")}
+
+    books = {}
+    for b, tp in BOOKS.items():
+        closed_rows = c.db.rows("SELECT * FROM ypc_orders WHERE book=? AND status='closed' ORDER BY closed_at", (b,))
+        st = book_stats(closed_rows)
+        today = [r for r in closed_rows if r.get("night") == night]
+        books[b] = {"label": BOOK_LABEL[b], "tpPct": tp, "trades": st["trades"], "wins": st["wins"], "winRate": st["win_rate"],
+                    "net": st["net"], "todayNet": round(sum(float(r["pnl_usd"] or 0) for r in today), 2), "todayTrades": len(today),
+                    "worstDay": st["worst_day"] if st["trades"] else None, "rugs": st["rugs"],
+                    "rugPct": st["rug_pct"] if st["trades"] else None, "maxDd": st.get("max_dd") or 0,
+                    "worstTrade": st.get("worst_trade") if st["trades"] else None,
+                    "open": (c.db.one("SELECT COUNT(*) n FROM ypc_orders WHERE book=? AND status='open'", (b,)) or {}).get("n") or 0,
+                    "checks": st["checks"], "pass": st["pass"],
+                    "progress": round(min(100.0, 100.0 * st["trades"] / PASS_BAR["trades"]), 1)}
+    opens = c.db.rows("SELECT * FROM ypc_orders WHERE status='open' ORDER BY fill_ts DESC")
+    recent = c.db.rows("SELECT * FROM ypc_orders WHERE status='closed' ORDER BY closed_at DESC LIMIT ?", (limit_n,))
+    funnel = [{"reason": (r["reason"] or r["result"]), "n": r["n"]} for r in c.db.rows(
+        "SELECT result, COALESCE(reason,'') reason, COUNT(*) n FROM ypc_evals GROUP BY 1,2 ORDER BY n DESC LIMIT 12")]
+    try:
+        off = bool(c.db.meta("ypc_off", False))
+    except Exception:
+        off = False
+    return {"v": 1, "ts": iso(), "name": "Young Coin", "mode": "PAPER", "paperOnly": True, "off": off,
+            "note": "Paper money only. Not real value. Does not count toward wallet profit, max-open, or daily kills. Today resets at 8 AM CT.",
+            "passBar": {"trades": PASS_BAR["trades"], "winRate": PASS_BAR["win_rate"], "worstDay": PASS_BAR["worst_day"], "rugPct": PASS_BAR["rug_pct"]},
+            "entry": (f"~{DELAY_S // 60} min after a pump.fun → PumpSwap migration, a desk surge already seen, "
+                      f"liquidity ≥ ${MIN_LIQ_USD:,.0f}, buy share ≥ {100 * MIN_BUY_SHARE:.0f}%, mint and freeze revoked, "
+                      f"top10 < {TOP10_MAX:g}%, bundles ≤ {BUNDLE_MAX:g}%, dev ≤ {DEV_MAX:g}% when known"),
+            "exits": (f"Two paper books from one entry, ${SIZE_USD:g} each: tp12 takes profit at +12%, tp20 at +20%; "
+                      f"both use a −{SL:g}% stop confirmed {SL_CONF_S:g}s, a −{FLOOR:g}% floor, and a {HOLD_S // 60:g} min max hold. "
+                      f"Max {MAX_OPEN} open per book, daily kill −${KILL_USD:g} (8 AM CT)."),
+            "books": books, "open": [view(o) for o in opens], "closed": [view(o) for o in recent], "funnel": funnel}
+
+
 # ---------------------------------------------------------------- the strategy
 class YoungCoin:
+
     name = "young_coin"
 
     def __init__(self, ctx, log_files=True):

@@ -168,7 +168,7 @@
   const L = { boot: null, seq: {}, heavyAt: 0, builtAtMs: 0, okAt: 0, failAt: 0, src: null, bearer: null, bearerFor: null };
   window.__deskLive = L;
   // small files every poll; the big, constantly changing ones only for the view on screen (+ all of them every 2 min)
-  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json"];
+  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "ypc.json"];
   const HEAVY_ALL = ["feed.json", "scanner.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const VIEW_HEAVY = { alive: ["feed.json"], scores: ["feed.json"], scanner: ["scanner.json"], 
     agents: AGENTS.map(a => `agents/${a}.json`), coin: ["feed.json", "agents/analyst.json"], audit: ["feed.json", "agents/analyst.json"] };
@@ -271,9 +271,9 @@
   // Set HIDE_V2 to false to bring the tabs and cards back; old #/stra2 and #/stratb2 links then open those tabs again.
   const HIDE_V2 = true;
   const V2 = HIDE_V2 ? "strf" : "stra2";
-  const ALIAS = { home: "wallet", live: V2, stratblive: V2, paper: "strhd", apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf" };
+  const ALIAS = { home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, paper: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -392,6 +392,7 @@
       document.querySelectorAll(".tabs a[data-tab=strhd] .tabbadge").forEach(el => {
         el.textContent = live ? "LIVE" : enabled ? mode : "OFF"; el.classList.toggle("off", !enabled);
       }); }   // DECISION 129: Hot Dip in Strat A's tab slot
+    { const y = F("ypc.json") || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { el.textContent = y.off ? "OFF" : "PAPER"; el.classList.toggle("off", !!y.off); }); }   // DECISION 137
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -997,6 +998,48 @@
       <div class="sub">today · ${t.trades || 0} closed · ${(f.open || []).length} open</div>
       <div class="sub" style="font-size:11px">all time ${money(all.netUsd || 0)} · ${all.trades || 0} trades</div></a>`;
   }
+
+  function youngPaper() {   // DECISION 137: Young Coin (paper) — both books, not mixed into real profit
+    const g = gate(); if (g) return g;
+    const y = F("ypc.json");
+    let h = pushBanner();
+    if (!y) return h + emptyBox("Young Coin (paper) hasn't published yet", "It shows up after the desk's next update.");
+    const bar = y.passBar || { trades: 100, winRate: 75, worstDay: -100, rugPct: 3 };
+    const lab = y.off ? "PAUSED" : "PAPER";
+    h += `<h1>Young Coin (paper) <span class="badge" style="margin-left:6px">${esc(lab)}</span></h1>
+      <div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">Paper test, no real money</div>
+      <div class="sub">Buys: ${esc(y.entry || "")}.</div>
+      <div class="sub">Sells: ${esc(y.exits || "")}.</div>
+      <div class="sub">${esc(y.note || "Paper money only. Not real value.")}</div></div>`;
+    const chk = (ok, t) => `<span class="${ok ? "ok" : "no"}">${esc(t)}</span>`;
+    const bookCard = (b, st) => {
+      st = st || {};
+      const c = st.checks || {};
+      const wr = st.winRate, net = st.net || 0, today = st.todayNet || 0, wd = st.worstDay, rugs = st.rugPct;
+      return `<div class="card"><div class="rowx"><div class="sub">${esc(st.label || b)} · paper</div><span class="badge">${st.pass ? "PASS" : "PAPER"}</span></div>
+        <div class="big ${today >= 0 ? "green" : "red"}">${money(today)}</div>
+        <div class="sub">Today (resets 8 AM CT) · ${st.todayTrades || 0} closed</div>
+        <div class="sub">All time ${money(net)} · ${st.trades || 0} trades${wr != null ? " · " + wr + "% wins" : ""}${wd != null ? " · worst day " + money(wd) : ""}${rugs != null ? " · rugs " + rugs + "%" : ""}</div>
+        <div class="sub" style="margin-top:8px">Pass bar · ${st.trades || 0}/${bar.trades} trades</div>
+        <div class="bar"><i data-fill="${Math.max(0, Math.min(100, st.progress || 0))}"></i></div>
+        <div class="ypcchk">${chk(c.trades, (st.trades || 0) + "/" + bar.trades + " trades")}${chk(c.win_rate, "WR " + (wr != null ? wr + "%" : "—") + " ≥ " + bar.winRate + "%")}${chk(c.net, "net " + money(net))}${chk(c.worst_day, "worst day " + (wd != null ? money(wd) : "—"))}${chk(c.rugs, "rugs " + (rugs != null ? rugs + "%" : "—") + " ≤ " + bar.rugPct + "%")}</div></div>`;
+    };
+    h += `<div class="grid2 ypcbooks">${bookCard("tp12", (y.books || {}).tp12)}${bookCard("tp20", (y.books || {}).tp20)}</div>`;
+    const row = o => {
+      const href = o.mint ? `#/coin/${encodeURIComponent(o.mint)}` : "#/paper";
+      const val = o.pnlUsd != null ? o.pnlUsd : o.openPct;
+      return `<a class="row" href="${href}"><div class="grow"><div class="t">${esc(o.name || short(o.mint))} · ${esc(o.label || o.book || "")} · ${money(o.sizeUsd)} · paper</div>
+        <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + (o.rug ? " · rug" : "") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
+        <div class="r"><div class="${(val || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : "paper"}</div></div></a>`;
+    };
+    h += `<h1>Open paper positions</h1>` + ((y.open || []).length ? `<div class="card list">${y.open.map(row).join("")}</div>` : emptyBox("No paper position open", "Young Coin buys on paper when a graduate clears the 5-minute gates."));
+    h += `<h1>Recent paper trades</h1>` + ((y.closed || []).length ? `<div class="card list">${y.closed.map(row).join("")}</div>` : emptyBox("No paper trades yet", "Closed paper results show here. They never count toward wallet profit."));
+    if ((y.funnel || []).length) {
+      const total = y.funnel.reduce((a, x) => a + (x.n || 0), 0) || 1;
+      h += `<details class="card earlier"><summary>Skip reasons (${total})</summary><div class="card list" style="border:0">${y.funnel.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t" style="white-space:normal">${esc(x.reason)}</div></div><div class="r"><div class="s">${x.n}</div></div></div>`).join("")}</div></details>`;
+    }
+    return h;
+  }
   function stratF(file, name) {   // DECISION 129: same page for Wide Dip (strat_f.json) and Hot Dip (strat_hd.json)
     const g = gate(); if (g) return g;
     file = file || "strat_f.json"; name = name || "Wide Dip";
@@ -1543,7 +1586,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
+      : r.name === "paper" ? youngPaper() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

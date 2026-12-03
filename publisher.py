@@ -46,6 +46,9 @@ class Builder:
         hd = self.strat_hd()                         # DECISION 129: Hot Dip LIVE tab (Strat A's slot)
         if hd is not None:
             files["strat_hd.json"] = hd
+        ypc = self.young_coin()                      # DECISION 137: Young Coin (paper) tab
+        if ypc is not None:
+            files["ypc.json"] = ypc
         files["strat_feed.json"] = self.strat_feed()
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
@@ -91,6 +94,15 @@ class Builder:
             return strat_f.scorecard(self.c, inst=strat_f.HD)
         except Exception as e:
             self.c.error("publisher", "strat_hd", str(e)[:200])
+            return None
+
+    def young_coin(self):
+        """Young Coin (paper) (DECISION 137): its own file for the phone app's Paper tab. Not mixed into trades.json."""
+        try:
+            import young_coin
+            return young_coin.scorecard(self.c)
+        except Exception as e:
+            self.c.error("publisher", "young_coin", str(e)[:200])
             return None
 
     def strat_b2(self):

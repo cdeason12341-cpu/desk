@@ -222,3 +222,46 @@ def test_clock_only_changes_are_throttled():
     c2 = s.cursor()
     s.update({"state.json": dict(base, ts="d", bal=2)}, TOKEN, now=1100.0)
     assert s.cursor() == c2                                     # identical: never re-sent
+
+
+def test_strat_a2_served_live():
+    """t601u: the app takes its light files from the droplet; strat_a2.json was missing there, so the A2.0 tab was empty."""
+    api, d, c = _api()
+    try:
+        _built(api)
+        assert "strat_a2.json" in [r for r, _ in api.parts()] and "strat_a2.json" in api.snap.files
+    finally:
+        api.server.shutdown()
+
+
+def test_pipeline_indexes_exist():
+    from db import DB
+    names = {r["name"] for r in DB().rows("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert {"scans_mint", "audits_mint", "analyses_mint"} <= names
+
+
+def test_scanner_runners_once_per_poll(monkeypatch):
+    """t601u: Scanner.runners() was a full coins scan per coin (~90 s of blocked event loop per poll on the droplet)."""
+    import inspect
+    from agents import scanner
+    src = inspect.getsource(scanner.Scanner.poll_once)
+    assert src.count("self.runners()") == 1 and "asyncio.sleep(0)" in src
+    from db import DB
+    names = {r["name"] for r in DB().rows("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert "coins_runner" in names
+
+
+def test_parse_want_accepts_digit_names():
+    """t601u: 'strat_a2' / 'strat_b2' were rejected by the name filter, so the phone never got them from the droplet."""
+    assert live_api.parse_want("strat_a2.0,strat_b2.3,state.1") == {"strat_a2.json": 0, "strat_b2.json": 3, "state.json": 1}
+    assert live_api.parse_want("2bad.1,../x.1") == {}
+
+
+def test_ypc_served_live():
+    """DECISION 137: the Paper tab reads ypc.json from the same live bundle (same auth) as the other light files."""
+    api, d, c = _api()
+    try:
+        _built(api)
+        assert "ypc.json" in [r for r, _ in api.parts()] and "ypc.json" in api.snap.files
+    finally:
+        api.server.shutdown()
