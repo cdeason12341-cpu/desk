@@ -1914,3 +1914,20 @@ Undo: revert the commit; restart only when idle and 3+ min after the last restar
 **Backups:** `data/desk.db.pre_d152_20261203_133608`, `data/code_pre_d152_20261203_133608.tgz` (excludes .secrets/.local).
 **Restart:** desk restarted 1:36:38 PM CT Dec 3 2026 (idle: only the 5 frozen bags open; 3 min 34 s after DECISION 151's 1:33:04 PM CT restart). Health: service active, no new errors; settings read back as above.
 **Undo:** set `qf.trail_arm_pct` 0 and `qf.time_exit_hold_band_pct` 10 with force and an owner-chat source (hot-loaded, no restart) for the previous behavior (already-open armed trades fall back to fixed TP). Or revert the commit and restart only when idle and 3+ min after the last restart.
+
+## DECISION 153 — DexScreener liquidity $0 is real and fails the dip liq gate (owner t854u, 2026-12-03)
+
+**Owner ask.** t854u: "Yeah fix the liquidity question." Follow-up to DECISION 151: a drained pool with DexScreener liquidity `$0` was treated as missing (`if coin.get("dex_liq")` / `dex_liq or …`) and fell back to the ~$108K estimate, so TRAINIUM TOASTER still passed the liquidity row on Wide Dip and Hot Dip. (DECISION 152 is Quick Flip trailing take-profit, owner t844u.)
+
+**What changed (protected / logic; source owner-chat t854u):**
+- `liq_of`: a DexScreener value of `$0` (or any `<= 0`) is used as-is on both strategies, including Wide Dip whose `f.liq_source` stays **est** for positive values. Hot Dip (`hd.liq_source=dex`) uses any known DexScreener number, including `$0`. Only `None` (a truly absent value) falls back to the estimate.
+- Feed card `liq` no longer substitutes the estimate when `dex_liq` is `0`. The checklist liquidity row then shows `$0` and fails the min-liq gate ($50K Wide Dip, $100K Hot Dip). `signal_at` skips with a liq reason, so a drained pool cannot buy.
+- Why-text labels a known `$0` as `liq` (not `est. liq $108K`).
+
+No settings keys were changed (`f.liq_source` remains est; `hd.liq_source` remains dex). No `web/` change. QF trail hooks in `strat_f.py` / `qf_trail.py` were left untouched.
+
+**Files.** `strat_f.py` (`liq_of`, `feed`, `_far_why`), `tests/test_strat_f.py` (`test_dex_liq_zero_is_real_and_fails_the_gate`), `tests/test_hot_dip.py` (zero case on the existing dex-liq signal test).
+
+Backups and restart time: recorded at deploy.
+Undo: revert the commit; restart only when idle and 3+ min after the last restart. No setting to restore.
+

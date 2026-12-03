@@ -582,7 +582,48 @@ def test_live_feat_drops_stale_candles_for_checklist():
     assert by2["vol"]["value"] == "0.0x" and by2["vol"]["pass"] is False
 
 
+def test_dex_liq_zero_is_real_and_fails_the_gate():
+    """DECISION 153 (owner t854u): DexScreener liquidity 0 is $0, not a missing value that falls back to the estimate."""
+    Pw, Ph = _P(), SF.params(SF.sv(_setup()[0].s, SF.HD))
+    assert Pw["liq_src"] == "est" and Ph["liq_src"] == "dex"
+    coin = dict(COIN, dex_liq=0)
+    mc = 96_705_474
+    est = SF.liq_est(coin.get("liq0"), coin.get("mc_from"), mc)
+    assert est > 50_000
+    assert SF.liq_of(coin, mc, Pw) == 0
+    assert SF.liq_of(coin, mc, Ph) == 0
+    assert SF.liq_of(dict(COIN, dex_liq=None), mc, Pw) == est
+    assert SF.liq_of(dict(COIN, dex_liq=None), mc, Ph) == est
+    # positive DexScreener liq: Hot Dip uses it; Wide Dip keeps the estimate (liq_source=est)
+    assert SF.liq_of(dict(COIN, dex_liq=80_000), mc, Ph) == 80_000
+    assert SF.liq_of(dict(COIN, dex_liq=80_000), mc, Pw) == est
+    # checklist / signal: a drained pool fails liquidity on both strategies
+    cur = dict(mc=mc, liq=0, top10=None, bp=None)
+    assert {r["id"]: r for r in SF.buy_checks(cur, Pw)}["liq"]["pass"] is False
+    assert {r["id"]: r for r in SF.buy_checks(cur, Pw)}["liq"]["value"] == "$0"
+    assert {r["id"]: r for r in SF.buy_checks(cur, Ph)}["liq"]["pass"] is False
+    bars = _bars()
+    why_w = SF.signal_at(bars, len(bars) - 1, Pw, coin)[1]
+    why_h = SF.signal_at(bars, len(bars) - 1, Ph, coin)[1]
+    assert why_w.startswith("liq"), why_w
+    assert why_h.startswith("liq"), why_h
+    # feed publishes 0 instead of substituting the estimate
+    c, clock, t, fc, sf = _feed_setup("PAPER")
+    now = clock.t
+    drained = {"mint": M, "name": "TRAINIUM TOASTER", "dex_mc": mc, "dex_liq": 0,
+               "top10": None, "bp": None, "feat": {}, "hist": [], "surge_ts": now - 600, "why": None, "state": "watching"}
+    sf.watch = {M: drained}
+    sf._held = lambda mint: False
+    sf.opens = lambda: []
+    row = sf.feed(now)[0]
+    assert row["liq"] == 0
+    by = {r["id"]: r for r in row["checks"]}
+    assert by["liq"]["value"] == "$0" and by["liq"]["pass"] is False
+    assert row["ready"] is False and row["canBuy"] is False
+
+
 def test_phases_schedule_prearm_fire_then_next_tick(monkeypatch):
+
     c, clock, t, fc, sf = _feed_setup("LIVE")
     now = {"t": 1_800_000_020.0}
     log = []

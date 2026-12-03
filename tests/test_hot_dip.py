@@ -80,6 +80,8 @@ def test_atr_gate_and_dex_liquidity():
     assert sig and sig["atr"] >= 7 and sig["liq"] == 150_000, why                         # DexScreener liquidity used
     sig, why = SF.signal_at(wild, len(wild) - 1, PH, dict(coin, dex_liq=90_000))
     assert sig is None and why.startswith("liq")                                         # under $100k
+    sig, why = SF.signal_at(wild, len(wild) - 1, PH, dict(coin, dex_liq=0))
+    assert sig is None and why.startswith("liq")                                         # DECISION 153: $0 is real, not a fallback
     low = dict(coin, k_mc=200_000 / wild[-1][4])
     assert SF.signal_at(wild, len(wild) - 1, PH, low)[1].startswith("mc")                # under $300k
     mid = dict(coin, k_mc=400_000 / wild[-1][4])

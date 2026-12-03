@@ -190,9 +190,15 @@ def atr30(bars, i) -> float | None:
 
 
 def liq_of(coin, mc, P) -> float:
-    """Liquidity the gate uses: DexScreener's pool liquidity when f.liq_source is 'dex' and it is known, else the estimate."""
-    if P.get("liq_src") == "dex" and coin.get("dex_liq"):
-        return float(coin["dex_liq"])
+    """Liquidity the gate uses: DexScreener's pool liquidity when f.liq_source is 'dex' and it is known
+    (including $0 — a drained pool is not missing data), else the estimate.
+    A known DexScreener $0 also wins on the estimate source so both Wide Dip and Hot Dip fail the liq gate
+    (DECISION 153, owner t854u). Only a truly absent/None value falls back."""
+    dex = coin.get("dex_liq")
+    if dex is not None:
+        dex = float(dex)
+        if P.get("liq_src") == "dex" or dex <= 0:
+            return dex
     return liq_est(coin.get("liq0"), coin.get("mc_from"), mc)
 
 
@@ -776,7 +782,7 @@ class StratF:
             return why
         if self._cd_blocked(c["mint"], self.c.clock()):
             return "cooldown after a losing exit" if P.get("cd_after_loss") else "cooldown after a signal"
-        return f"{'liq' if P['liq_src'] == 'dex' and c.get('dex_liq') else 'est. liq'} ${liq_of(c, mc, P)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
+        return f"{'liq' if (P['liq_src'] == 'dex' and c.get('dex_liq') is not None) or (c.get('dex_liq') is not None and float(c.get('dex_liq')) <= 0) else 'est. liq'} ${liq_of(c, mc, P)/1e3:,.0f}K under ${P['liq_min']/1e3:g}K"
 
     def _cur_of(self, c, now, P) -> dict:
         """Current numbers for the app checklist: last Gecko features, else a DexScreener preview."""
@@ -817,7 +823,7 @@ class StratF:
             checks = buy_checks(cur, P, desk)
             summ = checks_summary(checks)
             out.append({"mint": c["mint"], "name": c.get("name"), "state": "bought" if held else (c.get("state") or "watching"),
-                        "why": c.get("why"), "mc": c.get("dex_mc"), "liq": c.get("dex_liq") or cur.get("liq"),
+                        "why": c.get("why"), "mc": c.get("dex_mc"), "liq": c["dex_liq"] if c.get("dex_liq") is not None else cur.get("liq"),
                         "liqEst": cur.get("liq"),
                         "watchedMin": round((now - c["surge_ts"]) / 60, 1), "leftMin": round(float(self.s["f.watch_h"]) * 60 - (now - c["surge_ts"]) / 60, 1),
                         "checks": checks, "passed": summ["passed"], "failed": summ["failed"], "ready": summ["ready"], "canBuy": summ["canBuy"]})
