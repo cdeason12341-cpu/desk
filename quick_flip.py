@@ -131,10 +131,21 @@ class QuickFlip:
         except (KeyError, TypeError, ValueError):
             return 0.0
 
-    def row(self, r, dts, action, reason, px=None, mc=None, liq=None, oid=None, info=None):
+    def row(self, r, dts, action, reason, px=None, mc=None, liq=None, oid=None, info=None, sol_side=None):
         c = self.c
         self.watch.pop(r["mint"], None)
         self.counts["signals"] += 1
+        # DECISION 150: log the buy-checklist snapshot at decision time (display only; does not change the action).
+        try:
+            import qf_checks as qc
+            info = dict(info or {})
+            if "checks" not in info:
+                cur = qc.cur_of(c, r, now=time.time(), px=px, mc=mc, liq=liq,
+                                sol_side=sol_side if sol_side is not None else info.get("solReserveUsd"),
+                                dts=dts, info=info)
+                info = qc.info_payload(qc.buy_checks(cur, c.s, qc.desk_of(c)), info)
+        except Exception as e:
+            c.error("quick_flip", "checks", str(e)[:160])
         c.db.x("INSERT INTO strat_qf_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,lag_s,mode,action,reason,order_id,info)"
                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (time.time(), c.night, r["mint"], r.get("name"), dts, px, mc, liq, round(time.time() - dts, 1), "LIVE",
@@ -256,8 +267,26 @@ class QuickFlip:
                 if not pair:
                     continue
                 mc = market_cap(pair)
+                # DECISION 150: cache the quote for the buy checklist (no change to when a buy is spawned).
+                r["dex_mc"], r["dex_px"] = mc, num(fields.get(pair, "priceUsd"))
+                r["dex_liq"] = num(fields.get(pair, "liquidity.usd"))
+                r["quote_at"] = now
+                solq = num(fields.get(pair, "liquidity.quote"))
+                sol_px = None
+                g = getattr(c, "gmgn", None)
+                if g is not None:
+                    sol_px = (getattr(g, "_sol", (0, None)) or (0, None))[1]
+                if (pair.get("quoteToken") or {}).get("address") == "So11111111111111111111111111111111111111112" and solq is not None and sol_px:
+                    r["sol_side"] = solq * float(sol_px)
+                elif r["dex_liq"]:
+                    r["sol_side"] = r["dex_liq"] / 2.0
                 if mc is not None and in_band(mc, lo, hi):
                     self.spawn(r, time.time())
+
+    def feed(self, now=None, limit_n=40) -> list:
+        """strat_qf.json buy checklist: watched coins plus recent decisions. Sync, no network."""
+        import qf_checks as qc
+        return qc.build_feed(self.c, watch=self.watch, now=now, limit_n=limit_n)
 
     async def loss_watch(self):
         c = self.c
@@ -333,5 +362,13 @@ def scorecard(c, limit_n=30) -> dict:
                         f"{float(s['f.max_hold_min']):g} min held" + hold_note(c) + f"; no stop, GMGN disaster backstop -{float(s['f.backstop_pct']):g}%"),
               "note": ("Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT. "
                        f"Loss stop: stops buying at -${lim:g} realized until re-enabled."),
-              "funnel": {r["action"]: r["n"] for r in sig}, "feed": [], "watching": 0})
+              "funnel": {r["action"]: r["n"] for r in sig}})
+    import qf_checks as qc
+    q = getattr(c, "quick_flip", None)
+    feed = q.feed() if q is not None else qc.build_feed(c)
+    desk = qc.desk_of(c)
+    d.update({"feed": feed, "watching": len(q.watch) if q is not None else 0,
+              "near": sum(1 for x in feed if x.get("ready") or x.get("state") in ("signal", "waiting for first cross")),
+              "rules": qc.rules_of(c.s), "desk": desk,
+              "deskChecks": qc.desk_checks(feed[0]["checks"] if feed else qc.buy_checks({}, c.s, desk))})
     return d

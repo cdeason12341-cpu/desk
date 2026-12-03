@@ -929,7 +929,8 @@
   // DECISION 100: Strat B2.0, the 4H swing strategy on BTC / ETH / SOL. PAPER only, never real money.
   // DECISION 125 (owner t663u): Wide Dip, surge breakout, LIVE real money via GMGN
   function stClsF(s) {
-    return s === "bought" ? "green" : s && s.startsWith("signal") ? "green" : s && s.startsWith("waiting for b") ? "amber" : "";
+    return s === "bought" || (s && s.startsWith("signal")) ? "green"
+      : s && (s.startsWith("waiting for b") || s === "waiting for first cross" || s === "watching") ? "amber" : "";
   }
   // Buy-checklist chart (owner t671u): reusable for Wide Dip and Hot Dip. Thresholds come from the live settings in the feed.
   function dipBar(c) {
@@ -949,6 +950,14 @@
     const desk = (f && f.desk) || {};
     const rules = (f && f.rules) || {};
     const fromFeed = ((f.feed || []).find(x => (x.checks || []).some(c => c.id === "slots" || c.id === "kill")) || {}).checks || [];
+    if ((f.deskChecks || []).length) {
+      const rows = f.deskChecks;
+      const bad = rows.some(c => c.pass === false);
+      return `<div class="card" style="white-space:normal;margin:0 0 12px"><div class="t1">Can it buy right now?</div>
+      <div class="sub">These desk limits apply to every coin. The other numbers are on each coin below — tap one to see its chart.</div>
+      <div class="fchecks">${rows.map(dipCheck).join("")}</div>
+      <div class="sub" style="margin-top:8px">${bad ? '<b class="red">A desk limit is blocking new buys.</b>' : "Desk limits are clear."}</div></div>`;
+    }
     const slots = fromFeed.find(c => c.id === "slots") || (desk.maxOpen != null ? {
       id: "slots", label: "Open slots", value: `${desk.open || 0} of ${desk.maxOpen} used · ${desk.slotsLeft ?? Math.max(0, desk.maxOpen - (desk.open || 0))} free`,
       needText: "at least one free slot", pass: desk.slotsOk !== false, fill: desk.maxOpen ? 100 * (desk.slotsLeft ?? 0) / desk.maxOpen : 0
@@ -992,8 +1001,9 @@
     const onEmpty = o.emptyOn || "No surge coins in the last 6 hours";
     const offEmpty = o.emptyOff || "This strategy is off";
     const hint = o.hint || "Coins from the surge feed show here while the desk watches them. Tap a coin for its buy chart: each rule, the number it needs, and where this coin is now.";
+    const unit = o.unit || "surge coins";
     let h = dipDeskChecks(f);
-    h += `<h1>${esc(title)} · ${f.watching || 0} surge coins · ${f.near || 0} near a buy</h1>` + ((f.feed || []).length
+    h += `<h1>${esc(title)} · ${f.watching || 0} ${esc(unit)} · ${f.near || 0} near a buy</h1>` + ((f.feed || []).length
       ? `<div class="card list">${f.feed.map(dipFeedRow).join("")}</div>`
       : emptyBox(f.enabled ? onEmpty : offEmpty, hint));
     return h;
@@ -1098,6 +1108,10 @@
       <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
     h += `<h1>Open</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Quick Flip position open", "It buys migrated coins 5 minutes after migration when the market cap is in the band."));
+    h += dipChecklist(f, { title: "Buy checklist", unit: "watched",
+      emptyOn: "No coins on the first-cross watch, and no recent decisions",
+      emptyOff: "Quick Flip is off",
+      hint: "Watched migrations and recent decisions show here. Tap a coin for its buy chart: each rule, the number it needs, and where this coin is now." });
     h += `<h1>Closed</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Quick Flip trades yet", "Results show here with on-chain P&L."));
     if ((f.frozen || []).length) h += `<h1>Frozen</h1><div class="card" style="white-space:normal;margin-bottom:6px"><div class="sub">Still in the wallet. The sell is paused, so these are not open trades and use no slot or budget.</div></div><div class="card list">${f.frozen.map(row).join("")}</div>`;
     if (Object.keys(fu).length) h += `<h1>Tonight's decisions</h1><div class="card" style="white-space:normal"><div class="sub">${Object.entries(fu).map(([a, n]) => esc(a) + " " + n).join(" · ")}</div></div>`;

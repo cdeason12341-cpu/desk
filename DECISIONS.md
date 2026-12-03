@@ -1836,3 +1836,42 @@ Caveat: a trade held past 20m can sit until recovery, -10% net, +30% or the back
 
 Backups: `data/desk_pre_d149_20261203_1312.db`, `data/code_backup_pre_d149_20261203_1312.tgz` (excludes .secrets/.local).
 Undo: set `qf.time_exit_hold_band_pct` to 0 (force, owner-chat source; hot-loaded) for the old 20m sell; revert the commit for the app/API change, push web, restart only when idle and 3+ min after the last restart.
+
+## DECISION 150 — Quick Flip buy checklist on the phone app (owner t838u, 2026-12-03)
+
+**Owner ask.** t838u: "Put a buy checklist on quick flip too like the dip strat." Display only: no trading logic or settings were changed.
+
+**What it shows.** The Quick Flip tab reuses the Wide Dip / Hot Dip buy-chart (tap a coin: each rule, the current number, the live limit, PASS/FAIL). A top card answers "Can it buy right now?" with the desk-wide gates. The list is watched first-cross coins plus recent decisions (window-expiry skips are capped so the phone is not flooded).
+
+Per coin, from the live `quick_flip.py` / `f_buy` path (thresholds from live `qf.*` settings):
+- Quick Flip is on (LIVE)
+- Loss stop not tripped (realized vs `qf.loss_stop_usd`, until re-enabled)
+- Open slots (x/5; sell-frozen bags do not count)
+- Budget ($ open / $50, room for a $10 buy)
+- Wallet kept for dips (`qf.dip_reserve_usd`, shown when a cached wallet balance is available)
+- Desk halt and GMGN rate gate
+- Tonight's ticket count
+- Market cap, first cross into the $200k–$400k band
+- Watch window (within `qf.watch_max_min` = 95m of migration)
+- Decision time reached (max(first seen, migration + 5 min))
+- SOL-side pool reserve (at least `qf.min_sol_reserve_usd` = $2,000)
+- DexScreener pair / price
+- 24h shared re-buy block (Wide Dip / Hot Dip / Quick Flip)
+- Already held by another strategy (or Strategy B / A2.0 tonight)
+- Entry slippage (`qf.max_entry_slip_pct`, checked at buy; shown when known)
+- Detect-lag cap (`qf.max_detect_lag_s`, off at 0)
+
+Final state: bought / passed / waiting for first cross / watching. Check snapshots are written into `strat_qf_signals.info` at decision time.
+
+**Files.** `qf_checks.py` (new), `quick_flip.py` (`feed()`, scorecard, quote cache on the watch scan, signal logging), `web/app.js` (checklist on the Quick Flip tab; `deskChecks` card; cache `app.js?v=63`, sw `desk-shell-v70`), `web/index.html`, `web/sw.js`, `tests/test_qf_checks.py` (7 tests). Related Quick Flip suites pass (28). No secrets in `web/`.
+
+**Web.** Rebased onto `3d379cd` (Young Coin wallet card and tab rename, owner t840u). Cache bumped past that commit's `desk-shell-v71` / `app.js?v=64` to **`desk-shell-v72`** and **`app.js?v=65`**, so the Young Coin changes are kept.
+
+**Tests.** `tests/test_qf_checks.py` (7) plus existing Quick Flip and Young Coin suites: 40 passed.
+
+Backups: `data/desk_pre_d150_20261203_1329.db`, `data/code_backup_pre_d150_20261203_1329.tgz` (excludes .secrets/.local).
+Undo: revert the commit, push web, restart only when idle and 3+ min after the last restart. No setting to restore.
+
+
+**Restart:** desk stopped 1:29:17 PM CT (idle: only the 5 frozen bags; Quantum Pepe #477 had already closed), started at **1:29:20 PM CT** Dec 3 2026 (last restart was DECISION 149 at 1:13:23 PM CT). Health: service active, no new errors. Scorecard/API returns `feed` with 17-point per-coin checks, `deskChecks`, and live $200k–$400k / 95m / $50 rules. Watched coins appear once the running engine has a first-cross list; recent decisions already show.
+
