@@ -196,4 +196,9 @@ def scorecard(c, limit_n=30) -> dict:
               "feed": [], "watching": 0, "near": 0,
               "note": "Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT. "
                       "The tp12 / tp20 paper books below keep running for comparison and are not real money."})
+    try:                                           # DECISION 162 (owner t907u): display-only buy checklist (feed, deskChecks, funnel)
+        import yc_checks
+        d.update(yc_checks.payload(c))
+    except Exception as e:
+        c.error("young_coin_live", "checks", repr(e)[:200])
     return d

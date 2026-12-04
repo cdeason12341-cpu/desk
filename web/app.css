@@ -252,3 +252,5 @@ details.earlier[open]>summary::before{content:"▾ "}
 @media (max-width:420px){
   .ypcbooks{grid-template-columns:1fr}
 }
+.stagehd{margin:12px 0 2px;font:600 11px/1.2 var(--font);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.stagehd:first-child{margin-top:0}

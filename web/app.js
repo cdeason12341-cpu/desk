@@ -978,18 +978,18 @@
     const nPass = known.filter(c => c.pass === true).length;
     const ready = x.ready === true;
     const sum = checks.length ? (ready ? `${nPass}/${checks.length} ready` : (fails.length ? `${fails.length} short · ${nPass}/${known.length || checks.length}` : `${nPass}/${known.length} so far`)) : "";
-    const near = x.state && (x.state === "bought" || String(x.state).startsWith("signal") || String(x.state).startsWith("waiting for b") || x.state === "waiting for pullback");
+    const near = !x.collapsed && x.state && (x.state === "bought" || String(x.state).startsWith("signal") || String(x.state).startsWith("waiting for b") || x.state === "waiting for pullback");
     const pills = (fails.length ? fails : checks.filter(c => c.pass === true)).slice(0, 6)
       .map(c => `<span class="${c.pass === true ? "ok" : c.pass === false ? "bad" : ""}">${esc(c.label)} ${esc(c.value || "")}</span>`).join("");
     return `<div class="score-row scan-row frow${near ? " open" : ""}" data-mint="${esc(x.mint || "")}">
       <div class="rowx"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · <span class="${stClsF(x.state)}">${esc(x.state)}</span></div>
         <div class="s" style="white-space:normal">${esc(x.why || "")}</div>
         ${sum ? `<div class="s ${ready ? "green" : fails.length ? "red" : ""}">${esc(sum)} · tap for the buy chart</div>` : ""}</div>
-        <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left</div></div></div>
+        <div class="r"><div class="s">MC ${x.mc != null ? usdK(x.mc) : "—"} · liq ${x.liq != null ? usdK(x.liq) : "—"}</div><div class="s">${x.watchedMin != null ? `watched ${Math.round(x.watchedMin)}m · ${Math.max(0, Math.round(x.leftMin))}m left` : tmCT(x.at)}</div></div></div>
       ${pills ? `<div class="schecks mini">${pills}</div>` : ""}
       <div class="detail">
         <div class="sub" style="white-space:normal;margin:0 0 6px">Each line is a buy rule. Left is this coin's current number; right is what it needs (from the live settings). The bar shows current vs the mark.</div>
-        <div class="fchecks">${checks.map(dipCheck).join("")}</div>
+        <div class="fchecks">${checks.map(c => (c.stage ? `<div class="sub stagehd">${esc(c.stage)}</div>` : "") + dipCheck(c)).join("")}</div>
         ${x.mint ? `<a class="btn ghost" href="#/coin/${encodeURIComponent(x.mint)}" style="margin-top:10px">View coin</a>` : ""}
       </div></div>`;
   }
@@ -1003,7 +1003,7 @@
     const hint = o.hint || "Coins from the surge feed show here while the desk watches them. Tap a coin for its buy chart: each rule, the number it needs, and where this coin is now.";
     const unit = o.unit || "surge coins";
     let h = dipDeskChecks(f);
-    h += `<h1>${esc(title)} · ${f.watching || 0} ${esc(unit)} · ${f.near || 0} near a buy</h1>` + ((f.feed || []).length
+    h += `<h1>${esc(title)} · ${f.watching || 0} ${esc(unit)} · ${f.near || 0} ${esc(o.nearText || "near a buy")}</h1>` + ((f.feed || []).length
       ? `<div class="card list">${f.feed.map(dipFeedRow).join("")}</div>`
       : emptyBox(f.enabled ? onEmpty : offEmpty, hint));
     return h;
@@ -1084,6 +1084,15 @@
     }
     return h;
   }
+  function ycFunnel(fu) {   // DECISION 162: last 24 h, how many graduates reached each step and which check stopped the rest
+    if (!fu) return "";
+    const steps = [["Pump.fun graduates seen", fu.migrated], ["…with a desk surge", fu.surged], ["…reached the 5-minute check", fu.evaluated],
+      ["…passed every signal check", fu.cleared], ["…bought live", fu.bought]];
+    const stops = (fu.stops || []).map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t" style="white-space:normal">${x.no ? x.no + " · " : ""}${esc(x.label)}</div></div><div class="r"><div class="s">${x.n}</div></div></div>`).join("");
+    return `<details class="card earlier"><summary>Last 24 hours · ${fu.migrated || 0} graduates → ${fu.bought || 0} bought</summary>
+      <div class="card list" style="border:0">${steps.map(([k, n]) => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(k)}</div></div><div class="r"><div class="s">${n ?? 0}</div></div></div>`).join("")}</div>
+      ${stops ? `<div class="sub" style="margin:6px 12px">Where the rest stopped (by check)</div><div class="card list" style="border:0">${stops}</div>` : ""}</details>`;
+  }
   function youngLive(f) {   // DECISION 156: Young Coin LIVE (a_kind yc), real money, TP12 $10
     if (!f) return "";
     const lab = f.live ? "LIVE" : f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {};
@@ -1098,6 +1107,13 @@
       <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
     h += `<h1>Open (real money)</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Young Coin position open", "It buys a graduate about 5 minutes after migration when it clears every gate."));
+    if (f.feed || f.deskChecks) {   // DECISION 162 (owner t907u): the Young Coin buy checklist, display only
+      h += ycFunnel(f.funnel);
+      h += dipChecklist(f, { title: "Young Coin buy checklist", unit: "recent coins", nearText: "reached the live checks",
+        emptyOn: "No Young Coin candidates yet", emptyOff: "Young Coin is off",
+        hint: "Coins show here when the desk sees a pump.fun graduate with a surge, then again after the 5-minute check. Tap a coin for its checklist: every check in the order the desk runs it, what it needs, and this coin's number." });
+      h += `<div class="sub" style="margin:2px 4px 10px;white-space:normal">Read only. The list is the desk's real buy rules in the order they run. "cleared" means the desk keeps no number for that check but the coin got past it. "not reached" means an earlier check stopped it.</div>`;
+    }
     h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No live Young Coin trades yet", "Results show here with on-chain P&L."));
     if ((f.signals || []).length) h += `<h1>Latest live decisions</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h;
