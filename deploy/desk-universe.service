@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk expanded-universe admission / dip-monitor PAPER logger (research only: no orders, no wallet; reads desk.db read-only, writes data/universe.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/universe_logger.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=30
+Nice=12
+CPUQuota=10%
+MemoryMax=120M
+StandardOutput=append:/opt/desk/logs/universe.log
+StandardError=append:/opt/desk/logs/universe.log
+
+[Install]
+WantedBy=multi-user.target

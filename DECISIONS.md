@@ -2054,3 +2054,17 @@ Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no res
 **Undo:** `systemctl disable --now desk-shadow`. This doesn't affect trading.
 
 **Follow-up (5:14 PM CT, same owner request t894u):** the shadow logger now also stores each Wide Dip and Hot Dip signal's DECISION 157 near-ATH verdict. It goes in the new column `shadow_cands.near_ath` (pass / skip / unknown / off, or "absent" if the signal row has no `info.nearAth`), with the full verdict in `info.nearAth`. The export adds `f_near_ath_status`, `belowPct`, `athHi`, `src` and `reason`. Only `desk-shadow` was restarted; desk.service wasn't touched.
+
+## DECISION 159 — Expanded-universe admission / dip-monitor PAPER logger, research only (owner t900u, 2026-12-03)
+**Owner request (t900u):** widen the Wide Dip / Hot Dip candidate universe; separate scanner ADMISSION (what is monitored) from PURCHASE requirements (what may be bought); test $250k mc / $30k liquidity admission in research mode; monitor qualifying coins for dips instead of requiring breakout momentum; re-check liquidity, safety, sellability and entry quality right before a hypothetical buy; stay inside RPC/API limits; keep every experimental change in paper mode.
+
+**What changed:** a new, separate systemd unit `desk-universe.service` runs `universe_logger.py`. It places **no orders**, has no wallet access and no keys, opens `desk.db` read-only (`mode=ro`, `query_only`), and writes only `data/universe.db`. **No desk setting, mode, cap or buy path changed; desk.service and desk-shadow.service were not restarted.**
+- Candidates: every graduate the scanner saw in the last 24 h whatever its verdict (passed, room, recheck, killed for liq/mc/top-10/+1h/copycat), except hard non-candidates (not SOL-quoted, excluded, not a pump mint, old non-pump token, too big).
+- Discovery: DexScreener `/tokens` (30 mints per call) every 5 min for a coin's first 2 h, then every 15 min.
+- Admission (research thresholds): mc ≥ $250k and DexScreener liquidity ≥ $30k (sanity: mc ≤ $100M, liquidity ≤ 50% of mc). Admitted coins get a 1-minute snapshot for 12 h (`u_snaps`: price, mc, liquidity, m5 volume / buys / sells).
+- Dip-monitor paper signals (`u_signals`, variants dip20/30/40): price ≥ D% below the highest price since admission, a flat 5-minute range ≤ 10%, no new low in the last 3 minutes, reclaim above the prior 4 minutes with m5 buys ≥ sells.
+- Pre-buy re-check (paper only): scanner safety kills (copycat), Fluxbeam pool, blocked creator 9xktsfVw, top-10 ≥ 50%, liquidity ≥ $30k, mc ≥ $250k, near-ATH ≥ 10% (vs the highest mc this logger saw), ≥ 10 txns in 5 min, and a Jupiter $100 buy+sell round-trip quote ≥ 80% (desk.min_roundtrip_pct).
+- Budgets on the droplet IP: DexScreener ≤ 20 calls/min with a 1.5 s gap (120 s backoff on 429), Jupiter ≤ 2 quotes/min (5 min backoff on 429). No RPC, no GeckoTerminal (already saturated by Wide/Hot Dip), no GMGN. Unit limits: Nice 12, CPUQuota 10%, MemoryMax 120M.
+**Research (box, /workspace/stopbt/t900):** rejection funnel, expanded-universe backtest (strict T896 fills) and capacity notes in `T900_NOTES.md`. Nothing goes live without the owner's explicit OK.
+**Rollback:** `systemctl disable --now desk-universe` (the desk does not read universe.db).
+**Started:** desk-universe.service active since 5:59:38 PM CT Dec 3 2026; first cycle polled 90 mints in 3 DexScreener calls; desk.service and desk-shadow.service stayed active.
