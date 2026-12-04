@@ -2115,3 +2115,6 @@ Signal-stage thresholds are `young_coin.py`'s own constants (imported, not copie
 
 **Files.** New `yc_checks.py`, `tests/test_yc_checks.py` (14 tests). Edited `young_coin_live.py` (scorecard only), `web/app.js` (checklist + funnel on the Young Coin tab, stage headings, `collapsed` rows), `web/app.css` (stage heading), `web/index.html` (`app.js?v=67`, `app.css?v=42`), `web/sw.js` (`desk-shell-v74`). No secrets in `web/`.
 Undo: revert the commit and push web; restart only when idle and 3+ min after the last restart. No setting to restore.
+
+**Restart (DECISION 162):** desk restarted at **10:20:29 PM CT** Dec 3 2026 (last restart was DECISION 156 at 5:07:59 PM CT per systemd start time). Idle except the six sell-frozen Quick Flip bags (#465, 466, 468, 469, 471, 478, untouched); no Young Coin position or in-flight candidate (waited for a gap between graduates). desk-shadow and desk-txpilot were not touched. Health: desk active, heartbeats fresh, no yc_checks errors; ypc.json liveBook now carries feed / deskChecks / funnel (18 coins, 7 desk checks). Tests: tests/test_yc_checks.py 14 passed; full suite 1057 passed / 9 failed, the same pre-existing clock / stale-cache failures (none touch this change).
+Backups: data/desk_pre_d162_20261203_2219.db (integrity ok), data/code_backup_pre_d162_20261203_2219.tgz (excludes .secrets/.local).
