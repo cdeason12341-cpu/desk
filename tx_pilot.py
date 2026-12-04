@@ -15,10 +15,16 @@ Sources (free, no signup, no key):
 Politeness: global cap MAX_RPS getTransaction calls/s, debounced adaptive back-off on 429/5xx
 (floor 6 req/s), bounded queue. Overflow is stored as status 'dropped', never silently lost.
 
-Each run has its own 24 h deadline persisted in the `runs` table (a crash-restart of the same
-labelled run does not extend it; a new label starts a fresh 24 h window)."""
+Each run has its own deadline persisted in the `runs` table (a crash-restart of the same
+labelled run does not extend it; a new label starts a fresh window).
+DECISION 163 (owner t916s3447): TXPILOT_RUN_S=0 means no deadline (runs.end_ts NULL). The deadline is re-read from
+the `runs` table every 60 s, so a stop time can be set or cleared hot with
+  UPDATE runs SET end_ts=<epoch or NULL> WHERE run=<n>
+without a restart. On start the last captured signature of the run is seeded per pool so the first websocket
+connect backfills the restart gap (getSignaturesForAddress until=last). A disk guard ends the run cleanly if the
+root filesystem has less than TXPILOT_MIN_FREE_GB (default 1.2) free."""
 from __future__ import annotations
-import asyncio, collections, json, os, sqlite3, sys, time, traceback
+import asyncio, collections, json, math, os, shutil, sqlite3, sys, time, traceback
 import httpx, websockets
 
 DB = os.environ.get("TXPILOT_DB", "/opt/desk/data/tx_pilot.db")
@@ -30,6 +36,7 @@ RUN_S = float(os.environ.get("TXPILOT_RUN_S", 86400))
 MAX_RPS = float(os.environ.get("TXPILOT_MAX_RPS", 10))
 WORKERS = int(os.environ.get("TXPILOT_WORKERS", 8))
 MAXQ = int(os.environ.get("TXPILOT_MAXQ", 800))
+MIN_FREE_GB = float(os.environ.get("TXPILOT_MIN_FREE_GB", 1.2))
 RPS_FLOOR = 6.0
 WSOL = "So11111111111111111111111111111111111111112"
 LAMPORT = 1e9
@@ -133,14 +140,24 @@ class Pilot:
         for n, a in POOLS: self.db.execute("INSERT OR IGNORE INTO pools(pool,name,note) VALUES(?,?,?)", (a, n, "pilot pool"))
         now = time.time()
         row = self.db.execute("SELECT run, end_ts FROM runs WHERE label=? ORDER BY run DESC LIMIT 1", (LABEL,)).fetchone()
-        if row and float(row[1]) > now:
-            self.run_id = int(row[0]); self.end_ts = float(row[1])
+        if row and (row[1] is None or float(row[1]) > now):
+            self.run_id = int(row[0]); self.end_ts = math.inf if row[1] is None else float(row[1])
         else:
+            end = None if RUN_S <= 0 else now + RUN_S
             self.db.execute("INSERT INTO runs(label,start_ts,end_ts,pools,note) VALUES(?,?,?,?,?)",
-                            (LABEL, now, now + RUN_S, ",".join(n for n, _ in POOLS), "QEPE-only 24h free run"))
+                            (LABEL, now, end, ",".join(n for n, _ in POOLS), "free run" + (" (no deadline)" if end is None else f" {RUN_S/3600:g}h")))
             self.run_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
-            self.end_ts = now + RUN_S
+            self.end_ts = math.inf if end is None else end
+        for a in self.pools:   # seed the gap backfill with the last signature this run already stored for the pool
+            r = self.db.execute("SELECT sig FROM swaps WHERE run=? AND pool=? AND status='ok' AND slot IS NOT NULL ORDER BY slot DESC, block_time DESC LIMIT 1",
+                                (self.run_id, a)).fetchone()
+            if r: self.last_sig[a] = r[0]
         self.db.commit()
+    def reload_deadline(self):
+        r = self.db.execute("SELECT end_ts FROM runs WHERE run=?", (self.run_id,)).fetchone()
+        new = math.inf if (r is None or r[0] is None) else float(r[0])
+        if new != self.end_ts:
+            self.ev("deadline", "none" if new == math.inf else time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(new))); self.end_ts = new
     def ev(self, kind, detail=""):
         self.db.execute("INSERT INTO events(ts,kind,detail,run) VALUES(?,?,?,?)", (time.time(), kind, str(detail)[:300], self.run_id)); self.db.commit(); log(kind, detail)
     def srow(self, sig, pool, ts, slot, bt, status, side=None, sol=None, tok=None, wallet=None, wpre=None, wpost=None, wsd=None, psol=None, ptok=None, att=0):
@@ -260,19 +277,24 @@ class Pilot:
                                     c["dropped"], c["notfound"], c["parse_err"], len(self.q), self.rps, self.run_id))
                 self.db.commit(); last_stat = b
                 if time.time() - self.last_err > 30 and self.rps < MAX_RPS: self.rps = min(MAX_RPS, self.rps + 1.0)
+            if b % 6 == 0 and b != getattr(self, "_dl_b", None):
+                self._dl_b = b; self.reload_deadline()
+                if shutil.disk_usage("/").free < MIN_FREE_GB * 1e9:
+                    self.ev("disk_guard", f"free disk below {MIN_FREE_GB} GB; ending run"); self.db.execute("UPDATE runs SET end_ts=? WHERE run=?", (time.time(), self.run_id)); self.db.commit(); self.stop = True; return
             if time.time() > self.end_ts: self.stop = True; return
             if time.time() - self.last_ws_msg > 120: self.ev("ws_silent", ">120s without any notification; reconnect"); self.last_ws_msg = time.time()
     async def run(self):
         if not self.pools: raise SystemExit("no pools configured")
         if time.time() > self.end_ts: log("deadline already passed; exiting"); return
-        self.ev("start", f"run={self.run_id}/{LABEL} pools={[n for n,_ in POOLS]} end={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.end_ts))} max_rps={MAX_RPS} src={HTTP} wss={WSS}")
+        endtxt = "none" if self.end_ts == math.inf else time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.end_ts))
+        self.ev("start", f"run={self.run_id}/{LABEL} pools={[n for n,_ in POOLS]} end={endtxt} max_rps={MAX_RPS} src={HTTP} wss={WSS} seeded={len(self.last_sig)}")
         wst = [asyncio.create_task(self.ws_loop(a)) for a in self.pools]; ws = [asyncio.create_task(self.worker(i)) for i in range(WORKERS)]
         await self.writer()
         for t in wst: t.cancel()
         await asyncio.gather(*ws, return_exceptions=True)
         rows, self.rows = self.rows, []
         if rows: self.db.executemany(INS_SWAPS, rows)
-        self.ev("end", "24h pilot window complete; exiting"); self.db.commit()
+        self.ev("end", "run window complete; exiting"); self.db.commit()
 
 if __name__ == "__main__":
     try: asyncio.run(Pilot().run())

@@ -2118,3 +2118,19 @@ Undo: revert the commit and push web; restart only when idle and 3+ min after th
 
 **Restart (DECISION 162):** desk restarted at **10:20:29 PM CT** Dec 3 2026 (last restart was DECISION 156 at 5:07:59 PM CT per systemd start time). Idle except the six sell-frozen Quick Flip bags (#465, 466, 468, 469, 471, 478, untouched); no Young Coin position or in-flight candidate (waited for a gap between graduates). desk-shadow and desk-txpilot were not touched. Health: desk active, heartbeats fresh, no yc_checks errors; ypc.json liveBook now carries feed / deskChecks / funnel (18 coins, 7 desk checks). Tests: tests/test_yc_checks.py 14 passed; full suite 1057 passed / 9 failed, the same pre-existing clock / stale-cache failures (none touch this change).
 Backups: data/desk_pre_d162_20261203_2219.db (integrity ok), data/code_backup_pre_d162_20261203_2219.tgz (excludes .secrets/.local).
+
+## DECISION 163 — QEPE transaction collector keeps running past its 24 h window (owner t916s3447, 2026-12-04)
+
+**Owner OK (widget t916s3447):** "Yes, keep the Quantum Pepe recorder running" (keep the free QEPE trade recorder running past 6:20 PM tonight). Research only: no order path, mode, cap or desk setting changed; desk.service was not touched or restarted.
+
+**What changed.** `tx_pilot.py` and `deploy/desk-txpilot.service` (also installed in /etc/systemd/system).
+- `TXPILOT_RUN_S=0` now means no deadline. Run 2 (`qepe24`) keeps its id: `runs.end_ts` for run 2 was set to NULL (was 6:20:35 PM CT Dec 4) with a note, so data stays one continuous run. Unit `RuntimeMaxSec` removed (systemd now shows `RuntimeMaxUSec=infinity`).
+- The deadline is re-read from `runs` every 60 s, so a future stop can be set or cleared hot with `UPDATE runs SET end_ts=<epoch or NULL> WHERE run=2` (no restart).
+- On start the last stored signature of the run is seeded per pool, so the first websocket connect backfills any restart gap (`getSignaturesForAddress until=last`).
+- Disk guard: the run ends cleanly (event `disk_guard`, `end_ts` set) if the root filesystem drops below `TXPILOT_MIN_FREE_GB` (1.2 GB). tx_pilot.db grows about 165 MB/day at QEPE's current activity.
+- Same free sources, rate cap (10 req/s publicnode getTransaction), Nice 10, CPUQuota 20%, MemoryMax 150M.
+
+**Restart (desk-txpilot only).** 8:13:49 AM CT Dec 4. Process down about 4 s; on start `seeded=1`, websocket reconnected at 8:13:54, `backfill QEPE +20 sigs`. Continuity check against the chain (getSignaturesForAddress, 90 s window around the restart): every signature in the restart gap was captured; the only 5 misses in the window fell about 47 s before the restart (ordinary websocket misses, see below).
+**Honest coverage note.** `dropped=0` only means the fetch queue never overflowed. Checked against the chain for 7:40–8:00 AM CT, the websocket delivered 3,019 of 3,050 successful QEPE transactions (99.0%); ~1% of swaps are silently never notified. desk-research (DECISION 164) watches QEPE as a reference pool with end-of-session reconciliation and recovery.
+Backups: `data/tx_pilot_pre_d163_20261204_081334.db` (integrity ok, 159,245 swap rows), `data/code_backup_pre_d163_20261204_081334.tgz` (excludes .secrets/.local, data, logs, .venv).
+**Rollback:** set `TXPILOT_RUN_S=86400` and `RuntimeMaxSec=86700` back in the unit and `UPDATE runs SET end_ts=<epoch> WHERE run=2`, or `systemctl disable --now desk-txpilot`. Nothing in the desk reads tx_pilot.db.

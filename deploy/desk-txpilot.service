@@ -1,5 +1,5 @@
 [Unit]
-Description=Desk transaction-collector 24h PILOT (research only: no orders, no wallet; writes data/tx_pilot.db; stops itself after 24h)
+Description=Desk transaction collector, QEPE (research only: no orders, no wallet; writes data/tx_pilot.db; no deadline since DECISION 163)
 After=network-online.target
 Wants=network-online.target
 
@@ -12,13 +12,13 @@ Environment=TXPILOT_DB=/opt/desk/data/tx_pilot.db
 Environment=TXPILOT_HTTP=https://solana-rpc.publicnode.com
 Environment=TXPILOT_WSS=wss://api.mainnet-beta.solana.com
 Environment=TXPILOT_RUN=qepe24
-Environment=TXPILOT_RUN_S=86400
+Environment=TXPILOT_RUN_S=0
 Environment=TXPILOT_MAX_RPS=10
 Environment=TXPILOT_WORKERS=8
+Environment=TXPILOT_MIN_FREE_GB=1.2
 Environment=TXPILOT_POOLS=QEPE=HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN
 Restart=on-failure
 RestartSec=20
-RuntimeMaxSec=86700
 Nice=10
 CPUQuota=20%
 MemoryMax=150M
