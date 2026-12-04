@@ -2221,3 +2221,24 @@ Box companion (not committed): `/workspace/stopbt/research_baseline/` (no-filter
 Tests: new 15 pass; full suite 1069 passed / 10 failed, the same 10 that fail on the unchanged code (clock / stale cache).
 Backups: `data/desk_pre_d165_20261204_100258.db`, `data/code_backup_pre_d165_20261204_100258.tgz`, `data/desk_pre_d165b_20261204_100717.db`, `data/code_backup_pre_d165b_20261204_100717.tgz` (integrity ok; exclude .secrets/.local, data, logs, .venv).
 **Rollback:** `meta yv_off = true` stops the variants (paper); or revert the commit and restart under the rules. Nothing in the live path reads yv_*.
+
+## DECISION 166 — Raise YC Aggressive paper max-open from 3 to 8 (owner t918s3493, 2026-12-04)
+**Owner OK (widget t918s3493):** "Raise YC Aggressive's open-trade limit". The other t918 proposals (Jupiter price check, sell-only-desk-share) were not approved and were not built.
+
+**Value: 8 open per book, YC Aggressive only.** Control, Moderate and Extended stay at 3. Live Young Coin (`yc.max_open`, the original paper books in young_coin.py) is unchanged. The paper lock is unchanged.
+
+Why 8, not 10:
+- Under the old cap of 3, Aggressive filled every tp12 slot almost immediately (8 unique paper buys in the first 12 minutes, then waited on exits). The cap was the bottleneck.
+- The 5–15 unique trades/day target is not slot-limited at 8: even with a 30-minute average hold, 8 slots can cycle far more than 15 unique coins a day if coins qualify. Qualifying coins, not the cap, will be the limit.
+- Watch load: `watch_once` already batches every open pool into one getMultipleAccounts (100-account pages). 8 Aggressive mints + up to 3×3 from the other variants is still one RPC call. The 15-second tick already watches more in-window candidates (Extended was watching 16–21 coins) than 8 extra open positions add.
+- API budget unchanged: GeckoTerminal still ≤ 4/min with a 60 s cache and 3 s spacing from Young Coin's own call; DexScreener and Jupiter only at a buy, 30 s cache; no GMGN. The only 429s since the variants started were in the 10:07 AM restart burst.
+- Paper notional at 8 open × $100 × 2 books = $1,600, no real money. Daily kill stays −$100 per book.
+- 8 is the conservative end of the 8–10 range the owner named; it can be raised later without a restart (below).
+
+**What changed.** `yc_variants.py`: `VARIANTS["agg"]["max_open"] = 8`; `max_open(c, v)` is the cap used by `books_blocked` and the scorecard. Defaults: Aggressive 8, everyone else `young_coin.MAX_OPEN` (3). Hot-settable: db meta `yv_max_open = {"agg": 10}` overrides one variant without a restart (clamped 1–30). The app's Young Coin tab now shows `open/maxOpen` on each variant row. Cache `desk-shell-v76`, `app.js?v=69` (app.css unchanged, v=42). Tests: cap is 8 / others 3, meta override, clamp, max-open recheck uses the Aggressive cap. PAPER_ONLY and `paper_guard()` unchanged.
+
+**Restart.** 10:18:06 AM CT Dec 4 (last restart was DECISION 165 at 10:07:42 AM CT, 10 min gap). Idle except the six sell-frozen Quick Flip bags (#465, 466, 468, 469, 471, 478, untouched); no live Young Coin position or candidate in its window; no original paper YC position open. Live YC config diffed before / after: all 19 yc.* and guard settings identical; young_coin.py, young_coin_live.py, yc_checks.py, strat_f.py, config.py, gmgn_trader.py, buy_guard.py hashes identical. desk, desk-txpilot (D163), desk-research (D164), desk-shadow active. No gmgn_orders rows from the variants. After restart: Aggressive maxOpen 8 in effect, Control / Moderate / Extended still 3, PAPER_ONLY true.
+Tests: tests/test_yc_variants.py 13 passed (2 new).
+
+Backups: `data/desk_pre_d166_20261204_101740.db` (integrity ok), `data/code_backup_pre_d166_20261204_101740.tgz` (excludes .secrets/.local, data, logs, .venv).
+**Rollback:** `UPDATE meta` / set `yv_max_open = {"agg": 3}` (hot, no restart) or revert the commit and restart under the rules. Nothing in the live path reads this.

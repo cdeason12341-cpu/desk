@@ -1094,7 +1094,7 @@
       const t = r.today || {}, a = r.all || {};
       const rej = (t.rejects || []).slice(0, 3).map(x => `${esc(x.label)} ${x.n}`).join(" · ");
       return `<div class="row" style="cursor:default;align-items:flex-start"><div class="grow"><div class="t">${esc(r.label)} <span class="badge">PAPER</span></div>
-        <div class="s" style="white-space:normal">${t.buys || 0} unique buy${t.buys === 1 ? "" : "s"} today · ${t.closed || 0} closed · WR ${wr(t.winRate)} · PF ${pf(t.pf)}${r.open ? " · " + r.open + " open" : ""}${r.watching ? " · watching " + r.watching : ""}</div>
+        <div class="s" style="white-space:normal">${t.buys || 0} unique buy${t.buys === 1 ? "" : "s"} today · ${t.closed || 0} closed · WR ${wr(t.winRate)} · PF ${pf(t.pf)} · ${r.open || 0}/${r.maxOpen || 3} open${r.watching ? " · watching " + r.watching : ""}</div>
         ${rej ? `<div class="s" style="white-space:normal">Top skips today: ${rej}</div>` : ""}
         <div class="s" style="white-space:normal;font-size:11px">All time ${money(a.net10 || 0)} at $10 · ${a.buys || 0} unique buys${a.perDay != null ? " (" + a.perDay + "/day)" : ""} · WR ${wr(a.winRate)} · PF ${pf(a.pf)} · ${money(a.net100 || 0)} at $100 · TP 20% book ${money(a.tp20net10 || 0)} at $10</div>
         <div class="s" style="white-space:normal;font-size:11px">${esc(r.rule)}</div></div>

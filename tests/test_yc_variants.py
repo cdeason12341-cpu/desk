@@ -213,7 +213,7 @@ def test_app_renders_variant_rows():
 
 def test_max_open_rechecked_at_fill(monkeypatch):
     c, v, ch, mint = _setup(monkeypatch, quote_sol=200.0, surge_age=None, mig_age=190.0)
-    for i in range(3):                                             # three other coins already open in both books
+    for i in range(yv.max_open(c, "agg")):                         # the book is already at Aggressive's cap
         for b in ("tp12", "tp20"):
             c.db.x("INSERT INTO yv_orders(ts,night,variant,book,mint,name,status,size_usd,tp_pct,sol_usd,fill_ts,basis_px,tokens,tokens10,liq)"
                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (time.time(), c.night, "agg", b, f"O{i}", "o", "open", 100, 12, 100, time.time(), 1, 1, 1, 50000))
@@ -227,3 +227,18 @@ def test_max_open_rechecked_at_fill(monkeypatch):
     _drain(v)
     assert c.db.one("SELECT COUNT(*) n FROM yv_orders WHERE variant='agg' AND mint=?", (mint,))["n"] == 0
     assert v.ev("agg", mint)["cat"] == "books"
+
+
+
+def test_aggressive_max_open_is_eight_others_stay_three():
+    c, _ = make_ctx()
+    assert yv.max_open(c, "agg") == 8
+    assert yv.max_open(c, "ctl") == yv.max_open(c, "mod") == yv.max_open(c, "ext") == 3
+    c.db.set_meta("yv_max_open", {"agg": 10})
+    assert yv.max_open(c, "agg") == 10 and yv.max_open(c, "ctl") == 3   # hot override, others untouched
+    c.db.set_meta("yv_max_open", {"agg": 99})
+    assert yv.max_open(c, "agg") == 30                                  # clamp
+
+
+def test_app_shows_variant_max_open():
+    assert "${r.open || 0}/${r.maxOpen || 3} open" in open("web/app.js").read()

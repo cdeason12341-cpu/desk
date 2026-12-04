@@ -52,13 +52,29 @@ VARIANTS = {
             "surge": True, "one_shot": False,
             "rule": "3–8 min after migration, surge seen, liquidity ≥ $25k, buy share ≥ 55%"},
     "agg": {"label": "YC Aggressive", "min_liq": 20000.0, "share": 0.50, "start_s": 120, "end_s": 600, "base": "mig",
-            "surge": False, "one_shot": False,
+            "surge": False, "one_shot": False, "max_open": 8,
             "rule": "2–10 min after migration, no surge needed, liquidity ≥ $20k, buy share ≥ 50%"},
     "ext": {"label": "YC Extended Window", "min_liq": 30000.0, "share": 0.60, "start_s": 300, "end_s": 900, "base": "seen",
             "end_base": "mig", "surge": True, "one_shot": False,
             "rule": "original gates (surge, liquidity ≥ $30k, buy share ≥ 60%) re-checked every 15 s from the 5-min signal until 15 min after migration"},
 }
 ORDER = ("ctl", "mod", "agg", "ext")
+
+
+def max_open(c, v) -> int:
+    """Per-variant paper cap, unique coins per book. Default 3 (the original book). YC Aggressive is 8 (DECISION 166,
+    owner t918s3493). Hot-settable without a restart: db meta yv_max_open = {"agg": 10} overrides the default for that
+    key only. Clamped 1–30. Live Young Coin and the other paper variants are unaffected."""
+    n = int(VARIANTS[v].get("max_open") or Y.MAX_OPEN)
+    try:
+        raw = (c.db.meta("yv_max_open") or {}) if c is not None else {}
+        if isinstance(raw, dict) and v in raw and raw[v] is not None:
+            n = int(raw[v])
+    except Exception:
+        pass
+    return max(1, min(30, n))
+
+
 CATS = {"liq": "liquidity too low", "share": "buy share too low", "surge": "no desk surge yet", "pool": "pool unreadable / empty",
         "flags": "mint / freeze / holder flags", "data": "no buy-share data", "late": "not reached in time", "dex": "no DexScreener pair",
         "dexliq": "DexScreener liquidity $0", "dexgap": "DexScreener vs pool gap", "sellq": "sell-quote check", "block": "desk block list",
@@ -180,7 +196,7 @@ def scorecard(c) -> dict:
         watching = (c.db.one("SELECT COUNT(*) n FROM yv_evals WHERE variant=? AND state='watching'", (v,)) or {}).get("n") or 0
         st_t, st_a = stats(today), stats(allc)
         out["rows"].append({
-            "key": v, "label": V["label"], "rule": V["rule"], "open": opened, "watching": watching,
+            "key": v, "label": V["label"], "rule": V["rule"], "open": opened, "maxOpen": max_open(c, v), "watching": watching,
             "today": {**st_t, "buys": buys_today, "tp20net10": stats(t20)["net10"],
                       "rejects": [{"cat": r["cat"], "label": CATS.get(r["cat"], r["cat"]), "n": r["n"]} for r in rej]},
             "all": {**st_a, "buys": buys_all, "days": days, "perDay": round(buys_all / days, 1) if days >= 0.25 else None, "tp20net10": stats(a20)["net10"], "tp20net100": stats(a20)["net100"],
@@ -510,7 +526,7 @@ class YCVariants:
     # ---- the paper buy (live-side pre-buy guards, then the young_coin.py fill)
     def books_blocked(self, v, book):
         db, n = self.c.db, self.c.night
-        if db.one("SELECT COUNT(*) n FROM yv_orders WHERE variant=? AND book=? AND status='open'", (v, book))["n"] >= Y.MAX_OPEN:
+        if db.one("SELECT COUNT(*) n FROM yv_orders WHERE variant=? AND book=? AND status='open'", (v, book))["n"] >= max_open(self.c, v):
             return "max open"
         net = db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM yv_orders WHERE variant=? AND book=? AND night=? AND status='closed'", (v, book, n))["p"]
         if float(net) <= -Y.KILL_USD:
