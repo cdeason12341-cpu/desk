@@ -7,7 +7,9 @@ ADMISSION (which coins are monitored) from PURCHASE (which would be bought), as 
     except hard non-candidates (not SOL-quoted, excluded, not a pump mint, old non-pump token, too big). Copycat / top-10 /
     passed coins ARE monitored; safety is re-checked before any hypothetical buy instead.
   * discovery polls on DexScreener /tokens (30 mints per call): every 5 min for the first 2 h of a coin's life, then every 15 min.
-  * ADMISSION (research thresholds): market cap >= $250k and DexScreener liquidity >= $30k. Admitted coins are snapshotted every
+  * ADMISSION (research thresholds): market cap >= $250k and liquidity >= $30k, liquidity measured as 2 x the pool's SOL side
+    (DexScreener liquidity.quote x SOL price), capped at DexScreener's USD liquidity, and the logger must have seen the coin at
+    <= $400k mc first (a real climb), so fake-fdv launches that start at $10M+ do not qualify. Admitted coins are snapshotted every
     60 s for 12 h (price, mc, liquidity, m5 volume / buys / sells), no breakout momentum required.
   * dip-monitor signal on the 1-minute snapshots (variants D = 20/30/40% below the highest price since admission, then a flat
     5-minute range <= 10%, no new low in the last 3 minutes, and a reclaim above the prior 4 minutes with m5 buys >= sells).
@@ -39,7 +41,7 @@ PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS u_state(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS u_coins(mint TEXT PRIMARY KEY, name TEXT, pool TEXT, pool_label TEXT, creator TEXT, first_seen REAL,
   scan_status TEXT, scan_reason TEXT, sent INTEGER, surge_ts REAL, top10 REAL, bp REAL, polls INTEGER DEFAULT 0, last_poll REAL,
-  max_mc REAL, max_liq REAL, admit_ts REAL, admit_mc REAL, admit_liq REAL, last_mc REAL, last_liq REAL);
+  min_mc REAL, max_mc REAL, max_liq REAL, admit_ts REAL, admit_mc REAL, admit_liq REAL, last_mc REAL, last_liq REAL);
 CREATE TABLE IF NOT EXISTS u_snaps(id INTEGER PRIMARY KEY, mint TEXT, ts REAL, px REAL, mc REAL, liq REAL, vol_m5 REAL,
   buys_m5 INTEGER, sells_m5 INTEGER, chg_m5 REAL, chg_h1 REAL);
 CREATE INDEX IF NOT EXISTS u_snaps_mint ON u_snaps(mint, ts);
@@ -70,6 +72,8 @@ class Universe:
     def __init__(self):
         os.makedirs(os.path.dirname(UNIV_DB), exist_ok=True)
         self.db = sqlite3.connect(UNIV_DB, timeout=30); self.db.row_factory = sqlite3.Row; self.db.executescript(SCHEMA)
+        if "min_mc" not in {r[1] for r in self.db.execute("PRAGMA table_info(u_coins)")}:
+            self.db.execute("ALTER TABLE u_coins ADD COLUMN min_mc REAL")
         self.http = httpx.AsyncClient(timeout=15, headers={"User-Agent": "grokbot-desk-universe/1"})
         self.dex_b, self.jup_b = Bucket(DEX_PER_MIN, DEX_GAP), Bucket(JUP_PER_MIN, 10.0)
         self.c = {}                                    # mint -> dict (mirrors u_coins)
@@ -117,7 +121,7 @@ class Universe:
 
     def save(self, c):
         cols = ["mint", "name", "pool", "pool_label", "creator", "first_seen", "scan_status", "scan_reason", "sent", "surge_ts", "top10", "bp",
-                "polls", "last_poll", "max_mc", "max_liq", "admit_ts", "admit_mc", "admit_liq", "last_mc", "last_liq"]
+                "polls", "last_poll", "min_mc", "max_mc", "max_liq", "admit_ts", "admit_mc", "admit_liq", "last_mc", "last_liq"]
         self.db.execute(f"INSERT OR REPLACE INTO u_coins({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [c.get(k) for k in cols])
 
     def due(self, now):
@@ -167,16 +171,23 @@ class Universe:
             self.db.commit()
 
     def on_pair(self, c, p, t):
-        mc = num(p.get("marketCap")) or num(p.get("fdv")); liq = num((p.get("liquidity") or {}).get("usd")) or 0.0
+        mc = num(p.get("marketCap")) or num(p.get("fdv")); liq_dex = num((p.get("liquidity") or {}).get("usd")) or 0.0
+        q = num((p.get("liquidity") or {}).get("quote"))         # SOL side of the pool (pairs are SOL-quoted)
+        liq = min(liq_dex, 2 * q * self.sol_usd) if (q is not None and self.sol_usd) else 0.0   # SOL-side x2 (unknown = 0): fake-fdv pools show huge USD liq
         px = num(p.get("priceUsd"))
         if not mc or not px: return
         c["last_mc"], c["last_liq"] = mc, liq
         c["max_mc"] = max(c.get("max_mc") or 0, mc); c["max_liq"] = max(c.get("max_liq") or 0, liq)
+        c["min_mc"] = min(c.get("min_mc") or mc, mc)
+        real_climb = c["min_mc"] <= 400_000                          # fake-fdv launches START far above a graduation price
         sane = mc <= ADMIT_MC_MAX and liq <= 0.5 * mc               # fake fdv / one-sided pools are not candidates
         if not sane: self.stats["insane_pair"] += 1
-        if not c.get("admit_ts") and sane and mc >= ADMIT_MC and liq >= ADMIT_LIQ:
+        if not real_climb: self.stats["no_real_climb"] += 1
+        if not c.get("admit_ts") and sane and real_climb and mc >= ADMIT_MC and liq >= ADMIT_LIQ:
             c["admit_ts"], c["admit_mc"], c["admit_liq"] = t, mc, liq; self.stats["admitted"] += 1
             self.peak[c["mint"]] = px
+            self.db.execute("INSERT INTO u_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (f"admit_dex_liq:{c['mint']}", str(liq_dex)))
         if not self.admitted_live(c, t): return
         tx = (p.get("txns") or {}).get("m5") or {}; b5, s5 = int(tx.get("buys") or 0), int(tx.get("sells") or 0)
         self.db.execute("INSERT INTO u_snaps(mint,ts,px,mc,liq,vol_m5,buys_m5,sells_m5,chg_m5,chg_h1) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -252,7 +263,10 @@ class Universe:
         while True:
             t = time.time()
             try:
-                if t - self.last_refresh >= 60: self.refresh()
+                if t - self.last_refresh >= 60:
+                    try: await self.sol_price()
+                    except Exception as e: log("sol price failed", str(e)[:80])
+                    self.refresh()
                 await self.poll()
             except Exception:
                 log("loop error", traceback.format_exc()[-600:])

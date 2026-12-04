@@ -2091,3 +2091,5 @@ Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no res
 - Self-stop: persisted `end_ts` plus `RuntimeMaxSec=86700`. Nice=10, CPUQuota=20%, MemoryMax=150M.
 **Started:** 6:20:35 PM CT Dec 3 2026; ends 6:20:35 PM CT Dec 4 2026. desk.service, desk-shadow.service and desk-universe.service were not touched.
 **Rollback:** `systemctl disable --now desk-txpilot` (nothing reads tx_pilot.db).
+
+**DECISION 159 follow-up (6:34 PM CT Dec 3 2026, same owner request t900u):** the universe logger's first hour admitted fake-fdv launches (e.g. coins that start at $20M–$100M mc with "+300,000% in 1h"). Admission now measures liquidity as 2 x the pool's SOL side (DexScreener liquidity.quote x SOL price, unknown = 0) and requires that the logger first saw the coin at <= $400k mc (a real climb). The 18 earlier admissions were cleared in data/universe.db. Only desk-universe was restarted; desk.service, desk-shadow.service and desk-txpilot.service were not touched. Still no orders, no RPC, no GeckoTerminal.
