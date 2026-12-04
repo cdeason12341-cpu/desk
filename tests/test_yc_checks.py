@@ -129,7 +129,10 @@ def test_bought_row_has_all_checks_passed_with_recorded_numbers():
     info = {"dexPx": 0.0005435, "dexLiq": 51578.95, "preBuyPx": 0.000623, "preBuySlipPct": 0.38, "liqTicket": 10.0, "finalSlipPct": 0.38,
             "roundTrip": {"status": "pass", "pct": 97.95, "min": 80.0}, "mc": 543494.0}
     _sig(c, M, "bought", "open", info)
-    row = YC.feed(c)[0]
+    assert all(x["mint"] != M for x in YC.feed(c))          # DECISION 167 (owner t923u): a bought coin leaves the watch list
+    ev = c.db.one("SELECT * FROM ypc_evals WHERE mint=?", (M,))
+    sg = c.db.one("SELECT * FROM strat_yc_signals WHERE mint=?", (M,))
+    row = YC.build_one(c, YC.rules_of(c.s), M, "Cat", ev, sg, time.time())
     r = by_id(row["checks"])
     assert row["state"] == "bought" and row["ready"] and row["summary"]["failed"] == 0 and row["summary"]["known"] == len(YC.GATES)
     assert r["share"]["value"] == "85% (gecko)" and r["found"]["value"].startswith("146s")
@@ -214,3 +217,23 @@ def test_found_in_time_before_the_mark_is_not_a_negative_number():
     assert rows["found"]["value"] == "checked before the mark" and rows["found"]["pass"] is True
     rows = by_id(YC.coin_checks({"stops": ["found"], "upto": "found", "late_s": 416.0, "stop_value": {"found": "416s after the 5-min mark"}}, ru))
     assert rows["found"]["pass"] is False and rows["found"]["value"].startswith("416s")
+
+
+def test_watch_list_drops_bought_closed_and_stale_coins():
+    """DECISION 167 (owner t923u / t925u): bought coins (open or closed, any day) and entries past the window never stay listed."""
+    c = _ctx()
+    old = "MintOLD1111111111111111111111111111111pump"
+    sold = "MintSOLD111111111111111111111111111111pump"
+    fresh = "MintNEW1111111111111111111111111111111pump"
+    _coin(c, old, mig=time.time() - 86400)
+    _eval(c, old, "skip", "liquidity $12,000 < $30,000", liq=12000.0)
+    c.db.x("UPDATE ypc_evals SET ts=? WHERE mint=?", (time.time() - 86000, old))
+    _coin(c, sold, mig=time.time() - 400)
+    _sig(c, sold, "bought", "open")
+    c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,status,a_kind,pnl_usd,closed_at) VALUES(?,?,?,?,?,?,?,?)",
+           (time.time(), c.night, "LIVE", sold, "closed", "yc", 0.7, time.time()))
+    _coin(c, fresh, mig=time.time() - 400)
+    _eval(c, fresh, "skip", "liquidity $12,000 < $30,000", liq=12000.0)
+    mints = [x["mint"] for x in YC.feed(c)]
+    assert mints == [fresh]
+    assert all(x["mint"] != sold for x in YC.watching(c, YC.rules_of(c.s)))

@@ -21,6 +21,8 @@ account rent of 0.00203928 SOL the live buys pay and never get back), so the own
 
 NO REAL ORDERS, BY CONSTRUCTION. PAPER_ONLY is a module constant; paper_guard() runs in __init__, the loop, every open and
 every close. This file imports no trader, GMGN client, signing, key or secrets code and never touches ctx.gmgn or ctx.yc_live.
+DECISION 167 (owner t920u): at the moment YC Aggressive's entry gate passes, handoff() passes the coin to ctx.yca_signal (the
+separate LIVE module yc_aggressive_live.py, own guards, caps and orders). That is a sync notice; this file still places nothing.
 Network reads only: Solana RPC getAccountInfo / getMultipleAccounts (batched, one call per tick for every watched pool),
 GeckoTerminal 1m candles under this module's own budget (<= GECKO_RPM, never within GECKO_SPACING_S of Young Coin's own call,
 cached CACHE_SHARE_S per pool, DexScreener m5 counts as the fallback), DexScreener /tokens and Jupiter lite-api quotes
@@ -193,7 +195,8 @@ def scorecard(c) -> dict:
         rej = c.db.rows("SELECT cat, COUNT(*) n FROM yv_evals WHERE variant=? AND state='rejected' AND night=? GROUP BY cat ORDER BY n DESC LIMIT 4",
                         (v, night))
         rej_all = c.db.rows("SELECT cat, COUNT(*) n FROM yv_evals WHERE variant=? AND state='rejected' GROUP BY cat ORDER BY n DESC LIMIT 6", (v,))
-        watching = (c.db.one("SELECT COUNT(*) n FROM yv_evals WHERE variant=? AND state='watching'", (v,)) or {}).get("n") or 0
+        watching = (c.db.one("SELECT COUNT(*) n FROM yv_evals WHERE variant=? AND state='watching' AND migrated_at>?",     # DECISION 167:
+                             (v, time.time() - V["end_s"] - 60)) or {}).get("n") or 0                                   # expired rows never count
         st_t, st_a = stats(today), stats(allc)
         out["rows"].append({
             "key": v, "label": V["label"], "rule": V["rule"], "open": opened, "maxOpen": max_open(c, v), "watching": watching,
@@ -519,9 +522,23 @@ class YCVariants:
                 for v in fire:
                     self.busy.add((v, m))
                 kw = {"liq": liq, "px": px, "sol": sol, "share": sh, "src": src, "flags": (self.flags.get(m) or (0, None, {}))[2]}
+                if "agg" in fire:
+                    self.handoff(r, now, px * sol, liq, kw)
                 t = asyncio.create_task(self.buy(r, fire, sp, kw), name=f"yv_{m[:6]}")
                 self.tasks.add(t)
                 t.add_done_callback(lambda _t, m=m, fire=tuple(fire): (self.tasks.discard(_t), [self.busy.discard((v, m)) for v in fire]))
+
+    # ---- DECISION 167: hand-off of a YC Aggressive gate pass to the separate live module (yc_aggressive_live.py)
+    def handoff(self, r, sig_ts, sig_px_usd, liq, kw):
+        """Sync notice only: ctx.yca_signal (set by main.py) gets the coin and starts its own task with its own guards and caps.
+        This engine places nothing, waits for nothing and never reads the result; a missing or failing hook changes nothing here."""
+        hook = getattr(self.c, "yca_signal", None)
+        if hook is None:
+            return
+        try:
+            hook(dict(r), sig_ts, sig_px_usd, liq, {"buy_share": kw.get("share"), "share_src": kw.get("src"), **(kw.get("flags") or {})})
+        except Exception as e:
+            self._log("handoff", r.get("mint"), type(e).__name__, str(e)[:80])
 
     # ---- the paper buy (live-side pre-buy guards, then the young_coin.py fill)
     def books_blocked(self, v, book):

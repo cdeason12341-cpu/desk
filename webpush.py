@@ -241,6 +241,8 @@ def render(kind: str, text: str, mint: str | None = None, ctx=None) -> dict | No
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), "ypc", url="#/paper")
     if kind == "strat_yc":                               # DECISION 156: Young Coin LIVE (Young Coin tab)
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"yc-{mint}" if mint else None, url="#/paper")
+    if kind == "strat_yca":                              # DECISION 167: YC Aggressive LIVE (its own tab)
+        return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"yca-{mint}" if mint else None, url="#/yca")
     if kind == "strat_qf":                               # DECISION 138: Quick Flip (own tab)
         return n("trades", _clip(first, 110), _clip(text.split("\n")[1] if "\n" in text else "", 120), f"qf-{mint}" if mint else None, url="#/strqf")
     if kind == "strat_hd":                               # DECISION 129: Hot Dip (Strat A's tab)

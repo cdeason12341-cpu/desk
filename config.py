@@ -643,6 +643,26 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
 SPECS += [
     _s("yc.dip_reserve_usd", 200.0, 0, 100000, aliases=("yc dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip (as Quick Flip had)
 ]
+# DECISION 167 (owner t920u "Put aggressive live next to yc"): YC Aggressive LIVE. yca.* twins of the yc.* keys, same engine path
+# (a_kind 'yca'), same exits / guards / $10 ticket / $200 dip reserve as live Young Coin; its own $50 daily loss kill and max open 8.
+# Entries come from yc_variants.py's YC Aggressive gate (liquidity >= $20k, buy share >= 50%, 2-10 min after migration, no surge)
+# handed to yc_aggressive_live.py. Defaults are OFF / PAPER: going live is the owner command (force=True, source owner-chat t920u).
+YCA_DEFAULTS = {**YC_DEFAULTS, "min_liq_usd": 20_000.0, "max_open": 8}
+
+
+def _yca_alias(a: str) -> str:
+    return "yc aggressive" if a == "strat f" else ("yca " + a[2:]) if a.startswith("f ") else "yca " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    _hi = 100 if _k == "stop_pct" else (1e12 if _k == "max_mc_usd" else _fs.hi)
+    _lo = 0 if _k in ("min_mc_usd", "min_liq_usd") else _fs.lo
+    SPECS.append(Spec("yca." + _k, YCA_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices,
+                      tuple(_yca_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
+SPECS += [
+    _s("yca.dip_reserve_usd", 200.0, 0, 100000, aliases=("yca dip reserve",), fmt="${v:,.2f}"),   # same $200 kept for Hot / Wide Dip as live Young Coin
+]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.
 CAP_KEYS = ("gmgn.cap_trade_usd", "gmgn.step_trade_usd", "gmgn.max_tickets_night", "gmgn.fallback_trade_usd", "gmgn.min_trade_usd", "gmgn.max_open")
@@ -679,6 +699,8 @@ PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138:
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct", "qf.name_guard_hours"}            # DECISION 138 / 154: off switch and name guard picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yc.")}   # DECISION 156: every Young Coin LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yc.enabled"}                   # DECISION 156: off switch picked up live
+PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}
 PROTECTED |= {"desk.near_ath_skip_pct"}   # DECISION 157: a buy gate on real-money strategies
@@ -688,8 +710,8 @@ BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.", "yca.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc ", "yca.": "yca "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)

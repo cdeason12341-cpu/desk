@@ -70,7 +70,7 @@ def held_why(c, mint) -> str | None:
     r = c.db.one(f"SELECT id, a_kind, name FROM gmgn_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})",
                  (mint, *ACTIVE))
     if r:
-        kind = {"f": "Wide Dip", "hd": "Hot Dip", "qf": "Quick Flip", "yc": "Young Coin", "a2": "A2.0"}.get(r["a_kind"], r["a_kind"] or "another strategy")
+        kind = {"f": "Wide Dip", "hd": "Hot Dip", "qf": "Quick Flip", "yc": "Young Coin", "yca": "YC Aggressive", "a2": "A2.0"}.get(r["a_kind"], r["a_kind"] or "another strategy")
         return f"already held by {kind}"
     try:
         if c.db.one(f"SELECT id FROM strat_b_orders WHERE mode='LIVE' AND mint=? AND status IN ({ph})", (mint, *ACTIVE)):

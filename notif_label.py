@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
-LABELS = ("Young Coin (paper)", "Young Coin", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Quick Flip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
+LABELS = ("YC Aggressive", "Young Coin (paper)", "Young Coin", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Quick Flip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
 
 def who(kind: str, text: str) -> str:
@@ -17,6 +17,8 @@ def who(kind: str, text: str) -> str:
     first = (text or "").split("\n", 1)[0]
     if kind == "young_paper" or first.startswith("Young Coin (paper) "):   # DECISION 135: paper books, never Strat A
         return "Young Coin"                                                 # DECISION 156: headline is "Young Coin" now that it is LIVE
+    if kind == "strat_yca" or first.startswith(("YC Aggressive:", "YC Aggressive ")):   # DECISION 167: YC Aggressive LIVE, never muted
+        return "YC Aggressive"
     if kind == "strat_yc" or first.startswith(("Young Coin:", "Young Coin ")):   # DECISION 156: Young Coin LIVE, never muted
         return "Young Coin"
     if kind == "strat_b2" or first.startswith("Strat B2.0 "):   # DECISION 100
@@ -148,7 +150,7 @@ def is_labelled(text: str) -> bool:
     t = text or ""
     if t.startswith(tuple(f"{l} " for l in LABELS)):
         return True
-    return t.startswith(("Desk:", "Wide Dip:", "Hot Dip:", "Quick Flip:", "Young Coin:"))                     # "Desk: A2.0 kill hit" is already the headline
+    return t.startswith(("Desk:", "Wide Dip:", "Hot Dip:", "Quick Flip:", "Young Coin:", "YC Aggressive:"))                     # "Desk: A2.0 kill hit" is already the headline
 
 
 def telegram(kind: str, text: str) -> str:

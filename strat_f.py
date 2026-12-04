@@ -102,12 +102,15 @@ QF = Inst("qf", "Quick Flip", "strat_qf", "qf", "strat_qf", "qf", "quick_flip", 
           {"tp": "qf tp", "stop": "qf stop", "maxhold": "qf max hold", "trail": "qf trail"})        # DECISION 138 / 152
 YC = Inst("yc", "Young Coin", "strat_yc", "yc", "strat_yc", "yc", "young_coin_live", "strat_yc", "YC",
           {"tp": "yc tp", "stop": "yc stop", "maxhold": "yc max hold"})       # DECISION 156: Young Coin LIVE (entries from young_coin_live.py)
-INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC}
-A_KINDS = ("f", "hd", "qf", "yc")                # gmgn_orders rows run by this module's exits
+YCA = Inst("yca", "YC Aggressive", "strat_yca", "yca", "strat_yca", "yca", "yc_aggressive_live", "strat_yca", "YCA",
+           {"tp": "yca tp", "stop": "yca stop", "maxhold": "yca max hold"})    # DECISION 167: YC Aggressive LIVE (entries from yc_aggressive_live.py)
+INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA}
+A_KINDS = ("f", "hd", "qf", "yc", "yca")         # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
                   "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained",
                   "qf trail": "trailing take-profit",
-                  "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time"})       # DECISION 156
+                  "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
+                  "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time"})   # DECISION 167
 
 
 def inst_of(x) -> Inst:
@@ -130,7 +133,7 @@ def shared_rebuy_event(db, mint) -> tuple | None:
     a later close moves it forward)."""
     rows = db.rows(
         "SELECT a_kind, filled_at, closed_at FROM gmgn_orders "
-        "WHERE mint=? AND mode='LIVE' AND a_kind IN ('f','hd','qf','yc') AND status NOT IN ('refused','failed')",
+        "WHERE mint=? AND mode='LIVE' AND a_kind IN ('f','hd','qf','yc','yca') AND status NOT IN ('refused','failed')",
         (mint,))
     best = None
     for r in rows:
@@ -549,8 +552,10 @@ async def kill_check(c, push=None, inst=None) -> str | None:
         return None
     c.db.set_meta(I.tripped, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
     others = ("Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip and Hot Dip" if I.key == "yc"
+              else "Young Coin, Wide Dip and Hot Dip" if I.key == "yca"
               else "Wide Dip, A2.0 and B2.0")   # (Quick Flip has its own loss stop)
-    text = (f"Desk: {I.label} kill hit\n"
+    head = f"{I.label}: daily loss limit hit" if I.key == "yca" else f"Desk: {I.label} kill hit"   # DECISION 167: headline starts with the strategy
+    text = (f"{head}\n"
             f"{I.label} lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
             f"No new {I.label} buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
             f"and max hold. {others} are not affected.")

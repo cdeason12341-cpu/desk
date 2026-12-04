@@ -118,6 +118,11 @@ class Builder:
                 d["liveBook"] = young_coin_live.scorecard(self.c)
             except Exception as e:
                 self.c.error("publisher", "young_coin_live", str(e)[:200])
+            try:                                     # DECISION 167: YC Aggressive LIVE book (a_kind 'yca'), real money
+                import yc_aggressive_live
+                d["ycaBook"] = yc_aggressive_live.scorecard(self.c)
+            except Exception as e:
+                self.c.error("publisher", "yc_aggressive_live", str(e)[:200])
             try:                                     # DECISION 165: YC Moderate / Aggressive / Extended Window (paper only)
                 import yc_variants
                 d["variants"] = yc_variants.scorecard(self.c)
@@ -179,7 +184,7 @@ class Builder:
             return f" · {L8_SKIP_NOTE}" if mint and mint_l8_skipped(c, mint) else ""
 
         A = out["A"]
-        for o in c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND (ts>=? OR closed_at>=?) AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc') ORDER BY id DESC LIMIT 80",
+        for o in c.db.rows("SELECT * FROM gmgn_orders WHERE mode='LIVE' AND (ts>=? OR closed_at>=?) AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca') ORDER BY id DESC LIMIT 80",
                            (since_t, since_t)):
             nm = o["name"] or o["symbol"] or (o["mint"] or "")[:6]
             if o["status"] == "refused":
@@ -1022,27 +1027,27 @@ class Builder:
 
         def side(mode):
             pos = c.db.rows("SELECT * FROM positions WHERE mode=? ORDER BY opened_at DESC LIMIT 60", (mode,))
-            gm = c.db.rows("SELECT * FROM gmgn_orders WHERE mode=? AND status NOT IN ('refused','failed') AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc') ORDER BY id DESC LIMIT 60", (mode,))   # DECISION 106: A2.0 LIVE in strat_a2.json
+            gm = c.db.rows("SELECT * FROM gmgn_orders WHERE mode=? AND status NOT IN ('refused','failed') AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca') ORDER BY id DESC LIMIT 60", (mode,))   # DECISION 106: A2.0 LIVE in strat_a2.json
             rows = [pos_row(p) for p in pos] + [gm_row(o) for o in gm]
             rows.sort(key=lambda r: r.get("openedAt") or r.get("t") or "", reverse=True)
             closed = [r for r in rows if not r["open"] and r.get("pnlUsd") is not None]
             since, manual, manual_wins, seed_tonight = self._pnl_baseline(mode)
             if since is None:
                 tonight_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM positions WHERE mode=? AND night=? AND status='closed'", (mode, c.night))
-                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc')", (mode, c.night))
+                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca')", (mode, c.night))
                 all_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE mode=? AND status='closed'", (mode,))
-                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc')", (mode,))
+                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca')", (mode,))
                 wins = sum(1 for r in closed if (r["pnlUsd"] or 0) > 0)
                 losses = sum(1 for r in closed if (r["pnlUsd"] or 0) <= 0)
             else:
                 tonight_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM positions WHERE mode=? AND night=? AND status='closed' AND closed_at>=?", (mode, c.night, since))
-                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc')", (mode, c.night, since))
+                tonight_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p, COUNT(*) n FROM gmgn_orders WHERE mode=? AND night=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca')", (mode, c.night, since))
                 all_pos = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM positions WHERE mode=? AND status='closed' AND closed_at>=?", (mode, since))
-                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc')", (mode, since))
+                all_gm = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca')", (mode, since))
                 wl = c.db.one("SELECT COALESCE(SUM(CASE WHEN pnl_usd>0 THEN 1 ELSE 0 END),0) w, "
                               "COALESCE(SUM(CASE WHEN pnl_usd<=0 THEN 1 ELSE 0 END),0) l FROM ("
                               "SELECT pnl_usd FROM positions WHERE mode=? AND status='closed' AND closed_at>=? "
-                              "UNION ALL SELECT pnl_usd FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc'))",
+                              "UNION ALL SELECT pnl_usd FROM gmgn_orders WHERE mode=? AND closed_at IS NOT NULL AND closed_at>=? AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca'))",
                               (mode, since, mode, since))
                 wins = int(wl["w"] or 0) + int(manual_wins or 0)
                 losses = int(wl["l"] or 0)
@@ -1095,6 +1100,8 @@ def _a_label(s, o):
         return "Hot Dip · LIVE"
     if k == "yc":                                    # DECISION 156
         return "Young Coin · LIVE"
+    if k == "yca":                                   # DECISION 167
+        return "YC Aggressive · LIVE"
     if (o.get("mode") or "") != "PAPER":
         return "LIVE · small" if k == "small" else "LIVE"
     return "PAPER · small" if k == "small" else "PAPER"

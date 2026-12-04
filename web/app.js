@@ -271,9 +271,9 @@
   // Set HIDE_V2 to false to bring the tabs and cards back; old #/stra2 and #/stratb2 links then open those tabs again.
   const HIDE_V2 = true;
   const V2 = HIDE_V2 ? "strf" : "stra2";
-  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper" };
+  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -400,6 +400,7 @@
         el.textContent = live ? "LIVE" : enabled ? mode : "OFF"; el.classList.toggle("off", !enabled);
       }); }   // DECISION 129: Hot Dip in Strat A's tab slot
     { const y = F("ypc.json") || {}, L = y.liveBook || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { const t = L.live ? "LIVE" : L.enabled ? (L.mode || "PAPER") : (y.off ? "OFF" : "PAPER"); el.textContent = t; el.classList.toggle("off", !L.live && !!y.off); }); }   // DECISION 137 / 156: LIVE when the Young Coin live book is on
+    { const B = (F("ypc.json") || {}).ycaBook || {}; document.querySelectorAll(".tabs a[data-tab=yca] .tabbadge").forEach(el => { el.textContent = B.live ? "LIVE" : B.enabled ? (B.mode || "PAPER") : "OFF"; el.classList.toggle("off", !B.live); }); }   // DECISION 167: YC Aggressive LIVE badge
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -761,6 +762,7 @@
       + (HIDE_V2 ? fCard(F("strat_f.json")) : a2Card(a2, bg.A2)) + `</div>`;   // DECISION 130: Wide Dip sits next to Hot Dip while A2.0 is hidden
     h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")}${qfBudgetCard(F("strat_qf.json"))}</div>`;   // DECISION 138
     h += `<div class="grid2" style="margin-top:8px">${fCard((F("ypc.json") || {}).liveBook, "Young Coin", "#/paper")}${ypcCard(F("ypc.json"))}</div>`;   // DECISION 156: Young Coin LIVE card + its paper books (never mixed into live P&L)
+    h += `<div class="grid2" style="margin-top:8px">${fCard((F("ypc.json") || {}).ycaBook, "YC Aggressive", "#/yca")}</div>`;   // DECISION 167: YC Aggressive LIVE card, next to Young Coin
     if (!HIDE_V2) h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
     if (!HIDE_V2 && b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
     const a2L = a2?.mode === "LIVE";
@@ -1129,7 +1131,9 @@
     h += `<h1>Open (real money)</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Young Coin position open", "It buys a graduate about 5 minutes after migration when it clears every gate."));
     if (f.feed || f.deskChecks) {   // DECISION 162 (owner t907u): the Young Coin buy checklist, display only
       h += ycFunnel(f.funnel);
-      h += dipChecklist(f, { title: "Young Coin buy checklist", unit: "recent coins", nearText: "reached the live checks",
+      const held = new Set([...(f.open || []), ...(f.closed || [])].map(o => o.mint));   // DECISION 167 (owner t923u / t925u): bought coins live under Open / Closed only
+      const feed = (f.feed || []).filter(x => x.state !== "bought" && !held.has(x.mint));
+      h += dipChecklist({ ...f, feed, watching: feed.length }, { title: "Young Coin buy checklist", unit: "recent coins", nearText: "reached the live checks",
         emptyOn: "No Young Coin candidates yet", emptyOff: "Young Coin is off",
         hint: "Coins show here when the desk sees a pump.fun graduate with a surge, then again after the 5-minute check. Tap a coin for its checklist: every check in the order the desk runs it, what it needs, and this coin's number." });
       h += `<div class="sub" style="margin:2px 4px 10px;white-space:normal">Read only. The list is the desk's real buy rules in the order they run. "cleared" means the desk keeps no number for that check but the coin got past it. "not reached" means an earlier check stopped it.</div>`;
@@ -1137,6 +1141,31 @@
     h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No live Young Coin trades yet", "Results show here with on-chain P&L."));
     if ((f.signals || []).length) h += `<h1>Latest live decisions</h1><div class="card list">${f.signals.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h;
+  }
+  function ycAggressive() {   // DECISION 167 (owner t920u): YC Aggressive LIVE, real money, $10, its own cap and $50 daily loss limit
+    const g = gate(); if (g) return g;
+    const f = (F("ypc.json") || {}).ycaBook;
+    if (!f) return `<h1>YC Aggressive</h1>` + emptyBox("Not published yet", "YC Aggressive shows here once the desk publishes it.");
+    const lab = f.live ? "LIVE" : f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {};
+    let h = `<h1>YC Aggressive · real money <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
+      <div class="card real"><div class="rowx"><div class="sub">Today (resets 8 AM CT)${f.live ? " · real money" : ""}</div><span class="badge${f.live ? " live" : ""}">${esc(lab)}</span></div>
+      <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+      <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(f.open || []).length}/${f.maxOpen} open · ${money(f.tradeUsd || 0)} a buy</div>
+      <div class="sub">Daily loss limit ${k.limitUsd ? money(-k.limitUsd) : "off"}${k.tripped ? ' · <b class="red">hit, off until 8 AM CT</b>' : ` · used ${money(k.netUsd || 0)}`}</div>
+      ${f.dipReserveUsd ? `<div class="sub">Keeps ${money(f.dipReserveUsd)} of the wallet free for Hot Dip / Wide Dip (same as Young Coin)</div>` : ""}
+      <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>
+      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub">Buys: ${esc(f.entry || "")}.</div><div class="sub">Sells: ${esc(f.exits || "")}.</div><div class="sub">${esc(f.note || "")}</div></div>`;
+    const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge live">LIVE</span></div>
+      <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
+      <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
+    h += `<h1>Open (real money)</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No YC Aggressive position open", "It buys a graduate 2–10 minutes after migration when it clears every gate."));
+    const held = new Set([...(f.open || []), ...(f.closed || [])].map(o => o.mint));
+    const wl = (f.watchList || []).filter(x => !held.has(x.mint) && !/^pool/.test(x.why || "") && (x.liq == null || x.liq >= 10000));   // owner t923u / t925u: never a bought coin, never past its window; only coins near the $20k gate
+    h += `<h1>Watching now · ${wl.length}</h1>` + (wl.length ? `<div class="card list">${wl.map(x => `<a class="row" href="#/coin/${encodeURIComponent(x.mint)}"><div class="grow"><div class="t">${esc(x.name || short(x.mint))}</div><div class="s" style="white-space:normal">${esc(x.why || "")}</div></div><div class="r"><div class="s">${Math.round((x.ageS || 0) / 60)}m old</div><div class="s">${Math.round((x.leftS || 0) / 60)}m left</div></div></a>`).join("")}</div>`
+      : emptyBox("Nothing in its window right now", "Graduates show here from 2 to 10 minutes after migration while the gate checks them every 15 seconds."));
+    h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No YC Aggressive trades yet", "Results show here with on-chain P&L."));
+    if ((f.skips || []).length) h += `<h1>Recent skips</h1><div class="card list">${f.skips.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
+    return h + `<div class="hint">The YC Aggressive paper book (Young Coin tab, variants) keeps running for comparison and is not real money. This app is read-only.</div>`;
   }
   function qfBudgetCard(f) {   // DECISION 138: Quick Flip's $50 slice of the wallet
     if (!f) return `<div class="card scard paper"><div class="t1">Quick Flip budget</div><div class="sub">Not published yet</div></div>`;
@@ -1720,7 +1749,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "paper" ? youngPaper() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
+      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

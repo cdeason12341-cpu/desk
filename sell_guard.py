@@ -32,7 +32,7 @@ RATE_LIMIT_MARKERS = (
     "Too Many Requests", "status 429", "HTTP 429", " 429 ",
 )
 
-LABEL = {"f": "Wide Dip", "hd": "Hot Dip", "qf": "Desk", "yc": "Young Coin"}   # DECISION 156
+LABEL = {"f": "Wide Dip", "hd": "Hot Dip", "qf": "Desk", "yc": "Young Coin", "yca": "YC Aggressive"}   # DECISION 156 / 167
 
 
 def alert_label(a_kind) -> str:

@@ -432,30 +432,57 @@ def iso_(ts):
     return dt.datetime.fromtimestamp(ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if ts else None
 
 
+FEED_KEEP_S = 15 * 60          # DECISION 167 (owner t923u / t925u): a coin leaves the watch list 15 min after migration
+
+
+def traded_mints(c) -> set:
+    """Every coin live Young Coin or YC Aggressive bought (open or closed, any day). Those show under Open / Closed only."""
+    out = set()
+    for q in ("SELECT DISTINCT mint FROM strat_yc_signals WHERE action IN ('bought','buying')",
+              "SELECT DISTINCT mint FROM strat_yca_signals WHERE action IN ('bought','buying')",
+              "SELECT DISTINCT mint FROM gmgn_orders WHERE mode='LIVE' AND a_kind IN ('yc','yca') AND status NOT IN ('refused','failed')"):
+        try:
+            out |= {r["mint"] for r in c.db.rows(q)}
+        except Exception:
+            pass
+    return out
+
+
+def _fresh(c, mint, ts, now) -> bool:
+    """Still inside the Young Coin window: migrated (or, unknown, decided) less than FEED_KEEP_S ago."""
+    row = c.db.one("SELECT migrated_at FROM coins WHERE mint=?", (mint,)) or {}
+    t0 = num(row.get("migrated_at")) or num(ts)
+    return t0 is not None and now - t0 < FEED_KEEP_S
+
+
 def feed(c, limit_n=18, now=None) -> list:
-    """Recent coins, newest decision first: every live decision, plus the latest signal-stage skips."""
+    """Coins still in play, newest decision first: live decisions and signal-stage skips from the last FEED_KEEP_S.
+    DECISION 167 (owner t923u / t925u): bought coins (open or closed, any day) and expired entries are dropped; before, every
+    bought row ranked first forever (rank 'bought' = 0) and the list had no age limit, so old buys stayed pinned at the top."""
     s = c.s
     ru = rules_of(s)
     now = float(now or c.clock())
-    sigs = c.db.rows("SELECT * FROM strat_yc_signals ORDER BY id DESC LIMIT 30")
-    evs = c.db.rows("SELECT * FROM ypc_evals ORDER BY id DESC LIMIT 120")
+    done = traded_mints(c)
+    sigs = c.db.rows("SELECT * FROM strat_yc_signals WHERE ts>? ORDER BY id DESC LIMIT 30", (now - FEED_KEEP_S,))
+    evs = c.db.rows("SELECT * FROM ypc_evals WHERE ts>? ORDER BY id DESC LIMIT 120", (now - FEED_KEEP_S,))
     by_ev = {e["mint"]: e for e in evs}
-    out, seen = [], set()
+    out, seen = [], set(done)
     for sg in sigs:
-        if sg["mint"] in seen:
+        if sg["mint"] in seen or not _fresh(c, sg["mint"], sg.get("ts"), now):
             continue
         seen.add(sg["mint"])
         out.append(build_one(c, ru, sg["mint"], sg.get("name"), by_ev.get(sg["mint"]), sg, now))
     for e in evs:
-        if e["mint"] in seen:
+        if e["mint"] in seen or not _fresh(c, e["mint"], e.get("ts"), now):
             continue
         seen.add(e["mint"])
         out.append(build_one(c, ru, e["mint"], e.get("name"), e, None, now))
         if len(out) >= limit_n:
             break
-    rank = {"bought": 0, "passed": 1, "signal": 2, "skipped": 3}
+    out = [x for x in out if x["state"] != "bought"]
+    rank = {"passed": 1, "signal": 2, "skipped": 3}
     out.sort(key=lambda x: x["at"] or "", reverse=True)          # newest first ...
-    out.sort(key=lambda x: rank.get(x["state"], 4))              # ... then live buys, live stops, the rest (stable)
+    out.sort(key=lambda x: rank.get(x["state"], 4))              # ... then live stops, the rest (stable)
     return out[:limit_n]
 
 
@@ -469,8 +496,9 @@ def watching(c, ru, now=None, limit_n=6) -> list:
         "AND NOT EXISTS(SELECT 1 FROM ypc_evals e WHERE e.mint=c.mint) ORDER BY c.migrated_at DESC LIMIT 40",
         (now - ru["delayS"] - 600, now))
     out = []
+    done = traded_mints(c)                                         # DECISION 167: never a coin already bought live
     for r in rows:
-        if r["surge_ts"] is None:
+        if r["surge_ts"] is None or r["mint"] in done:
             continue
         dts = max(float(r["migrated_at"]), float(r["first_seen"] or 0)) + ru["delayS"]
         d = {"s": c.s, "pool_label": r["pool_label"], "migrated_at": r["migrated_at"], "surge_ts": r["surge_ts"], "stops": [], "upto": "surge",
@@ -581,7 +609,7 @@ def payload(c, limit_n=18) -> dict:
         fd = feed(c, limit_n=limit_n)
         out["feed"] = wt + fd
         out["watching"] = len(out["feed"])
-        out["near"] = sum(1 for x in fd if x["state"] in ("bought", "passed"))
+        out["near"] = sum(1 for x in fd if x["state"] == "passed")
     except Exception as e:
         out.update(feed=[], watching=0, near=0)
         c.error("yc_checks", "feed", repr(e)[:200])
