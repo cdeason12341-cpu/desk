@@ -58,7 +58,7 @@ def test_thresholds_are_the_code_constants_and_live_settings():
     ru = YC.rules_of(c.s)
     assert (ru["minLiqUsd"], ru["minBuyShare"], ru["top10Max"], ru["bundleMax"], ru["devMax"], ru["lateS"], ru["delayS"]) == \
         (Y.MIN_LIQ_USD, Y.MIN_BUY_SHARE, Y.TOP10_MAX, Y.BUNDLE_MAX, Y.DEV_MAX, Y.LATE_S, Y.DELAY_S)
-    assert (ru["tradeUsd"], ru["maxOpen"], ru["maxEntrySlipPct"], ru["maxLossUsd"], ru["dipReserveUsd"], ru["tpPct"]) == (10, 3, 4, 50, 200, 12)
+    assert (ru["tradeUsd"], ru["maxOpen"], ru["maxEntrySlipPct"], ru["maxLossUsd"], ru["dipReserveUsd"], ru["tpPct"]) == (10, 3, 4, 50, 100, 12)
     c.s.set("yc.max_open", 2, source="t", force=True)
     assert YC.rules_of(c.s)["maxOpen"] == 2
 

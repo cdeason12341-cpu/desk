@@ -641,7 +641,7 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
     SPECS.append(Spec("yc." + _k, YC_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices,
                       tuple(_yc_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
 SPECS += [
-    _s("yc.dip_reserve_usd", 200.0, 0, 100000, aliases=("yc dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip (as Quick Flip had)
+    _s("yc.dip_reserve_usd", 100.0, 0, 100000, aliases=("yc dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip (DECISION 168: $200 -> $100, owner t925s3528)
 ]
 # DECISION 167 (owner t920u "Put aggressive live next to yc"): YC Aggressive LIVE. yca.* twins of the yc.* keys, same engine path
 # (a_kind 'yca'), same exits / guards / $10 ticket / $200 dip reserve as live Young Coin; its own $50 daily loss kill and max open 8.
@@ -661,7 +661,7 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
     SPECS.append(Spec("yca." + _k, YCA_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices,
                       tuple(_yca_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
 SPECS += [
-    _s("yca.dip_reserve_usd", 200.0, 0, 100000, aliases=("yca dip reserve",), fmt="${v:,.2f}"),   # same $200 kept for Hot / Wide Dip as live Young Coin
+    _s("yca.dip_reserve_usd", 100.0, 0, 100000, aliases=("yca dip reserve",), fmt="${v:,.2f}"),   # same $100 (DECISION 168, was $200) kept for Hot / Wide Dip as live Young Coin
 ]
 # Only changeable with force=True: desk.mode/gmgn.mode via paper|live commands, caps via the owner's
 # Telegram 'cap ...' + 'CONFIRM CAP', gate only by a recorded owner rule change.

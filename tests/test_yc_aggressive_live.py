@@ -18,7 +18,7 @@ def test_settings_defaults_off_protected_and_yc_untouched():
     by = config.BY_KEY
     assert by["yca.enabled"].default is False and by["yca.mode"].default == "PAPER"
     assert by["yca.trade_usd"].default == 10.0 and by["yca.max_trade_usd"].default == 10.0 and by["yca.max_loss_usd"].default == 50.0
-    assert by["yca.max_open"].default == 8 and by["yca.min_liq_usd"].default == 20000.0 and by["yca.dip_reserve_usd"].default == 200.0
+    assert by["yca.max_open"].default == 8 and by["yca.min_liq_usd"].default == 20000.0 and by["yca.dip_reserve_usd"].default == 100.0 and by["yc.dip_reserve_usd"].default == 100.0
     for k in ("tp_pct", "stop_pct", "stop_confirm_s", "backstop_pct", "max_hold_min", "max_entry_slip_pct", "swap_slippage_pct",
               "tp_backup_s", "max_detect_lag_s", "min_trade_usd", "ticket_tiers"):
         assert by["yca." + k].default == by["yc." + k].default, k            # the live Young Coin exits / guards, unchanged
@@ -69,10 +69,20 @@ def test_open_cap_counts_only_yca_rows():
 
 
 def test_dip_reserve_applies_to_yca():
-    c, _ = make_ctx(**LIVE)
+    c, _ = make_ctx(**{**LIVE, "yca.dip_reserve_usd": 200.0})
     with pytest.raises(gt.CapError) as e:          # 3.25 SOL at $64 ~ $208: a $10 buy would leave < $200 for Hot / Wide Dip
         gt.check_caps(c.s, c.db, c.night, "LIVE", 10.0, 156_000_000, 64.0, 3_250_000_000, strategy="YCA")
     assert "keeping $200" in str(e.value)
+
+
+def test_dip_reserve_100_lets_a_10_buy_through():   # DECISION 168 (owner t925s3528): reserve $200 -> $100
+    for strat, key in (("YCA", "yca.dip_reserve_usd"), ("YC", "yc.dip_reserve_usd")):
+        c, _ = make_ctx(**{**LIVE, "yc.enabled": True, "yc.mode": "LIVE"})
+        assert float(c.s[key]) == 100.0
+        try:
+            gt.check_caps(c.s, c.db, c.night, "LIVE", 10.0, 156_000_000, 64.0, 3_250_000_000, strategy=strat)
+        except gt.CapError as e:
+            assert "Hot Dip / Wide Dip" not in str(e), str(e)
 
 
 def test_daily_loss_limit_is_its_own():
