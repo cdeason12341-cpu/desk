@@ -1,0 +1,26 @@
+[Unit]
+Description=Desk transaction-collector 24h PILOT (research only: no orders, no wallet; writes data/tx_pilot.db; stops itself after 24h)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/tx_pilot.py
+Environment=TZ=America/Chicago
+Environment=TXPILOT_DB=/opt/desk/data/tx_pilot.db
+Environment=TXPILOT_HTTP=https://solana-rpc.publicnode.com
+Environment=TXPILOT_WSS=wss://api.mainnet-beta.solana.com
+Environment=TXPILOT_RUN_S=86400
+Environment=TXPILOT_POOLS=QEPE=HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN,GCM=CQmTy2EaKSPWnpQYhFNmQz15Y2uBiRMzNRe77VCkJe4B,QCOMP=GoMts5pLoCVBg9JhgEvEEDUufpAxSyB7UJnShvrhzBmq
+Restart=on-failure
+RestartSec=20
+RuntimeMaxSec=86700
+Nice=10
+CPUQuota=20%
+MemoryMax=150M
+StandardOutput=append:/opt/desk/logs/txpilot.log
+StandardError=append:/opt/desk/logs/txpilot.log
+
+[Install]
+WantedBy=multi-user.target

@@ -2068,3 +2068,14 @@ Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no res
 **Research (box, /workspace/stopbt/t900):** rejection funnel, expanded-universe backtest (strict T896 fills) and capacity notes in `T900_NOTES.md`. Nothing goes live without the owner's explicit OK.
 **Rollback:** `systemctl disable --now desk-universe` (the desk does not read universe.db).
 **Started:** desk-universe.service active since 5:59:38 PM CT Dec 3 2026; first cycle polled 90 mints in 3 DexScreener calls; desk.service and desk-shadow.service stayed active.
+
+## DECISION 160 — Transaction-collector 24-hour pilot, research only (owner t896u, 2026-12-03)
+**Owner request (t896u, widget "Yes, start the free trial"):** run a FREE 24-hour swap-level collector to test whether unique buyers, net inflow and large-holder sells can add edge. (Number 159 had already been taken by desk-universe, so this is 160.)
+
+**What changed:** a new, separate systemd unit `desk-txpilot.service` runs `tx_pilot.py`. It places **no orders**, has no wallet or keys, imports no desk module and never opens `desk.db`. It writes only `data/tx_pilot.db`.
+- Pools (pump-amm, SOL-quoted): QEPE `HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN`, GCM `CQmTy2EaKSPWnpQYhFNmQz15Y2uBiRMzNRe77VCkJe4B`, QCOMP (qOMPUTE) `GoMts5pLoCVBg9JhgEvEEDUufpAxSyB7UJnShvrhzBmq`.
+- Free sources only, no signup: swap signatures come from `logsSubscribe` (one websocket per pool, confirmed commitment) on `wss://api.mainnet-beta.solana.com` (connections only, the desk's HTTP request budget is not used; publicnode's websocket dropped one pool's stream entirely). Amounts come from `getTransaction` (jsonParsed, tx version up to 1) on `https://solana-rpc.publicnode.com`, a separate endpoint, capped at 15 req/s with adaptive back-off on 429/5xx. The desk's mainnet-beta HTTP budget and the GMGN gate are untouched.
+- Each swap row: `sig`, `block_time`, `recv_ts`, `side` (buy/sell/lp_add/lp_remove from the pool's WSOL and token vault deltas), `sol` (pool WSOL vault delta, excludes protocol fees), `tok`, `wallet` (first signer), the wallet's token balance before/after and SOL delta. Overflow is stored as `status='dropped'` (never silently lost); `stats10s` keeps seen/fetched/dropped/notfound per pool every 10 s; `events` logs back-offs and websocket reconnects (with a gap backfill via `getSignaturesForAddress`).
+- Self-stop: the end time is persisted in `meta` (a restart does not extend it) and the unit also has `RuntimeMaxSec=86700`. Nice=10, CPUQuota=20%, MemoryMax=150M.
+**Started:** 6:02:37 PM CT Dec 3 2026; ends 6:02:37 PM CT Dec 4 2026. desk.service, desk-shadow.service and desk-universe.service were not touched.
+**Rollback:** `systemctl disable --now desk-txpilot` (nothing reads tx_pilot.db).
