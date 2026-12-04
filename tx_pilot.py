@@ -1,30 +1,36 @@
-"""Free transaction-level collector PILOT (DECISION 159, owner t896u widget "Yes, start the free trial"). Research only.
+"""Free transaction-level collector PILOT (DECISION 160 / 161). Research only.
 
-Records every successful swap / LP event on 2-3 shortlisted pools so unique buyers, net SOL inflow, buyer concentration and large-holder
-sells can be computed later (Phases 8-9 of the T896 directive). It places NO orders, has no wallet, no keys, no GMGN calls, imports nothing
-from the desk, and never opens desk.db. It writes only /opt/desk/data/tx_pilot.db.
+Records every successful swap / LP event on the configured pool(s) so unique buyers, net SOL inflow,
+buyer concentration and large-holder sells can be computed later. It places NO orders, has no wallet,
+no keys, no GMGN calls, imports nothing from the desk, and never opens desk.db. It writes only
+/opt/desk/data/tx_pilot.db (earlier runs are kept and tagged in the `runs` table / `run` column).
 
-Source (free, no signup, no key): the PUBLIC node https://solana-rpc.publicnode.com / wss://solana-rpc.publicnode.com.
-  * logsSubscribe(mentions=[pool]) gives every transaction touching the pool (signature, error flag) in real time.
-  * getTransaction(jsonParsed) per successful signature gives side, SOL and token amounts and the signer wallet.
-The desk uses api.mainnet-beta.solana.com; this pilot never touches that endpoint, so no shared RPC budget is used.
-Politeness: global cap MAX_RPS getTransaction calls/s (default 12), adaptive back-off on 429/5xx, bounded queue.
-Anything the free endpoint cannot keep up with is NOT silently lost: the signature is stored with status 'dropped' (so volume and timing are
-still known) and the 10 s stats table counts seen / fetched / dropped / failed per pool.
+Sources (free, no signup, no key):
+  * logsSubscribe(mentions=[pool], confirmed) on TXPILOT_WSS (default publicnode; the unit uses
+    wss://api.mainnet-beta.solana.com for the websocket only — connections, not HTTP — because
+    publicnode's websocket silently dropped some pools).
+  * getTransaction(jsonParsed, maxSupportedTransactionVersion=1) on
+    https://solana-rpc.publicnode.com, a separate endpoint, so the desk's mainnet-beta HTTP budget
+    and the GMGN gate are untouched.
+Politeness: global cap MAX_RPS getTransaction calls/s, debounced adaptive back-off on 429/5xx
+(floor 6 req/s), bounded queue. Overflow is stored as status 'dropped', never silently lost.
 
-Stops itself 24 h after FIRST start (deadline persisted in the DB, so a restart does not extend it)."""
+Each run has its own 24 h deadline persisted in the `runs` table (a crash-restart of the same
+labelled run does not extend it; a new label starts a fresh 24 h window)."""
 from __future__ import annotations
-import asyncio, collections, json, os, random, sqlite3, sys, time, traceback
+import asyncio, collections, json, os, sqlite3, sys, time, traceback
 import httpx, websockets
 
 DB = os.environ.get("TXPILOT_DB", "/opt/desk/data/tx_pilot.db")
 HTTP = os.environ.get("TXPILOT_HTTP", "https://solana-rpc.publicnode.com")
 WSS = os.environ.get("TXPILOT_WSS", "wss://solana-rpc.publicnode.com")
 POOLS = [p.split("=", 1) for p in os.environ.get("TXPILOT_POOLS", "").split(",") if "=" in p]   # name=poolAddress
+LABEL = os.environ.get("TXPILOT_RUN", "qepe24")
 RUN_S = float(os.environ.get("TXPILOT_RUN_S", 86400))
-MAX_RPS = float(os.environ.get("TXPILOT_MAX_RPS", 15))
-WORKERS = int(os.environ.get("TXPILOT_WORKERS", 12))
+MAX_RPS = float(os.environ.get("TXPILOT_MAX_RPS", 10))
+WORKERS = int(os.environ.get("TXPILOT_WORKERS", 8))
 MAXQ = int(os.environ.get("TXPILOT_MAXQ", 800))
+RPS_FLOOR = 6.0
 WSOL = "So11111111111111111111111111111111111111112"
 LAMPORT = 1e9
 
@@ -32,6 +38,8 @@ SCHEMA = """
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS pools(pool TEXT PRIMARY KEY, name TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS runs(
+  run INTEGER PRIMARY KEY, label TEXT, start_ts REAL, end_ts REAL, pools TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS swaps(
   sig TEXT PRIMARY KEY, pool TEXT, recv_ts REAL, slot INTEGER, block_time INTEGER, status TEXT,
   side TEXT,            -- buy | sell | lp_add | lp_remove | other   (from the POOL vault deltas: token leaves pool = buy)
@@ -47,6 +55,11 @@ CREATE TABLE IF NOT EXISTS stats10s(bucket INTEGER, pool TEXT, ws_msgs INTEGER, 
   dropped INTEGER, notfound INTEGER, parse_err INTEGER, queue_len INTEGER, rps REAL, PRIMARY KEY(bucket, pool));
 CREATE TABLE IF NOT EXISTS events(ts REAL, kind TEXT, detail TEXT);
 """
+INS_SWAPS = ("INSERT OR IGNORE INTO swaps(sig,pool,recv_ts,slot,block_time,status,side,sol,tok,wallet,"
+             "wallet_tok_pre,wallet_tok_post,wallet_sol_delta,pool_sol_post,pool_tok_post,attempts,run) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+INS_STATS = ("INSERT OR REPLACE INTO stats10s(bucket,pool,ws_msgs,seen_ok,seen_fail,fetched_ok,dropped,"
+             "notfound,parse_err,queue_len,rps,run) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
 
 def log(*a): print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
 
@@ -89,9 +102,28 @@ def decode(tx: dict, pool: str):
     return dict(status="ok", side=side, sol=abs(d_sol), tok=abs(d_tok), wallet=signer, wallet_tok_pre=wt_pre, wallet_tok_post=wt_post,
                 wallet_sol_delta=wsd, pool_sol_post=ps, pool_tok_post=pt)
 
+def migrate(db):
+    """Add the runs table and a `run` column; tag the first (untagged) pilot as run 1. Never deletes rows."""
+    db.executescript(SCHEMA)
+    cols = lambda t: {r[1] for r in db.execute(f"PRAGMA table_info({t})")}
+    for t in ("swaps", "stats10s", "events"):
+        if "run" not in cols(t):
+            db.execute(f"ALTER TABLE {t} ADD COLUMN run INTEGER")
+    if db.execute("SELECT 1 FROM runs WHERE run=1").fetchone() is None:
+        st = db.execute("SELECT value FROM meta WHERE key='start_ts'").fetchone()
+        et = db.execute("SELECT value FROM meta WHERE key='end_ts'").fetchone()
+        if st and et:
+            db.execute("INSERT INTO runs(run,label,start_ts,end_ts,pools,note) VALUES(1,'pilot3',?,?,?,?)",
+                       (float(st[0]), float(et[0]), "QEPE,GCM,QCOMP", "first 3-pool attempt, stopped early"))
+            for t in ("swaps", "stats10s", "events"):
+                db.execute(f"UPDATE {t} SET run=1 WHERE run IS NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS swaps_run ON swaps(run, pool, block_time)")
+    db.commit()
+
 class Pilot:
     def __init__(self):
-        self.db = sqlite3.connect(DB, timeout=30); self.db.executescript(SCHEMA)
+        self.db = sqlite3.connect(DB, timeout=30)
+        migrate(self.db)
         self.pools = {addr: name for name, addr in POOLS}
         self.pending = 0; self.q = collections.deque()                # (sig, pool, recv_ts, attempts)
         self.seen = {p: collections.OrderedDict() for p in self.pools}
@@ -100,13 +132,19 @@ class Pilot:
         self.last_sig = {}; self.stop = False; self.last_ws_msg = time.time()
         for n, a in POOLS: self.db.execute("INSERT OR IGNORE INTO pools(pool,name,note) VALUES(?,?,?)", (a, n, "pilot pool"))
         now = time.time()
-        r = self.db.execute("SELECT value FROM meta WHERE key='start_ts'").fetchone()
-        if not r:
-            self.db.execute("INSERT INTO meta VALUES('start_ts',?)", (str(now),)); self.db.execute("INSERT INTO meta VALUES('end_ts',?)", (str(now + RUN_S),))
+        row = self.db.execute("SELECT run, end_ts FROM runs WHERE label=? ORDER BY run DESC LIMIT 1", (LABEL,)).fetchone()
+        if row and float(row[1]) > now:
+            self.run_id = int(row[0]); self.end_ts = float(row[1])
+        else:
+            self.db.execute("INSERT INTO runs(label,start_ts,end_ts,pools,note) VALUES(?,?,?,?,?)",
+                            (LABEL, now, now + RUN_S, ",".join(n for n, _ in POOLS), "QEPE-only 24h free run"))
+            self.run_id = self.db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.end_ts = now + RUN_S
         self.db.commit()
-        self.end_ts = float(self.db.execute("SELECT value FROM meta WHERE key='end_ts'").fetchone()[0])
     def ev(self, kind, detail=""):
-        self.db.execute("INSERT INTO events VALUES(?,?,?)", (time.time(), kind, str(detail)[:300])); self.db.commit(); log(kind, detail)
+        self.db.execute("INSERT INTO events(ts,kind,detail,run) VALUES(?,?,?,?)", (time.time(), kind, str(detail)[:300], self.run_id)); self.db.commit(); log(kind, detail)
+    def srow(self, sig, pool, ts, slot, bt, status, side=None, sol=None, tok=None, wallet=None, wpre=None, wpost=None, wsd=None, psol=None, ptok=None, att=0):
+        return (sig, pool, ts, slot, bt, status, side, sol, tok, wallet, wpre, wpost, wsd, psol, ptok, att, self.run_id)
     # ---------- rate limiter ----------
     async def take(self):
         while True:
@@ -114,7 +152,10 @@ class Pilot:
             if self.tokens >= 1: self.tokens -= 1; return
             await asyncio.sleep(0.02)
     def back_off(self, why):
-        self.rps = max(2.0, self.rps * 0.5); self.last_err = time.time(); self.ev("backoff", f"{why} rps->{self.rps:.1f}")
+        now = time.time()
+        if now - self.last_err < 5: return
+        self.rps = max(RPS_FLOOR, self.rps * 0.5); self.last_err = now
+        self.ev("backoff", f"{why} rps->{self.rps:.1f}")
     # ---------- intake ----------
     def enqueue(self, sig, pool, ts, attempts=0, front=False):
         if sig in self.seen[pool]: return
@@ -123,7 +164,7 @@ class Pilot:
         (self.q.appendleft if front else self.q.append)((sig, pool, ts, attempts))
         while len(self.q) > MAXQ:
             s, p, t, a = self.q.popleft()
-            self.rows.append((s, p, t, None, None, "dropped", None, None, None, None, None, None, None, None, None, a)); self.stat[p]["dropped"] += 1
+            self.rows.append(self.srow(s, p, t, None, None, "dropped", att=a)); self.stat[p]["dropped"] += 1
     async def on_log(self, pool, val):
         self.stat[pool]["ws_msgs"] += 1
         self.last_sig[pool] = val["signature"]
@@ -180,27 +221,27 @@ class Pilot:
                 except Exception as e:
                     att += 1
                     if att < 4: self.q.appendleft((sig, pool, ts, att))
-                    else: self.stat[pool]["parse_err"] += 1; self.rows.append((sig, pool, ts, None, None, "fetch_err", None, None, None, None, None, None, None, None, None, att))
+                    else: self.stat[pool]["parse_err"] += 1; self.rows.append(self.srow(sig, pool, ts, None, None, "fetch_err", att=att))
                     await asyncio.sleep(0.5); continue
                 if r.get("error"):
                     if r["error"].get("code") == 429 or "rate" in str(r["error"]).lower(): self.back_off("rpc-error"); self.q.appendleft((sig, pool, ts, att)); await asyncio.sleep(1.0); continue
                 tx = r.get("result")
                 if r.get("error") and not tx:
                     self.ev("rpc_err", str(r["error"])[:160]); self.stat[pool]["parse_err"] += 1
-                    self.rows.append((sig, pool, ts, None, None, "fetch_err", None, None, None, None, None, None, None, None, None, att)); continue
+                    self.rows.append(self.srow(sig, pool, ts, None, None, "fetch_err", att=att)); continue
                 if not tx:
                     att += 1
                     if att < 6:
                         self.pending += 1; asyncio.get_running_loop().call_later(1.5, self.requeue, (sig, pool, ts, att))
-                    else: self.stat[pool]["notfound"] += 1; self.rows.append((sig, pool, ts, None, None, "notfound", None, None, None, None, None, None, None, None, None, att))
+                    else: self.stat[pool]["notfound"] += 1; self.rows.append(self.srow(sig, pool, ts, None, None, "notfound", att=att))
                     continue
                 try:
                     d = decode(tx, pool)
                 except Exception as e:
-                    self.stat[pool]["parse_err"] += 1; self.rows.append((sig, pool, ts, tx.get("slot"), tx.get("blockTime"), "parse_err", None, None, None, None, None, None, None, None, None, att)); continue
+                    self.stat[pool]["parse_err"] += 1; self.rows.append(self.srow(sig, pool, ts, tx.get("slot"), tx.get("blockTime"), "parse_err", att=att)); continue
                 if d["status"] == "failed_tx": self.stat[pool]["seen_fail"] += 1; continue
                 self.stat[pool]["fetched_ok"] += 1; self.fetch_t.append(time.time())
-                self.rows.append((sig, pool, ts, tx.get("slot"), tx.get("blockTime"), "ok", d["side"], d["sol"], d["tok"], d["wallet"], d["wallet_tok_pre"], d["wallet_tok_post"],
+                self.rows.append(self.srow(sig, pool, ts, tx.get("slot"), tx.get("blockTime"), "ok", d["side"], d["sol"], d["tok"], d["wallet"], d["wallet_tok_pre"], d["wallet_tok_post"],
                                   d["wallet_sol_delta"], d["pool_sol_post"], d["pool_tok_post"], att))
     # ---------- writer ----------
     async def writer(self):
@@ -209,14 +250,14 @@ class Pilot:
             await asyncio.sleep(1.0)
             rows, self.rows = self.rows, []
             if rows:
-                self.db.executemany("INSERT OR IGNORE INTO swaps VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows); self.db.commit()
+                self.db.executemany(INS_SWAPS, rows); self.db.commit()
             b = int(time.time() // 10)
             if b != last_stat:
                 while self.fetch_t and self.fetch_t[0] < time.time() - 10: self.fetch_t.popleft()
                 for pool in self.pools:
                     c = self.stat.pop(pool, collections.Counter())
-                    self.db.execute("INSERT OR REPLACE INTO stats10s VALUES(?,?,?,?,?,?,?,?,?,?,?)", (last_stat * 10, pool, c["ws_msgs"], c["seen_ok"], c["seen_fail"], c["fetched_ok"],
-                                    c["dropped"], c["notfound"], c["parse_err"], len(self.q), self.rps))
+                    self.db.execute(INS_STATS, (last_stat * 10, pool, c["ws_msgs"], c["seen_ok"], c["seen_fail"], c["fetched_ok"],
+                                    c["dropped"], c["notfound"], c["parse_err"], len(self.q), self.rps, self.run_id))
                 self.db.commit(); last_stat = b
                 if time.time() - self.last_err > 30 and self.rps < MAX_RPS: self.rps = min(MAX_RPS, self.rps + 1.0)
             if time.time() > self.end_ts: self.stop = True; return
@@ -224,13 +265,13 @@ class Pilot:
     async def run(self):
         if not self.pools: raise SystemExit("no pools configured")
         if time.time() > self.end_ts: log("deadline already passed; exiting"); return
-        self.ev("start", f"pools={[n for n,_ in POOLS]} end={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.end_ts))} max_rps={MAX_RPS} src={HTTP}")
+        self.ev("start", f"run={self.run_id}/{LABEL} pools={[n for n,_ in POOLS]} end={time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.end_ts))} max_rps={MAX_RPS} src={HTTP} wss={WSS}")
         wst = [asyncio.create_task(self.ws_loop(a)) for a in self.pools]; ws = [asyncio.create_task(self.worker(i)) for i in range(WORKERS)]
         await self.writer()
         for t in wst: t.cancel()
         await asyncio.gather(*ws, return_exceptions=True)
         rows, self.rows = self.rows, []
-        if rows: self.db.executemany("INSERT OR IGNORE INTO swaps VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        if rows: self.db.executemany(INS_SWAPS, rows)
         self.ev("end", "24h pilot window complete; exiting"); self.db.commit()
 
 if __name__ == "__main__":

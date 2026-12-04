@@ -11,8 +11,11 @@ Environment=TZ=America/Chicago
 Environment=TXPILOT_DB=/opt/desk/data/tx_pilot.db
 Environment=TXPILOT_HTTP=https://solana-rpc.publicnode.com
 Environment=TXPILOT_WSS=wss://api.mainnet-beta.solana.com
+Environment=TXPILOT_RUN=qepe24
 Environment=TXPILOT_RUN_S=86400
-Environment=TXPILOT_POOLS=QEPE=HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN,GCM=CQmTy2EaKSPWnpQYhFNmQz15Y2uBiRMzNRe77VCkJe4B,QCOMP=GoMts5pLoCVBg9JhgEvEEDUufpAxSyB7UJnShvrhzBmq
+Environment=TXPILOT_MAX_RPS=10
+Environment=TXPILOT_WORKERS=8
+Environment=TXPILOT_POOLS=QEPE=HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN
 Restart=on-failure
 RestartSec=20
 RuntimeMaxSec=86700

@@ -2080,3 +2080,14 @@ Undo: `desk.near_ath_skip_pct` = 0 (force, source owner-chat; hot-loaded, no res
 **Started:** 6:02:37 PM CT Dec 3 2026; ends 6:02:37 PM CT Dec 4 2026. desk.service, desk-shadow.service and desk-universe.service were not touched.
 **Rollback:** `systemctl disable --now desk-txpilot` (nothing reads tx_pilot.db).
 **Outcome (6:13 PM CT, same day): STOPPED EARLY and disabled, the free source could not keep up.** In the first ~8 min capture was ~100% (about 11 swaps/s across QEPE + QCOMP). Then QCOMP spiked to ~19 signatures/s, publicnode returned 429s, the fetch rate fell to 2 req/s and the queue filled (800), so about 30% of signatures from then on were stored as `dropped`. Totals at stop: 6,323 swaps captured, 3,090 dropped. GCM was almost silent (3 signatures). The data already collected is intact and has no duplicates or null wallets. Per the owner's rule (free sources only, stop if it can't keep up), nothing paid was used. `systemctl disable --now desk-txpilot` was run; the DB `data/tx_pilot.db` is kept.
+
+## DECISION 161 — QEPE-only 24-hour transaction-collector rerun, research only (owner t896u, 2026-12-03)
+**Owner request (t896u):** after the 3-pool free pilot (DECISION 160) was stopped early because publicnode could not keep up, run a free 24-hour collector on Quantum Pepe (QEPE) only. Keep the earlier data and tag the new run so the two are easy to tell apart.
+
+**What changed:** `desk-txpilot.service` and `tx_pilot.py` were updated (not a live trading change). The unit still places **no orders**, has no wallet or keys, imports no desk module and never opens `desk.db`. It still writes only `data/tx_pilot.db`.
+- Pool: QEPE `HcnmUwDt3bFLAQSyBbkaw7rN72KGH1pd6UnjxYjGiqjN` only.
+- The first run's rows stay in the same DB, tagged `run=1` / label `pilot3`. This run is `run=2` / label `qepe24` (`TXPILOT_RUN=qepe24`). Each run has its own 24 h deadline in the `runs` table; a crash-restart of the same label does not extend it.
+- Free sources only, unchanged: websocket `wss://api.mainnet-beta.solana.com` (connections only; the desk's HTTP budget is not used) and `getTransaction` on `https://solana-rpc.publicnode.com` at a cap of 10 req/s, with debounced back-off on 429/5xx (floor 6 req/s). The GMGN gate is untouched. No paid source, no signup.
+- Self-stop: persisted `end_ts` plus `RuntimeMaxSec=86700`. Nice=10, CPUQuota=20%, MemoryMax=150M.
+**Started:** 6:20:35 PM CT Dec 3 2026; ends 6:20:35 PM CT Dec 4 2026. desk.service, desk-shadow.service and desk-universe.service were not touched.
+**Rollback:** `systemctl disable --now desk-txpilot` (nothing reads tx_pilot.db).
