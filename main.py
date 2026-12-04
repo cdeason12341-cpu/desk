@@ -116,6 +116,9 @@ class Desk:
         self.yc_aggressive_live = YCALive(self.ctx, log_files=log_files)
         self.ctx.yc_aggressive_live = self.yc_aggressive_live
         self.ctx.yca_signal = self.yc_aggressive_live.signal
+        from copy_a7nq import CopyQ                                # DECISION 170: Copy A7NPQ LIVE (f_buy path, a_kind 'cpy'); own websocket + poll detection
+        self.copy_a7nq = CopyQ(self.ctx, log_files=log_files)
+        self.ctx.copy_a7nq = self.copy_a7nq
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')
         self.quick_flip = QuickFlip(self.ctx, log_files=log_files)
         from overrides import Overrides
@@ -469,7 +472,7 @@ class Desk:
                 "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
                 "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop,
-                "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop}
+                "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop, "copy_a7nq": self.copy_a7nq.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop

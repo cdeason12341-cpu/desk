@@ -222,9 +222,9 @@ def _b_live(db, sql, args=()):
         return None
 
 
-SQL_KIND = {None: "", "A": " AND COALESCE(a_kind,'') NOT IN ('group','a2','f','hd','qf','yc','yca')", "G": " AND a_kind='group'",
+SQL_KIND = {None: "", "A": " AND COALESCE(a_kind,'') NOT IN ('group','a2','f','hd','qf','yc','yca','cpy')", "G": " AND a_kind='group'",
             "A2": " AND a_kind='a2'", "F": " AND a_kind='f'", "HD": " AND a_kind='hd'", "QF": " AND a_kind='qf'",
-            "YC": " AND a_kind='yc'", "YCA": " AND a_kind='yca'"}   # DECISION 167: 'YCA' = YC Aggressive LIVE rows
+            "YC": " AND a_kind='yc'", "YCA": " AND a_kind='yca'", "CPY": " AND a_kind='cpy'"}   # DECISION 167: 'YCA' = YC Aggressive LIVE rows
 # DECISION 156: 'YC' = Young Coin LIVE rows   # DECISION 129: 'HD' = Hot Dip LIVE rows      # DECISION 125: 'F' = Wide Dip LIVE rows
 
 
@@ -234,7 +234,7 @@ def open_count(db, mode: str, strategy: str | None = None) -> int:
     strategy='B': Strategy B LIVE rows only (DECISION 71: each strategy has its own LIVE slots)."""
     ph = ','.join('?' * len(ACTIVE))
     n = 0
-    if strategy in (None, "A", "G", "A2", "F", "HD", "QF", "YC", "YCA"):       # t511u: 'G' = A's group buys (own slots); 'A' excludes them
+    if strategy in (None, "A", "G", "A2", "F", "HD", "QF", "YC", "YCA", "CPY"):       # t511u: 'G' = A's group buys (own slots); 'A' excludes them
         g = SQL_KIND[strategy]                          # DECISION 106: 'A2' = Strat A2.0 LIVE rows (a_kind='a2')
         if strategy == "QF":
             g += QF_NOT_FROZEN                          # DECISION 147: stuck, sell-frozen Quick Flip bags do not take a slot
@@ -558,7 +558,7 @@ def night_usage(db, night: str, mode: str, strategy: str | None = None) -> tuple
     """Tickets / dollars used tonight. strategy=None: LIVE counts A + B (old global view); 'A' or 'B': that one only."""
     ph = ','.join('?' * len(COUNTED))
     n, u = 0, 0.0
-    if strategy in (None, "A", "G", "A2", "F", "HD", "QF", "YC", "YCA"):
+    if strategy in (None, "A", "G", "A2", "F", "HD", "QF", "YC", "YCA", "CPY"):
         g = SQL_KIND[strategy]
         r = db.one(f"SELECT COUNT(*) n, COALESCE(SUM(size_usd),0) u FROM gmgn_orders WHERE night=? AND mode=? AND status IN ({ph}){g}",
                    (night, mode, *COUNTED))
@@ -583,8 +583,8 @@ def night_usage(db, night: str, mode: str, strategy: str | None = None) -> tuple
 # Shares are gmgn.live_wallet_share_pct (A) and strat_b.live_wallet_share_pct (B). 100 = the whole wallet (old behaviour).
 STRATEGY_SHARE_KEY = {"A": "gmgn.live_wallet_share_pct", "B": "strat_b.live_wallet_share_pct", "A2": "a2.live_wallet_share_pct",
                       "F": "f.live_wallet_share_pct", "HD": "hd.live_wallet_share_pct", "QF": "qf.live_wallet_share_pct",
-                      "YC": "yc.live_wallet_share_pct", "YCA": "yca.live_wallet_share_pct"}     # DECISION 125 / 128 / 156 / 167
-STRATEGIES = ("A", "B", "A2", "F", "HD", "QF", "YC", "YCA")
+                      "YC": "yc.live_wallet_share_pct", "YCA": "yca.live_wallet_share_pct", "CPY": "cpy.live_wallet_share_pct"}     # DECISION 125 / 128 / 156 / 167
+STRATEGIES = ("A", "B", "A2", "F", "HD", "QF", "YC", "YCA", "CPY")
 
 
 def share_pct(s, db, strategy: str) -> float:
@@ -619,6 +619,8 @@ def strategy_caps(s, strategy: str) -> tuple[int, int]:
         return int(s["yc.max_open"]), int(s["yc.max_tickets_night"])
     if strategy == "YCA":                                # DECISION 167
         return int(s["yca.max_open"]), int(s["yca.max_tickets_night"])
+    if strategy == "CPY":                                # DECISION 170
+        return int(s["cpy.max_open"]), int(s["cpy.max_tickets_night"])
     return int(s["gmgn.max_open"]), int(s["gmgn.max_tickets_night"])
 
 
@@ -629,8 +631,8 @@ def open_cost_lamports(db, strategy: str) -> int:
         return int((r or {}).get("l") or 0)
     k = (" AND a_kind='a2'" if strategy == "A2" else " AND a_kind='f'" if strategy == "F" else " AND a_kind='hd'" if strategy == "HD"
          else " AND a_kind='qf'" if strategy == "QF" else " AND a_kind='yc'" if strategy == "YC"
-         else " AND a_kind='yca'" if strategy == "YCA"
-         else " AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca')")     # 'A' (and 'G') = every non-A2.0, non-F row (DECISION 125)
+         else " AND a_kind='yca'" if strategy == "YCA" else " AND a_kind='cpy'" if strategy == "CPY"
+         else " AND COALESCE(a_kind,'') NOT IN ('a2','f','hd','qf','yc','yca','cpy')")     # 'A' (and 'G') = every non-A2.0, non-F row (DECISION 125)
     return int(db.one(f"SELECT COALESCE(SUM(lamports),0) l FROM gmgn_orders WHERE mode='LIVE' AND status IN ({ph}){k}", ACTIVE)["l"] or 0)
 
 
@@ -677,7 +679,7 @@ def mint_held_live(db, mint: str) -> str | None:
     if r:
         return ("A2.0" if r.get("a_kind") == "a2" else "Wide Dip" if r.get("a_kind") == "f"
                 else "Hot Dip" if r.get("a_kind") == "hd" else "Quick Flip" if r.get("a_kind") == "qf"
-                else "Young Coin" if r.get("a_kind") == "yc" else "YC Aggressive" if r.get("a_kind") == "yca" else "A")
+                else "Young Coin" if r.get("a_kind") == "yc" else "YC Aggressive" if r.get("a_kind") == "yca" else "Copy A7NPQ" if r.get("a_kind") == "cpy" else "A")
     if _b_live(db, f"SELECT id FROM strat_b_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})", (mint, *ACTIVE)):
         return "B"
     return None
@@ -691,6 +693,8 @@ def f_trade_cap(s, strategy=None) -> float:
         return float(s["yc.trade_usd"])
     if strategy == "YCA":                                # DECISION 167: flat $10
         return float(s["yca.trade_usd"])
+    if strategy == "CPY":                                # DECISION 170: per-trade cap = cpy.max_usd
+        return float(s["cpy.trade_usd"])
     if strategy == "HD":
         pct = 0.0
         try:
@@ -705,7 +709,7 @@ def f_trade_cap(s, strategy=None) -> float:
 def check_caps(s, db, night, mode, size_usd, lamports, sol_usd, wallet_lamports, strategy: str | None = None) -> None:
     """Hard caps. Raises CapError with a plain reason. Called before the order row exists.
     strategy='A'|'B' (DECISION 71): that strategy's own open slots / night tickets, and its share of the wallet."""
-    cap = (a2_cap_usd(s) if strategy == "A2" else f_trade_cap(s, strategy) if strategy in ("F", "HD", "QF", "YC", "YCA")
+    cap = (a2_cap_usd(s) if strategy == "A2" else f_trade_cap(s, strategy) if strategy in ("F", "HD", "QF", "YC", "YCA", "CPY")
            else float(s["gmgn.cap_trade_usd"]))   # DECISION 111 / 125 / 133: F and Hot Dip cap is max_trade_usd when pct sizing is on
     if strategy is None:
         mx, tickets = int(s["gmgn.max_open"]), int(s["gmgn.max_tickets_night"])
@@ -754,8 +758,8 @@ def check_caps(s, db, night, mode, size_usd, lamports, sol_usd, wallet_lamports,
                 left = (free - cost) / LAMPORTS * sol_usd
                 if left < keep:
                     raise CapError(f"keeping ${keep:,.0f} of the wallet free for Hot Dip / Wide Dip (would leave ${max(left, 0):,.2f})")
-        if strategy in ("YC", "YCA"):                     # DECISION 156 / 167: room kept for Hot Dip / Wide Dip, like Quick Flip
-            keep = float(s["yc.dip_reserve_usd" if strategy == "YC" else "yca.dip_reserve_usd"])
+        if strategy in ("YC", "YCA", "CPY"):              # DECISION 156 / 167 / 170: room kept for Hot Dip / Wide Dip, like Quick Flip
+            keep = float(s[{"YC": "yc.dip_reserve_usd", "YCA": "yca.dip_reserve_usd", "CPY": "cpy.dip_reserve_usd"}[strategy]])
             if keep > 0:
                 free = free_lamports(s, wallet_lamports, committed_lamports(db, "LIVE"))
                 left = (free - cost) / LAMPORTS * sol_usd
@@ -821,13 +825,14 @@ EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Wide Dip stop
 EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
 F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain", "qf trail",
-             "yc tp", "yc stop", "yc max hold", "yca tp", "yca stop", "yca max hold")
+             "yc tp", "yc stop", "yc max hold", "yca tp", "yca stop", "yca max hold", "cpy tp", "cpy stop", "cpy max hold", "cpy mirror")
 EXIT_LABEL.update({"hd tp": "take profit (desk backup)", "hd stop": "Hot Dip stop", "hd max hold": "max hold time"})   # DECISION 129
 EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "time exit",
                    "qf drain": "pool draining", "qf trail": "trailing take-profit"})   # DECISION 138 / 139 / 152
 EXIT_LABEL.update({"yc tp": "take profit (desk backup)", "yc stop": "Young Coin stop", "yc max hold": "max hold time"})   # DECISION 156
 EXIT_LABEL.update({"yca tp": "take profit (desk backup)", "yca stop": "YC Aggressive stop", "yca max hold": "max hold time"})   # DECISION 167
-F_KINDS = ("f", "hd", "qf", "yc", "yca")              # DECISION 129 / 156: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
+EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "Copy A7NPQ stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
+F_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")              # DECISION 129 / 156: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
 
 def f_inst(o):
@@ -1305,7 +1310,7 @@ class GmgnTrader:
             return {"status": "refused", "reason": "already held by Strat A or A2.0"}
         if _b_live(c.db, f"SELECT id FROM strat_b_orders WHERE mode='LIVE' AND mint=? AND status IN ({ph})", (mint, *ACTIVE)):
             return {"status": "refused", "reason": "held by Strategy B"}
-        if c.db.one("SELECT id FROM gmgn_orders WHERE mint=? AND night=? AND status NOT IN ('refused') AND COALESCE(a_kind,'') NOT IN ('f','hd','qf','yc','yca')", (mint, c.night)):
+        if c.db.one("SELECT id FROM gmgn_orders WHERE mint=? AND night=? AND status NOT IN ('refused') AND COALESCE(a_kind,'') NOT IN ('f','hd','qf','yc','yca','cpy')", (mint, c.night)):
             return {"status": "refused", "reason": "Strat A or A2.0 already traded it tonight (one strategy per coin)"}
         if self.halted():
             return {"status": "refused", "reason": "halted"}
@@ -1463,11 +1468,13 @@ class GmgnTrader:
         if info is not None:
             info["sizeLiq"], info["liqTicket"] = size_liq, top
         low = float(s["f.min_trade_usd"])
+        if I.key == "cpy" and (info or {}).get("ticketUsd"):      # DECISION 170: copy ticket = 1% of his spend, clamped $3-$8
+            top = float((info or {})["ticketUsd"])
         if f_liq_pct(s) > 0 and top < low:
             why = f"ticket ${top:,.2f} is under the ${low:,.2f} minimum"
             self._refuse(mint, name, "LIVE", 0, f"{I.label}: {why}")
             return {"status": "refused", "reason": why}
-        if f_liq_pct(s) > 0:
+        if f_liq_pct(s) > 0 or I.key == "cpy":
             steps = [top]
         else:
             steps = [top] + [x for x in f_tiers(s) if x < top]
@@ -1495,6 +1502,11 @@ class GmgnTrader:
                 self._log("LIVE", mint, f"{I.label} sell-quote skip", name, rt.get("status"), why_rt)
                 return {"status": "refused", "reason": why_rt, "roundtrip": rt.get("status")}
             self._log("LIVE", mint, f"{I.label} sell-quote ok", name, f"{rt.get('pct')}%", f"min={rt_min:g}%")
+        if I.key == "cpy":                                # DECISION 170 / t945u: target already exited? fill > 5% over his price?
+            why_c = await c.copy_a7nq.pre_submit(mint, info)
+            if why_c:
+                self._log("LIVE", mint, f"{I.label} pre-submit skip", name, why_c)
+                return {"status": "refused", "reason": why_c}
         import sell_guard as _sg
         why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), s.get("f.max_detect_lag_s"))
         if why_lag:
@@ -2089,7 +2101,7 @@ class GmgnTrader:
             if why:
                 self._refuse(mint, name, "LIVE", size, why)
                 return {"status": "refused", "reason": why}
-        if kind not in ("group", "a2", "f", "hd", "qf", "yc", "yca"):
+        if kind not in ("group", "a2", "f", "hd", "qf", "yc", "yca", "cpy"):
             why = self.akill.buy_block(size)               # DECISION 103: last check before the signed swap
             fc = self.akill.first_cap() if kind != "small" else None
             if not why and fc is not None and size > fc + 1e-9:   # DECISION 107
@@ -2102,7 +2114,7 @@ class GmgnTrader:
         wallet = await self.wallet_lamports(fresh=not fresh_ok)
         try:
             check_caps(s, c.db, c.night, "LIVE", size, lamports, sol_usd, wallet,
-                       strategy={"group": "G", "a2": "A2", "f": "F", "hd": "HD", "qf": "QF", "yc": "YC", "yca": "YCA"}.get(kind, "A"))
+                       strategy={"group": "G", "a2": "A2", "f": "F", "hd": "HD", "qf": "QF", "yc": "YC", "yca": "YCA", "cpy": "CPY"}.get(kind, "A"))
             held = mint_held_live(c.db, mint)                # sync with the row insert below: B can't slip in between
             if held:
                 raise CapError(f"already held by {held} LIVE in the wallet")
@@ -2186,7 +2198,7 @@ class GmgnTrader:
         buy = await self.buy_delta({**o, "tx": tx})
         if buy:                                          # real fill: SOL paid (fees + rent) / tokens received
             fill, src = chain.result(buy, [], o["sol_usd"])["entry_price"], "chain"
-        gf = ({"exits_phase": None, "grace_until": None, "filled_at": self.c.clock()} if o.get("a_kind") in ("a2", "f", "hd", "qf", "yc", "yca")
+        gf = ({"exits_phase": None, "grace_until": None, "filled_at": self.c.clock()} if o.get("a_kind") in ("a2", "f", "hd", "qf", "yc", "yca", "cpy")
               else grace_fields(self.s, self.c.clock()))      # DECISION 117: A2.0 fill time for the GMGN stop delay
         self._upd(oid, status="open", entry_price=fill, entry_src=src, peak=fill, last_price=fill, tx=tx, strategy_order_id=sid,
                   **gf)

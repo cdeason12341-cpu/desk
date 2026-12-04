@@ -1,0 +1,566 @@
+"""DECISION 170 (owner t939u, 2026-12-04): live copy trade of ONE public wallet, 'Copy A7NPQ' (a_kind 'cpy').
+
+Detection: logsSubscribe (mentions = the wallet) on the public RPC websocket + a getSignaturesForAddress poll every cpy.poll_s as the
+fallback; whichever sees a signature first wins. No paid API. The tx is read (getTransaction, jsonParsed) and classified with
+copytrade.classify (buy = token up / SOL down; sell = token down / SOL up).
+Buy: only his FIRST buy of a coin (he must hold none of it before the tx; adds are ignored), size = cpy.pct (1%) of his SOL spend in USD,
+clamped to cpy.min_usd..cpy.max_usd ($3..$8). Goes through GmgnTrader.f_buy(inst='cpy') = the live Young Coin buy path (one position per
+coin across strategies, 24h re-buy block, blocked pools/creators, GMGN rate gate, DexScreener-vs-pool gap, 4% price guard vs the price read
+at detection, Jupiter sell-back check, caps incl. cpy.max_open 5 and the cpy.dip_reserve_usd $100 reserve, daily loss kill cpy.max_loss_usd).
+Sell: his sell of >= cpy.mirror_min_frac (5%) of a coin we hold = full exit (a $3-$8 ticket can't be sold in proportional pieces
+economically: fixed fees per swap > the saving), via GmgnTrader.desk_sell(reason 'cpy mirror'). A sell that arrives while our buy is still
+in flight exits as soon as the buy fills. Backstops (strat_f.exit_check): -40% after 60 s, GMGN -60% floor, 120 min max hold; no take-profit.
+Timing (owner t940u): every copied or skipped trade logs tx block time/slot -> detection -> tx read -> order submit -> our tx landing
+(cpy_timing table); median / p90 are in the app section. Never signs anything itself; never FOMO.
+"""
+from __future__ import annotations
+import asyncio, json, time, statistics
+from ctx import iso, make_logger
+import fields
+import strat_f as _f
+from copytrade import classify, TX_OPTS
+
+I = _f.CPY
+LABEL = I.label                       # "Copy A7NPQ": every push headline starts with it
+PUSH_KIND = "strat_cpy"
+LAM = 1e9
+PAIR_TRIES, PAIR_GAP_S = 3, 1.0
+TX_TRIES, TX_GAP_S = 12, 0.5
+QUIET = ("already open", "already held", "positions already open", "budget", "keeping $", "night ticket", "night spend",
+         "blocked by desk list", "share has", "not LIVE", "daily loss limit", "off for the day", "already traded by")
+SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REAL, side TEXT, mint TEXT, name TEXT, sig TEXT, slot INTEGER,
+  block_ts REAL, detect_ts REAL, read_ts REAL, submit_ts REAL, land_ts REAL, land_slot INTEGER, via TEXT, action TEXT, reason TEXT,
+  order_id INTEGER, his_sol REAL, ticket_usd REAL);
+CREATE INDEX IF NOT EXISTS cpy_timing_ts ON cpy_timing(ts);
+CREATE TABLE IF NOT EXISTS cpy_missed(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, name TEXT, reason TEXT, his_px REAL, entry_ref REAL,
+  ticket_usd REAL, status TEXT, last_ts REAL, max_px REAL, min_px REAL, last_px REAL, exit_ts REAL, exit_px REAL, mirror_pct REAL,
+  mirror_usd REAL, done_ts REAL);
+CREATE INDEX IF NOT EXISTS cpy_missed_mint ON cpy_missed(mint, status);"""
+TRACK_S = 3600.0                     # t945u: each missed / skipped copy is followed for 60 min
+SAMPLE_S = 30.0
+FIXED_USD_SOL = 0.00203928 + 2 * 0.001205   # rent + two swaps' fixed fees (strict-backtest cost model)
+VAR_COST = 2 * (0.01 + 0.003)                 # GMGN 1% + pool 0.30% per side
+
+
+def num(v):
+    try:
+        v = float(v)
+        return v if v == v else None
+    except (TypeError, ValueError):
+        return None
+
+
+def fmt_push(kind, name, detail):
+    return f"{LABEL}: {kind} {name}\n{detail}"
+
+
+def clamp_usd(s, his_usd):
+    """t945u: 1% of HIS spend, clamped $3..$8. Depends on nothing else (no P&L, no balance): never compounds or scales up after wins."""
+    raw = float(s["cpy.pct"]) / 100.0 * float(his_usd or 0)
+    top = min(float(s["cpy.max_usd"]), float(s["cpy.trade_usd"]))
+    return round(min(max(raw, float(s["cpy.min_usd"])), top), 2)
+
+
+def pct(vals, p):
+    v = sorted(vals)
+    return v[min(len(v) - 1, int(round(p * (len(v) - 1))))] if v else None
+
+
+def timing_stats(db) -> dict:
+    """median / p90 seconds: tx block time -> detected, block time -> our order submitted, block time -> our tx landed."""
+    try:
+        rows = db.rows("SELECT * FROM cpy_timing ORDER BY id DESC LIMIT 400")
+    except Exception:
+        return {"n": 0}
+    det = [r["detect_ts"] - r["block_ts"] for r in rows if r["detect_ts"] and r["block_ts"]]
+    sub = [r["submit_ts"] - r["block_ts"] for r in rows if r["submit_ts"] and r["block_ts"]]
+    lnd = [r["land_ts"] - r["block_ts"] for r in rows if r["land_ts"] and r["block_ts"]]
+    f = lambda v: None if v is None else round(v, 1)
+    return {"n": len(rows), "detectMed": f(statistics.median(det)) if det else None, "detectP90": f(pct(det, .9)),
+            "submitMed": f(statistics.median(sub)) if sub else None, "submitP90": f(pct(sub, .9)),
+            "landMed": f(statistics.median(lnd)) if lnd else None, "landP90": f(pct(lnd, .9)),
+            "nDetect": len(det), "nSubmit": len(sub), "nLand": len(lnd)}
+
+
+def missed_summary(db) -> dict:
+    try:
+        rows = db.rows("SELECT * FROM cpy_missed ORDER BY id DESC LIMIT 500")
+    except Exception:
+        return {"count": 0, "recent": []}
+    done = [r for r in rows if r["status"] == "done"]
+    mx = [100 * (r["max_px"] / r["entry_ref"] - 1) for r in done if r["max_px"] and r["entry_ref"]]
+    mn = [100 * (r["min_px"] / r["entry_ref"] - 1) for r in done if r["min_px"] and r["entry_ref"]]
+    mir = [r["mirror_usd"] for r in done if r["mirror_usd"] is not None]
+    return {"count": len(rows), "tracking": sum(1 for r in rows if r["status"] == "tracking"), "done": len(done),
+            "avgMax60Pct": round(statistics.mean(mx), 1) if mx else None, "avgMin60Pct": round(statistics.mean(mn), 1) if mn else None,
+            "mirrorNetUsd": round(sum(mir), 2) if mir else None, "mirrorN": len(mir),
+            "recent": [{"ts": iso(r["ts"]), "name": r["name"], "mint": r["mint"], "reason": r["reason"], "status": r["status"],
+                        "maxPct": round(100 * (r["max_px"] / r["entry_ref"] - 1), 1) if r["max_px"] and r["entry_ref"] else None,
+                        "minPct": round(100 * (r["min_px"] / r["entry_ref"] - 1), 1) if r["min_px"] and r["entry_ref"] else None,
+                        "mirrorPct": None if r["mirror_pct"] is None else round(r["mirror_pct"], 1),
+                        "mirrorUsd": None if r["mirror_usd"] is None else round(r["mirror_usd"], 2)} for r in rows[:10]]}
+
+
+class CopyQ:
+    name = "copy_a7nq"
+    watch = False
+
+    def __init__(self, ctx, log_files=True):
+        self.c = ctx
+        self.log = make_logger("copy_a7nq", log_files)
+        ctx.db.c.executescript(I.schema())
+        ctx.db.c.executescript(SCHEMA)
+        self.seen: dict = {}
+        self.exit_req: dict = {}          # mint -> his sell event info (arrived while our buy was in flight / before it started)
+        self.firsts: set = set()          # coins whose first buy we already handled
+        self.inflight: set = set()
+        self.q: asyncio.Queue | None = None
+        self.ws_state = "init"
+        self.last_ws = 0.0
+        self.last_poll = 0.0
+        self.counts = {"seen": 0, "buys": 0, "bought": 0, "skipped": 0, "sold": 0}
+        try:
+            st = ctx.db.meta("cpy_state") or {}
+            self.firsts = set(st.get("firsts") or []) if isinstance(st, dict) else set()
+        except Exception:
+            pass
+
+    def _log(self, *parts):
+        self.log.info("\t".join([iso()] + [str(p) for p in parts]))
+
+    @property
+    def s(self):
+        return _f.sv(self.c.s, I)
+
+    def live(self):
+        s = self.s
+        return bool(s["f.enabled"]) and s["f.mode"] == "LIVE"
+
+    def wallet(self):
+        return str(self.c.s["cpy.wallet"] or "").strip()
+
+    def save_state(self):
+        self.c.db.set_meta("cpy_state", {"firsts": list(self.firsts)[-1500:]})
+
+    # ------------------------------------------------------------- bookkeeping
+    def sig_row(self, ev, name, action, reason, px=None, mc=None, liq=None, oid=None, info=None):
+        c = self.c
+        c.db.x(f"INSERT INTO {I.tbl}_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,lag_s,mode,action,reason,order_id,info)"
+               " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (time.time(), c.night, ev["mint"], name, ev.get("ts"), px, mc, liq, round(time.time() - float(ev.get("ts") or time.time()), 1),
+                "LIVE", action, (reason or "")[:300], oid, json.dumps(info, default=str) if info else None))
+        self._log(action, ev["mint"], name, reason or "")
+
+    def timing(self, ev, side, name, action, reason="", oid=None, submit=None, land=None, land_slot=None, ticket=None):
+        try:
+            self.c.db.x("INSERT INTO cpy_timing(ts,side,mint,name,sig,slot,block_ts,detect_ts,read_ts,submit_ts,land_ts,land_slot,via,action,reason,"
+                        "order_id,his_sol,ticket_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), side, ev["mint"], name, ev.get("sig"), ev.get("slot"), ev.get("ts"), ev.get("detect"), ev.get("read"),
+                         submit, land, land_slot, ev.get("via"), action, (reason or "")[:200], oid, round(ev["sol"] / LAM, 4), ticket))
+        except Exception as e:
+            self.c.error("copy_a7nq", "timing", repr(e)[:160])
+        self._log("timing", side, ev["mint"][:8], f"block->detect={None if not ev.get('ts') else round(ev['detect'] - ev['ts'], 1)}s",
+                  f"read+{round(ev['read'] - ev['detect'], 2)}s", f"submit={submit}", f"land={land}", f"slot {ev.get('slot')}->{land_slot}")
+
+    async def push(self, text, mint=None):
+        try:
+            await self.c.notifier.push(text, None, kind=PUSH_KIND, mint=mint)
+        except Exception as e:
+            self.c.error("copy_a7nq", "push", str(e)[:160])
+
+    async def land_info(self, txsig):
+        if not txsig:
+            return None, None
+        for _ in range(4):
+            try:
+                t = await self.c.net.rpc("getTransaction", [txsig, TX_OPTS])
+                if t:
+                    return t.get("blockTime"), t.get("slot")
+            except Exception:
+                pass
+            await asyncio.sleep(1.5)
+        return None, None
+
+    # ------------------------------------------------------------- detection
+    async def enqueue(self, sig, slot, via):
+        if sig in self.seen:
+            return
+        self.seen[sig] = time.time()
+        if len(self.seen) > 6000:
+            for k in sorted(self.seen, key=self.seen.get)[:2000]:
+                self.seen.pop(k, None)
+        self.counts["seen"] += 1
+        await self.q.put((sig, slot, time.time(), via))
+
+    async def ws_loop(self):
+        import websockets
+        backoff = 1.0
+        while True:
+            try:
+                url = str(self.c.s["desk.rpc_url"]).replace("https://", "wss://").replace("http://", "ws://")
+                async with websockets.connect(url, open_timeout=10, ping_interval=20, ping_timeout=20, max_size=2 ** 22) as ws:
+                    w = self.wallet()
+                    await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
+                                              "params": [{"mentions": [w]}, {"commitment": "confirmed"}]}))
+                    self.ws_state = "live"
+                    self.last_ws = time.time()
+                    backoff = 1.0
+                    self._log("ws connected", w[:8])
+                    async for raw in ws:
+                        self.last_ws = time.time()
+                        m = json.loads(raw)
+                        v = ((m.get("params") or {}).get("result") or {})
+                        val = v.get("value") or {}
+                        if val.get("signature") and not val.get("err"):
+                            await self.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.ws_state = f"error {type(e).__name__}"
+                self._log("ws error", type(e).__name__, str(e)[:100])
+            await asyncio.sleep(backoff)
+            backoff = min(30.0, backoff * 2)
+
+    async def poll_loop(self):
+        base = None
+        while True:
+            try:
+                sigs = await self.c.net.rpc("getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}])
+                self.last_poll = time.time()
+                sigs = [x for x in (sigs or []) if x.get("signature")]
+                if base is None:                                  # first poll: whatever is there already is history, never copied
+                    for x in sigs:
+                        self.seen[x["signature"]] = time.time()
+                    base = True
+                    self._log("poll baseline", len(sigs), "signatures (history, not copied)")
+                else:
+                    for x in reversed(sigs):
+                        if not x.get("err"):
+                            await self.enqueue(x["signature"], x.get("slot"), "poll")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._log("poll error", type(e).__name__, str(e)[:100])
+            await asyncio.sleep(max(1.0, float(self.c.s["cpy.poll_s"])))
+
+    async def worker(self):
+        while True:
+            sig, slot, detect, via = await self.q.get()
+            asyncio.ensure_future(self.handle(sig, slot, detect, via))
+
+    async def handle(self, sig, slot, detect, via):
+        try:
+            t = None
+            for i in range(TX_TRIES):
+                try:
+                    t = await self.c.net.rpc("getTransaction", [sig, TX_OPTS])
+                except Exception as e:
+                    self._log("tx read", type(e).__name__)
+                if t:
+                    break
+                await asyncio.sleep(TX_GAP_S)
+            if not t:
+                self._log("tx unreadable", sig[:12])
+                return
+            ev = classify(t, self.wallet(), float(self.c.s["cpy.min_sol"]))
+            if not ev:
+                return
+            ev.update(detect=detect, read=time.time(), via=via, slot=t.get("slot") or slot)
+            if ev["side"] == "buy":
+                await self.on_buy(ev)
+            else:
+                await self.on_sell(ev)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.c.error("copy_a7nq", "handle", f"{sig[:12]} {repr(e)[:200]}")
+
+    # ------------------------------------------------------------- buy
+    async def on_buy(self, ev):
+        c, mint = self.c, ev["mint"]
+        name = mint[:6]
+        if mint in self.firsts or ev.get("pre_tok"):             # an add, or a coin he already held before this tx: first buys only
+            return
+        self.firsts.add(mint)
+        self.save_state()
+        self.counts["buys"] += 1
+        g = getattr(c, "gmgn", None)
+        s = self.s
+        his_px = his_usd = None
+        try:                                                      # his own buy price in USD per token (from his tx), for the t945u guard + tracker
+            sol0 = (g._sol[1] if g is not None else None) or (await g.sol_usd() if g is not None else None)
+            his_usd = ev["sol"] / LAM * sol0 if sol0 else None
+            his_px = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if his_usd and ev.get("tok") else None
+        except Exception:
+            pass
+        ev["his_px"] = his_px
+
+        async def skip(why, oid=None, px=None, mc=None, liq=None, info=None, nm=None, ticket=None):
+            self.counts["skipped"] += 1
+            self.sig_row(ev, nm or name, "passed", why, px, mc, liq, oid, info)
+            self.timing(ev, "buy", nm or name, "skipped", why, oid, ticket=ticket)
+            self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
+            if not any(k in why for k in QUIET):
+                await self.push(fmt_push("skipped", nm or name, why + " · not copied"), mint)
+
+        if not self.live():
+            return await skip(f"{LABEL} is off or not LIVE")
+        if g is None:
+            return await skip("no GMGN client")
+        why = None
+        try:
+            from agents.gmgn_trader import mint_held_live
+            why = mint_held_live(c.db, mint)
+            why = f"already held by {why}" if why else None
+        except Exception:
+            pass
+        if why:
+            return await skip(why)
+        if mint in self.exit_req:
+            return await skip("he already sold it")
+        sol = await g.sol_usd()
+        if not sol:
+            return await skip("no SOL price")
+        his_usd = ev["sol"] / LAM * sol
+        his_px = ev["his_px"] = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if ev.get("tok") else None
+        ticket = clamp_usd(c.s, his_usd)
+        from agents.scanner import pick_pair, market_cap
+        pair = None
+        for i in range(PAIR_TRIES):
+            try:
+                pair = pick_pair(await c.net.dex_tokens([mint]), mint)
+            except Exception as e:
+                self._log("dex", mint, type(e).__name__)
+            if pair:
+                break
+            await asyncio.sleep(PAIR_GAP_S)
+        if not pair:
+            return await skip("no DexScreener pair (cannot check price / liquidity): skipped", ticket=ticket)
+        name = (fields.get(pair, "baseToken.symbol") or fields.get(pair, "baseToken.name") or name)
+        dex_px, dex_liq, mc = num(fields.get(pair, "priceUsd")), num(fields.get(pair, "liquidity.usd")), market_cap(pair)
+        if dex_liq is not None and dex_liq <= 0:
+            return await skip("DexScreener liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
+        info = {"src": "copy_a7nq", "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px, "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
+                "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
+                "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
+                "t": {"detect": ev["detect"], "read": ev["read"], "act": time.time()}}
+        self.inflight.add(mint)
+        try:
+            res = await g.f_buy(mint, name, name, dex_px, dex_liq, mc, info, inst="cpy", pair=pair)
+        finally:
+            self.inflight.discard(mint)
+        st, oid = (res or {}).get("status"), (res or {}).get("order_id")
+        submit = (info.get("t") or {}).get("swap_call")
+        if st in ("open", "pending"):
+            self.counts["bought"] += 1
+            self.sig_row(ev, name, "bought", st, dex_px, mc, dex_liq, oid, info)
+            o = c.db.one("SELECT tx FROM gmgn_orders WHERE id=?", (oid,)) if oid else None
+            lt, ls = await self.land_info((o or {}).get("tx"))
+            self.timing(ev, "buy", name, "bought", st, oid, submit, lt, ls, ticket)
+            if mint in self.exit_req:
+                self._log("he sold while we were buying: exiting", mint)
+                asyncio.ensure_future(self.mirror_exit(mint, self.exit_req[mint]))
+            return
+        why = str((res or {}).get("reason") or st or "no result")[:200]
+        await skip(why, oid, dex_px, mc, dex_liq, info, name, ticket)
+
+    async def pre_submit(self, mint, info) -> str | None:
+        """Last look before the signed swap (GmgnTrader._f_buy, owner t945u): (1) the target already sold, fully or partly -> 'target exited';
+        (2) our expected fill price (the pool read just taken) is more than cpy.max_above_his_pct over HIS purchase price."""
+        c = self.c
+        info = info or {}
+        if mint in self.exit_req:
+            return "target exited (his sell was already seen)"
+        if c.s["cpy.exit_check"] and info.get("hisPostTok"):
+            import chain
+            bal = await chain.token_balance(c.net, self.wallet(), mint)
+            if bal is not None and bal < float(info["hisPostTok"]) * (1 - max(0.001, float(c.s["cpy.mirror_min_frac"]))):
+                return f"target exited (its balance fell {100 * (1 - bal / float(info['hisPostTok'])):.0f}% since its buy)"
+        lim = float(c.s["cpy.max_above_his_pct"] or 0)
+        his, mine = num(info.get("hisPx")), num(info.get("preBuyPx")) or num(info.get("dexPx"))
+        if lim > 0 and his and mine:
+            above = 100 * (mine / his - 1)
+            info["aboveHisPct"] = round(above, 2)
+            if above > lim + 1e-9:
+                return f"price {above:.1f}% above the wallet's own buy price (limit {lim:g}%): skipped"
+        return None
+
+    # ------------------------------------------------------------- missed-copy tracker (t945u)
+    def track_missed(self, ev, name, why, entry_ref, ticket):
+        try:
+            self.c.db.x("INSERT INTO cpy_missed(ts,mint,name,reason,his_px,entry_ref,ticket_usd,status,last_ts,max_px,min_px,last_px) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (time.time(), ev["mint"], name, (why or "")[:200], ev.get("his_px"), entry_ref, ticket, "tracking", time.time(),
+                         entry_ref, entry_ref, entry_ref))
+        except Exception as e:
+            self.c.error("copy_a7nq", "missed", repr(e)[:160])
+
+    async def track_loop(self):
+        from agents.scanner import pick_pair
+        while True:
+            await asyncio.sleep(SAMPLE_S)
+            try:
+                now = time.time()
+                rows = self.c.db.rows("SELECT * FROM cpy_missed WHERE status='tracking' ORDER BY id LIMIT 90")
+                if not rows:
+                    continue
+                mints = sorted({r["mint"] for r in rows})
+                pairs = await self.c.net.dex_tokens(mints)
+                px = {}
+                for m in mints:
+                    p = pick_pair(pairs, m)
+                    v = num(fields.get(p, "priceUsd")) if p else None
+                    if v:
+                        px[m] = v
+                for r in rows:
+                    v = px.get(r["mint"])
+                    done = now - r["ts"] >= TRACK_S
+                    if v:
+                        self.c.db.x("UPDATE cpy_missed SET last_ts=?, last_px=?, max_px=MAX(COALESCE(max_px,?),?), min_px=MIN(COALESCE(min_px,?),?) WHERE id=?",
+                                    (now, v, v, v, v, v, r["id"]))
+                    if done:
+                        r2 = self.c.db.one("SELECT * FROM cpy_missed WHERE id=?", (r["id"],))
+                        ref, tk = r2["entry_ref"], r2["ticket_usd"] or 3.0
+                        exit_px = r2["exit_px"] or r2["last_px"]            # no sell seen in 60 min: marked at the last price
+                        if ref and exit_px:
+                            pc = 100 * (exit_px / ref - 1)
+                            sol_usd = (getattr(getattr(self.c, "gmgn", None), "_sol", (0, 0))[1]) or 64.0
+                            usd = tk * ((1 + pc / 100) * (1 - VAR_COST / 2) / (1 + VAR_COST / 2) - 1) - FIXED_USD_SOL * sol_usd
+                            self.c.db.x("UPDATE cpy_missed SET mirror_pct=?, mirror_usd=? WHERE id=?", (pc, usd, r["id"]))
+                        self.c.db.x("UPDATE cpy_missed SET status='done', done_ts=? WHERE id=?", (now, r["id"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.c.error("copy_a7nq", "track", repr(e)[:160])
+
+    async def missed_exit(self, ev):
+        """His sell of a coin we missed: note the price at that moment (what mirroring his exit would have sold at)."""
+        rows = self.c.db.rows("SELECT id FROM cpy_missed WHERE mint=? AND status='tracking' AND exit_ts IS NULL", (ev["mint"],))
+        if not rows:
+            return
+        v = None
+        try:
+            from agents.scanner import pick_pair
+            p = pick_pair(await self.c.net.dex_tokens([ev["mint"]]), ev["mint"])
+            v = num(fields.get(p, "priceUsd")) if p else None
+        except Exception:
+            pass
+        for r in rows:
+            self.c.db.x("UPDATE cpy_missed SET exit_ts=?, exit_px=? WHERE id=?", (time.time(), v, r["id"]))
+
+    # ------------------------------------------------------------- total loss cap (t945u)
+    async def total_cap_check(self):
+        lim = float(self.c.s["cpy.max_total_loss_usd"] or 0)
+        if lim <= 0 or not bool(self.c.s["cpy.enabled"]):
+            return
+        net = _f.cpy_total(self.c)
+        if net <= -lim + 1e-9:
+            self.c.s.set("cpy.enabled", "false", source="owner-chat t945u (total loss cap)", force=True)
+            self._log("TOTAL LOSS CAP", net, "-> cpy.enabled false")
+            await self.push(f"{LABEL}: total loss limit hit\nRealized net ${net:+,.2f} all-time (cap -${lim:,.0f}). Copy A7NPQ is switched off; "
+                            "open positions keep their sell-when-he-sells, stop and max-hold exits. Turn it back on only by command.", None)
+
+    # ------------------------------------------------------------- sell
+    def open_row(self, mint):
+        return self.c.db.one("SELECT * FROM gmgn_orders WHERE mint=? AND a_kind='cpy' AND status IN ('submitting','pending','open','exiting') "
+                             "ORDER BY id DESC LIMIT 1", (mint,))
+
+    async def on_sell(self, ev):
+        mint = ev["mint"]
+        if ev.get("frac", 1.0) < float(self.c.s["cpy.mirror_min_frac"]):
+            return
+        asyncio.ensure_future(self.missed_exit(ev))
+        o = self.open_row(mint)
+        if not o and mint not in self.inflight:
+            if mint in self.firsts:
+                self.exit_req.setdefault(mint, ev)                   # he sold before we even tried: don't buy it afterwards
+            return
+        self.exit_req[mint] = ev
+        if len(self.exit_req) > 500:
+            for k in list(self.exit_req)[:200]:
+                self.exit_req.pop(k, None)
+        if o and o["status"] in ("open", "exiting"):
+            await self.mirror_exit(mint, ev)
+        # submitting / pending: on_buy exits as soon as the fill is confirmed (and _f_buy's settle opens the row)
+
+    async def mirror_exit(self, mint, ev):
+        c = self.c
+        g = getattr(c, "gmgn", None)
+        for i in range(40):
+            o = self.open_row(mint)
+            if not o:
+                return
+            if o["status"] == "exiting" or o.get("sell_order_id"):
+                break
+            if o["status"] == "open":
+                now = time.time()
+                px = o.get("last_price") or o.get("entry_price") or 0
+                self._log("mirror exit", mint, f"frac={ev.get('frac', 0):.2f}", f"try {i + 1}")
+                t0 = time.time()
+                await g.desk_sell(o, "cpy mirror", px, max(o.get("peak") or px, px), now)
+                o2 = self.open_row(mint) or c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (o["id"],))
+                if o2 and (o2["status"] in ("exiting", "closed") or o2.get("sell_order_id")):
+                    self.counts["sold"] += 1
+                    lt, ls = await self.land_info(o2.get("sell_tx"))
+                    self.timing(ev, "sell", o["name"], "sold", "mirror", o["id"], t0, lt, ls)
+                    self.sig_row(ev, o["name"], "sold", "his sell: full exit", None, None, None, o["id"])
+                    return
+            await asyncio.sleep(3.0 if o["status"] == "open" else 1.0)
+
+    # ------------------------------------------------------------- loops
+    async def loop(self):
+        """Starts the detection tasks; then the daily-loss alert and heartbeat."""
+        self.q = asyncio.Queue()
+        tasks = [asyncio.ensure_future(x()) for x in (self.ws_loop, self.poll_loop, self.worker, self.track_loop)]
+        try:
+            while True:
+                try:
+                    await _f.kill_check(self.c, push=lambda t: self.c.notifier.push(t, None, kind=PUSH_KIND), inst=I)
+                    await self.total_cap_check()
+                    ts = timing_stats(self.c.db)
+                    self.c.hb(self.name, f"{'LIVE' if self.live() else 'off'} ws={self.ws_state} poll={int(time.time() - self.last_poll)}s "
+                                         f"seen={self.counts['seen']} buys={self.counts['buys']} bought={self.counts['bought']} "
+                                         f"skipped={self.counts['skipped']} sold={self.counts['sold']} detect_med={ts.get('detectMed')}s "
+                                         f"{_f.kill_note(self.c, I)}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.c.error("copy_a7nq", "loop", str(e)[:160])
+                await asyncio.sleep(30)
+        finally:
+            for t in tasks:
+                t.cancel()
+
+
+def scorecard(c, limit_n=30) -> dict:
+    """cpyBook inside ypc.json: the Wide Dip scorecard shape for a_kind='cpy' rows, plus skips and the latency numbers."""
+    c.db.c.executescript(I.schema())
+    c.db.c.executescript(SCHEMA)
+    s = _f.sv(c.s, I)
+    try:
+        d = _f.scorecard(c, limit_n=limit_n, inst=I)
+    except Exception as e:
+        c.error("copy_a7nq", "scorecard", repr(e)[:200])
+        d = {"open": [], "closed": [], "today": {}, "all": {}, "signals": []}
+    sk = c.db.rows(f"SELECT ts, mint, name, action, reason FROM {I.tbl}_signals WHERE action!='bought' ORDER BY id DESC LIMIT 15")
+    tm = c.db.rows("SELECT ts, side, mint, name, block_ts, detect_ts, submit_ts, land_ts, via, action FROM cpy_timing ORDER BY id DESC LIMIT 12")
+    d.update({"name": LABEL, "key": "cpy", "enabled": bool(s["f.enabled"]), "mode": s["f.mode"],
+              "live": bool(s["f.enabled"]) and s["f.mode"] == "LIVE", "wallet": str(c.s["cpy.wallet"] or ""),
+              "tradeUsd": float(s["f.trade_usd"]), "maxOpen": int(s["f.max_open"]), "dipReserveUsd": float(c.s["cpy.dip_reserve_usd"]),
+              "minUsd": float(c.s["cpy.min_usd"]), "maxUsd": float(c.s["cpy.max_usd"]),
+              "entry": (f"Copies the first buy of each coin by wallet {str(c.s['cpy.wallet'])[:6]}…{str(c.s['cpy.wallet'])[-4:]}: {float(c.s['cpy.pct']):g}% of its SOL "
+                        f"spend, ${float(c.s['cpy.min_usd']):g}–${float(c.s['cpy.max_usd']):g} a buy, max {int(s['f.max_open'])} open. Sells when it sells; "
+                        f"backstops −{float(s['f.stop_pct']):g}% after {int(float(s['f.stop_confirm_s']))}s, GMGN −{float(s['f.backstop_pct']):g}% floor, "
+                        f"{float(s['f.max_hold_min']):g} min max hold. Same safety checks as live Young Coin."),
+              "skips": [{"ts": iso(r["ts"]), "mint": r["mint"], "name": r["name"], "action": r["action"], "reason": r["reason"]} for r in sk],
+              "timing": timing_stats(c.db), "missed": missed_summary(c.db),
+              "totalLoss": {"limitUsd": float(c.s["cpy.max_total_loss_usd"] or 0), "netUsd": _f.cpy_total(c),
+                            "tripped": bool(_f.cpy_total_block(c))}, "maxAbovePct": float(c.s["cpy.max_above_his_pct"] or 0),
+              "recentTiming": [{"ts": iso(r["ts"]), "side": r["side"], "name": r["name"], "action": r["action"], "via": r["via"],
+                                "detectS": round(r["detect_ts"] - r["block_ts"], 1) if r["detect_ts"] and r["block_ts"] else None,
+                                "submitS": round(r["submit_ts"] - r["block_ts"], 1) if r["submit_ts"] and r["block_ts"] else None,
+                                "landS": round(r["land_ts"] - r["block_ts"], 1) if r["land_ts"] and r["block_ts"] else None} for r in tm],
+              "feed": [], "watchList": [], "watching": 0, "near": 0,
+              "note": "Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT. "
+                      "Timing = seconds from his tx's block time (1 s resolution) to our detection / order / landing."})
+    return d

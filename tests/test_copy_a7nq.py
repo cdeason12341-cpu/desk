@@ -1,0 +1,255 @@
+"""DECISION 170 (owner t939u / t940u / t945u): Copy A7NPQ LIVE. Settings, sizing clamp (never scales up), caps, daily + total loss caps,
+no take-profit, buy/sell mirroring, target-exited check, 5%-over-his-price guard, missed-copy tracker, latency stats, labels."""
+import asyncio, json, time
+import pytest
+import config
+import strat_f as _f
+import copy_a7nq as cq
+import notif_label as nl
+from agents import gmgn_trader as gt
+from tests.helpers import make_ctx, pair
+
+LIVE = {"cpy.enabled": True, "cpy.mode": "LIVE"}
+M = "MintCpy1111111111111111111111111111111111pump"
+W = "A7NPQHU5fUhBmXjgr2worNKhnbnjekwhFFxzUVb9vANf"
+
+
+def test_settings_defaults_protected():
+    by = config.BY_KEY
+    assert by["cpy.enabled"].default is False and by["cpy.mode"].default == "PAPER"
+    assert by["cpy.wallet"].default == W and by["cpy.pct"].default == 1.0 and by["cpy.min_usd"].default == 3.0 and by["cpy.max_usd"].default == 8.0
+    assert by["cpy.max_open"].default == 5 and by["cpy.max_loss_usd"].default == 25.0 and by["cpy.max_total_loss_usd"].default == 25.0
+    assert by["cpy.max_above_his_pct"].default == 5.0 and by["cpy.dip_reserve_usd"].default == 100.0 and by["cpy.no_tp"].default is True
+    assert by["cpy.stop_pct"].default == 40.0 and by["cpy.stop_confirm_s"].default == 60 and by["cpy.backstop_pct"].default == 60.0
+    assert by["cpy.max_hold_min"].default == 120.0
+    assert all(k in config.PROTECTED for k in by if k.startswith("cpy.")) and "cpy.enabled" in config.HOTLOAD_PROTECTED
+    assert config.resolve("copy enabled").key == "cpy.enabled" and config.resolve("copy wallet").key == "copy.wallet"   # old copy keys untouched
+    assert by["yc.max_open"].default == 3 and by["yca.max_open"].default == 8
+    c, _ = make_ctx()
+    with pytest.raises(config.SettingError):
+        c.s.set("cpy.mode", "LIVE")
+
+
+def test_ticket_is_one_percent_clamped_and_never_scales_up():
+    c, _ = make_ctx(**LIVE)
+    assert cq.clamp_usd(c.s, 100) == 3.0 and cq.clamp_usd(c.s, 500) == 5.0 and cq.clamp_usd(c.s, 5000) == 8.0 and cq.clamp_usd(c.s, 0) == 3.0
+    for i in range(5):                                                       # a winning streak changes nothing
+        c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,size_usd,a_kind,pnl_usd,closed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (time.time(), c.night, "LIVE", f"W{i}", "w", "closed", 3.0, "cpy", 50.0, time.time()))
+    assert cq.clamp_usd(c.s, 100) == 3.0 and cq.clamp_usd(c.s, 5000) == 8.0
+    assert gt.f_trade_cap(c.s, "CPY") == 8.0
+
+
+def test_kinds_caps_and_isolation():
+    c, _ = make_ctx(**LIVE)
+    assert _f.inst_of("cpy") is _f.CPY and "cpy" in _f.A_KINDS and "cpy" in gt.F_KINDS
+    assert gt.strategy_caps(c.s, "CPY") == (5, 300) and "'cpy'" in gt.SQL_KIND["A"]
+    for i in range(5):
+        c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,size_usd,sol_usd,lamports,a_kind) VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (time.time(), c.night, "LIVE", f"H{i}", "h", "open", 3.0, 64.0, 47_000_000, "cpy"))
+    with pytest.raises(gt.CapError) as e:
+        gt.check_caps(c.s, c.db, c.night, "LIVE", 3.0, 47_000_000, 64.0, 50 * 10**9, strategy="CPY")
+    assert "5/5" in str(e.value)
+    assert gt.open_count(c.db, "LIVE", "YCA") == 0 and gt.open_count(c.db, "LIVE", "A") == 0
+
+
+def test_dip_reserve_100_applies():
+    c, _ = make_ctx(**LIVE)
+    with pytest.raises(gt.CapError) as e:       # 1.8 SOL ~ $115: a $3 buy leaves ~$112, fine; but 1.55 SOL ~ $99 would leave < $100
+        gt.check_caps(c.s, c.db, c.night, "LIVE", 3.0, 47_000_000, 64.0, 1_600_000_000, strategy="CPY")
+    assert "keeping $100" in str(e.value)
+
+
+def _closed(c, pnl, kind="cpy", night=None, mint=None):
+    c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,size_usd,a_kind,pnl_usd,closed_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+           (time.time(), night or c.night, "LIVE", mint or f"C{time.time()}{pnl}", "x", "closed", 3.0, kind, pnl, c.clock()))
+
+
+def test_daily_and_total_loss_caps_are_separate_and_cumulative():
+    c, _ = make_ctx(**LIVE)
+    _closed(c, -12.0)
+    assert _f.buy_block(c, _f.CPY) is None
+    _closed(c, -13.0)                                                          # daily -25 reached
+    why = _f.buy_block(c, _f.CPY)
+    assert why and ("Copy A7NPQ" in why)
+    c2, _ = make_ctx(**LIVE)                                                   # losses on earlier nights add up to the total cap
+    _closed(c2, -10.0, night="2026-01-01")
+    _closed(c2, -10.0, night="2026-01-02")
+    assert _f.buy_block(c2, _f.CPY) is None and _f.cpy_total(c2) == -20.0
+    _closed(c2, -5.0, night="2026-01-03")
+    why = _f.buy_block(c2, _f.CPY)
+    assert why and "total loss limit" in why
+    c3, _ = make_ctx(**LIVE)
+    _closed(c3, -60.0, kind="yc")                                              # other strategies' losses never count
+    assert _f.buy_block(c3, _f.CPY) is None
+
+
+def test_total_cap_auto_disables_and_pushes():
+    c, _ = make_ctx(**LIVE)
+    c.gmgn = FakeG()
+    L = cq.CopyQ(c, log_files=False)
+    sent = []
+
+    async def push(text, mint=None):
+        sent.append(text)
+    L.push = push
+    _closed(c, -10.0, night="2026-01-01"); _closed(c, -16.0, night="2026-01-02")
+    asyncio.run(L.total_cap_check())
+    assert c.s["cpy.enabled"] is False and sent and sent[0].startswith("Copy A7NPQ: total loss limit hit")
+
+
+def test_no_take_profit_and_stop_still_work():
+    c, _ = make_ctx(**LIVE)
+    v = _f.sv(c.s, _f.CPY)
+    conds = _f.conditions(v, 47_000_000)
+    assert [x["order_type"] for x in conds] == ["loss_stop"] and conds[0]["price_scale"] == "60"
+    o = {"entry_price": 1.0, "filled_at": time.time(), "ts": time.time()}
+    now = time.time()
+    assert _f.exit_check(v, o, 1.5, now, {}) is None                           # +50%: no take-profit sale
+    st = {}
+    assert _f.exit_check(v, o, 0.5, now, st) is None and _f.exit_check(v, o, 0.5, now + 61, st) == "stop"
+    assert "sells when the copied wallet sells" in _f.exits_text(v)
+
+
+class FakeG:
+    def __init__(self, res=None):
+        self.calls, self.sells = [], []
+        self.res = res or {"status": "open", "order_id": 7}
+        self._sol = (time.time(), 64.0)
+
+    async def sol_usd(self):
+        return 64.0
+
+    async def f_buy(self, mint, name, symbol, price, liq, mc=None, info=None, inst="f", pair=None):
+        self.calls.append(dict(mint=mint, inst=inst, price=price, info=dict(info)))
+        return self.res
+
+    async def desk_sell(self, o, reason, price, peak, now):
+        self.sells.append((o["id"], reason))
+
+
+def EV(mint=M, sol=0.8e9, tok=4_000_000_000, pre_tok=0, side="buy", frac=1.0, post=None):
+    return {"side": side, "mint": mint, "sol": int(sol), "tok": tok, "dec": 6, "pre_tok": pre_tok, "post_tok": tok if post is None else post,
+            "pre_sol": int(90e9), "frac": frac, "ts": time.time() - 2, "sig": "sig" + mint[:6], "slot": 1, "detect": time.time(), "read": time.time(), "via": "ws"}
+
+
+def _L(g=None, pairs=None, **kw):
+    c, _ = make_ctx(**{**LIVE, **kw})
+    c.gmgn = g or FakeG()
+
+    async def dex_tokens(mints):
+        return pairs if pairs is not None else [pair(m, price=0.0000128, liq=40000, name="Cpy", symbol="CPY") for m in mints]
+    c.net.dex_tokens = dex_tokens
+    L = cq.CopyQ(c, log_files=False)
+    L.sent = []
+
+    async def push(text, mint=None):
+        L.sent.append(text)
+    L.push = push
+    return c, L
+
+
+def test_first_buy_only_and_ticket_in_info():
+    c, L = _L()
+    asyncio.run(L.on_buy(EV()))
+    asyncio.run(L.on_buy(EV()))                                                # his second buy of the coin: ignored
+    asyncio.run(L.on_buy(EV(mint="Other" + "1" * 39, pre_tok=5)))              # coin he already held: ignored
+    assert len(c.gmgn.calls) == 1 and c.gmgn.calls[0]["inst"] == "cpy"
+    i = c.gmgn.calls[0]["info"]
+    assert i["ticketUsd"] == 3.0 and i["hisSol"] == 0.8 and abs(i["hisPx"] - 0.8 * 64 / 4000) < 1e-9
+    assert c.db.one("SELECT action FROM strat_cpy_signals")["action"] == "bought"
+    t = c.db.one("SELECT * FROM cpy_timing WHERE action='bought'")
+    assert t["block_ts"] and t["detect_ts"] and t["via"] == "ws"
+
+
+def test_held_by_other_strategy_is_skipped_and_tracked_as_missed():
+    c, L = _L()
+    c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,a_kind) VALUES(?,?,?,?,?,?,?)", (time.time(), c.night, "LIVE", M, "x", "open", "yc"))
+    asyncio.run(L.on_buy(EV()))
+    assert c.gmgn.calls == []
+    r = c.db.one("SELECT * FROM cpy_missed")
+    assert r["mint"] == M and r["status"] == "tracking" and "already held" in r["reason"] and r["his_px"]
+    assert cq.missed_summary(c.db)["count"] == 1
+
+
+def test_off_means_no_order():
+    c, _ = make_ctx()
+    c.gmgn = FakeG()
+    L = cq.CopyQ(c, log_files=False)
+    asyncio.run(L.on_buy(EV()))
+    assert c.gmgn.calls == []
+
+
+def test_pre_submit_target_exited_and_five_percent_guard(monkeypatch):
+    import chain
+    c, L = _L()
+    base = {"hisPx": 0.0100, "preBuyPx": 0.0104, "hisPostTok": 1000}
+    bal = {"v": 1000}
+
+    async def tb(net, wallet, mint):
+        return bal["v"]
+    monkeypatch.setattr(chain, "token_balance", tb)
+    assert asyncio.run(L.pre_submit(M, dict(base))) is None                    # +4% over his price, balance intact
+    i = dict(base, preBuyPx=0.0106)
+    assert "6.0% above the wallet's own buy price" in asyncio.run(L.pre_submit(M, i))
+    bal["v"] = 500                                                             # he sold half
+    assert "target exited" in asyncio.run(L.pre_submit(M, dict(base)))
+    bal["v"] = 0
+    assert "target exited" in asyncio.run(L.pre_submit(M, dict(base)))
+    bal["v"] = None                                                            # unknown balance: not a reason to skip
+    assert asyncio.run(L.pre_submit(M, dict(base))) is None
+    bal["v"] = 1000
+    L.exit_req[M] = EV(side="sell")
+    assert "target exited" in asyncio.run(L.pre_submit(M, dict(base)))
+
+
+def test_sell_mirror_full_exit_and_dust_ignored():
+    c, L = _L()
+    c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,a_kind,last_price,entry_price,size_usd) VALUES(?,?,?,?,?,?,?,?,?,?)",
+           (time.time(), c.night, "LIVE", M, "x", "open", "cpy", 1.0, 1.0, 3.0))
+    L.firsts.add(M)
+    base_sell = c.gmgn.desk_sell
+
+    async def sell(o, reason, price, peak, now):
+        await base_sell(o, reason, price, peak, now)
+        c.db.x("UPDATE gmgn_orders SET status='exiting', sell_order_id='s1' WHERE id=?", (o["id"],))
+    c.gmgn.desk_sell = sell
+    asyncio.run(L.on_sell(EV(side="sell", frac=0.01)))                         # dust: ignored
+    assert c.gmgn.sells == []
+    orig = asyncio.sleep
+
+    async def run():
+        await L.on_sell(EV(side="sell", frac=0.3))                             # any real sell: full exit (partials not economic at $3-$8)
+    asyncio.run(asyncio.wait_for(run(), 10))
+    assert c.gmgn.sells and c.gmgn.sells[0][1] == "cpy mirror"
+
+
+def test_missed_summary_done_rows():
+    c, L = _L()
+    L.track_missed(EV(), "Cpy", "price 7% above", 0.01, 3.0)
+    c.db.x("UPDATE cpy_missed SET status='done', max_px=0.0125, min_px=0.0095, mirror_pct=8.0, mirror_usd=0.05")
+    s = cq.missed_summary(c.db)
+    assert s["count"] == 1 and s["done"] == 1 and s["avgMax60Pct"] == 25.0 and s["avgMin60Pct"] == -5.0 and s["mirrorNetUsd"] == 0.05
+
+
+def test_timing_stats_median_p90():
+    c, L = _L()
+    for d in (1, 2, 3, 4, 10):
+        ev = EV(); ev["ts"] = 1000.0; ev["detect"] = 1000.0 + d; ev["read"] = ev["detect"]
+        L.timing(ev, "buy", "x", "bought", submit=1000.0 + d + 1, land=1000.0 + d + 2)
+    st = cq.timing_stats(c.db)
+    assert st["detectMed"] == 3.0 and st["detectP90"] == 10.0 and st["submitMed"] == 4.0 and st["landMed"] == 5.0 and st["n"] == 5
+
+
+def test_labels_push_format_and_scorecard():
+    assert nl.who("strat_cpy", "Copy A7NPQ: bought Foo · $3.00 · LIVE") == "Copy A7NPQ"
+    t, k = gt.f_label("GMGN · Bought Foo · $3.00 · 1 open", "gmgn", "cpy")
+    assert t.startswith("Copy A7NPQ: bought Foo") and k == "strat_cpy"
+    assert cq.fmt_push("skipped", "Foo", "x").startswith("Copy A7NPQ: skipped Foo\n")
+    import webpush
+    assert "strat_cpy" in open(webpush.__file__).read()
+    c, _ = make_ctx(**LIVE)
+    d = cq.scorecard(c)
+    for k in ("name", "key", "live", "enabled", "open", "closed", "today", "all", "timing", "missed", "totalLoss", "skips", "maxOpen", "minUsd", "maxUsd"):
+        assert k in d, k
+    assert d["live"] is True and d["totalLoss"]["limitUsd"] == 25.0 and d["name"] == "Copy A7NPQ"

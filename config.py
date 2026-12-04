@@ -699,6 +699,39 @@ PROTECTED |= {x.key for x in SPECS if x.key.startswith("qf.")}   # DECISION 138:
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"qf.enabled", "qf.time_exit_hold_band_pct", "qf.trail_arm_pct", "qf.trail_pct", "qf.name_guard_hours"}            # DECISION 138 / 154: off switch and name guard picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yc.")}   # DECISION 156: every Young Coin LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yc.enabled"}                   # DECISION 156: off switch picked up live
+# DECISION 170 (owner t939u): Copy A7NPQ, live copy of one public wallet. cpy.* twins of the yc.* keys (same f_buy path, a_kind 'cpy').
+# Ticket = cpy.pct of his SOL spend clamped cpy.min_usd..cpy.max_usd; no take-profit (cpy.no_tp): it sells when he sells; stop -40% / 60 s,
+# GMGN -60% floor, 120 min max hold. Own $25 daily loss kill (8 AM CT), max 5 open, $100 dip reserve. Defaults OFF / PAPER; live = owner command (force=True).
+CPY_DEFAULTS = {**YC_DEFAULTS, "trade_usd": 8.0, "ticket_tiers": "3", "min_trade_usd": 3.0, "max_trade_usd": 8.0, "max_loss_usd": 25.0,
+                "max_open": 5, "min_liq_usd": 0.0, "max_detect_lag_s": 30}
+
+
+def _cpy_alias(a: str) -> str:
+    return "copy a7nq" if a == "strat f" else ("cpy " + a[2:]) if a.startswith("f ") else "cpy " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    _hi = 100 if _k == "stop_pct" else (1e12 if _k == "max_mc_usd" else _fs.hi)
+    _lo = 0 if _k in ("min_mc_usd", "min_liq_usd") else _fs.lo
+    _al = tuple(_cpy_alias(a) for a in _fs.aliases) + (("copy enabled", "copy a7nq enabled") if _k == "enabled" else ())
+    SPECS.append(Spec("cpy." + _k, CPY_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices, _al, _fs.fmt, _fs.neg))
+SPECS += [
+    _s("cpy.dip_reserve_usd", 100.0, 0, 100000, aliases=("cpy dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip, same $100 as Young Coin
+    _s("cpy.no_tp", True, aliases=("cpy no tp",)),
+    _s("cpy.wallet", "A7NPQHU5fUhBmXjgr2worNKhnbnjekwhFFxzUVb9vANf", kind="str", aliases=("cpy wallet",)),
+    _s("cpy.pct", 1.0, 0.01, 100, aliases=("cpy pct",), fmt="{v:g}%"),
+    _s("cpy.min_usd", 3.0, 1, 1000, aliases=("cpy min",), fmt="${v:,.2f}"),
+    _s("cpy.max_usd", 8.0, 1, 1000, aliases=("cpy max",), fmt="${v:,.2f}"),
+    _s("cpy.min_sol", 0.05, 0, 100, aliases=("cpy min sol",), fmt="{v:g} SOL"),
+    _s("cpy.poll_s", 3.0, 1, 60, aliases=("cpy poll",), fmt="{v:g}s"),
+    _s("cpy.mirror_min_frac", 0.05, 0, 1, aliases=("cpy mirror min",), fmt="{v:g}"),
+    _s("cpy.max_above_his_pct", 5.0, 0, 100, aliases=("cpy max above his", "cpy price guard"), fmt="{v:g}%"),   # t945u: skip if our fill would be > 5% over HIS buy price; 0 = off
+    _s("cpy.max_total_loss_usd", 25.0, 0, 100000, aliases=("cpy total loss", "cpy max total loss"), fmt="${v:,.2f}"),   # t945u: all-time realized loss cap, auto-disables; 0 = off
+    _s("cpy.exit_check", True, aliases=("cpy exit check", "cpy target exit check")),                         # t945u: skip a buy if the target already sold (fully or partly)
+]
+PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170: every Copy A7NPQ setting is a money setting
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled"}              # DECISION 170: 'copy.enabled' off switch picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
@@ -710,8 +743,8 @@ BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.", "yca.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc ", "yca.": "yca "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.", "yca.", "cpy.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc ", "yca.": "yca ", "cpy.": "cpy "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)

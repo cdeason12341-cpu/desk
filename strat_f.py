@@ -104,13 +104,16 @@ YC = Inst("yc", "Young Coin", "strat_yc", "yc", "strat_yc", "yc", "young_coin_li
           {"tp": "yc tp", "stop": "yc stop", "maxhold": "yc max hold"})       # DECISION 156: Young Coin LIVE (entries from young_coin_live.py)
 YCA = Inst("yca", "YC Aggressive", "strat_yca", "yca", "strat_yca", "yca", "yc_aggressive_live", "strat_yca", "YCA",
            {"tp": "yca tp", "stop": "yca stop", "maxhold": "yca max hold"})    # DECISION 167: YC Aggressive LIVE (entries from yc_aggressive_live.py)
-INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA}
-A_KINDS = ("f", "hd", "qf", "yc", "yca")         # gmgn_orders rows run by this module's exits
+CPY = Inst("cpy", "Copy A7NPQ", "strat_cpy", "cpy", "strat_cpy", "cpy", "copy_a7nq", "strat_cpy", "CPY",
+           {"tp": "cpy tp", "stop": "cpy stop", "maxhold": "cpy max hold"})   # DECISION 170: live copy of wallet A7NPQ (entries/sells from copy_a7nq.py)
+INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA, "cpy": CPY}
+A_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")         # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
                   "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained",
                   "qf trail": "trailing take-profit",
                   "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
-                  "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time"})   # DECISION 167
+                  "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time",   # DECISION 167
+                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
 
 
 def inst_of(x) -> Inst:
@@ -133,7 +136,7 @@ def shared_rebuy_event(db, mint) -> tuple | None:
     a later close moves it forward)."""
     rows = db.rows(
         "SELECT a_kind, filled_at, closed_at FROM gmgn_orders "
-        "WHERE mint=? AND mode='LIVE' AND a_kind IN ('f','hd','qf','yc','yca') AND status NOT IN ('refused','failed')",
+        "WHERE mint=? AND mode='LIVE' AND a_kind IN ('f','hd','qf','yc','yca','cpy') AND status NOT IN ('refused','failed')",
         (mint,))
     best = None
     for r in rows:
@@ -414,6 +417,8 @@ def exit_check(s, o, price, now, st: dict) -> str | None:
     if arm > 0:                           # DECISION 152: no fixed +tp_pct sale; the live-price trail replaces it (see qf_trail.py)
         if trail_check(e, price, arm, tr, st):
             return "trail"
+    elif no_tp(s):
+        pass
     elif ret >= float(s["f.tp_pct"]) / 100:
         st["tp_seen"] = st.get("tp_seen") or now
         if now - st["tp_seen"] >= float(s["f.tp_backup_s"]):
@@ -460,14 +465,27 @@ def gmgn_tp_scale(s, lamports) -> float:
     return round(((1 + float(s["f.tp_pct"]) / 100) * (1 + over) - 1) * 100, 1)
 
 
+def no_tp(s) -> bool:
+    """DECISION 170: Copy A7NPQ has no take-profit (it sells when the copied wallet sells)."""
+    try:
+        return bool(s["f.no_tp"])
+    except KeyError:
+        return False
+
+
 def conditions(s, lamports) -> list[dict]:
     back = {"order_type": "loss_stop", "side": "sell", "price_scale": f"{float(s['f.backstop_pct']):g}", "sell_ratio": "100"}
+    if no_tp(s):
+        return [back]
     if trail_cfg(s)[0] > 0:                   # DECISION 152: no resting take-profit; it would sell at +tp_pct before the trail arms
         return [back]
     return [{"order_type": "profit_stop", "side": "sell", "price_scale": f"{gmgn_tp_scale(s, lamports):g}", "sell_ratio": "100"}, back]
 
 
 def exits_text(s) -> str:
+    if no_tp(s):
+        return (f"sells when the copied wallet sells · stop -{float(s['f.stop_pct']):g}% after {int(float(s['f.stop_confirm_s']))}s below · "
+                f"GMGN backstop -{float(s['f.backstop_pct']):g}% · max hold {float(s['f.max_hold_min']):g} min")
     arm, tr = trail_cfg(s)
     if arm > 0:
         return (f"trailing take-profit: arms at +{arm:g}%, sells {tr:g}% under the peak (never under +{arm:g}%, desk-side) · "
@@ -513,11 +531,30 @@ def tripped(c, inst=None) -> dict | None:
     return t
 
 
+def cpy_total(c) -> float:
+    r = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE a_kind='cpy' AND mode='LIVE' AND status='closed' AND closed_at IS NOT NULL")
+    return round(float(r["p"] or 0), 2)
+
+
+def cpy_total_block(c) -> str | None:
+    try:
+        lim = float(c.s["cpy.max_total_loss_usd"] or 0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if lim > 0 and cpy_total(c) <= -lim + 1e-9:
+        return f"Copy A7NPQ total loss limit hit (${cpy_total(c):+,.2f} all-time, cap -${lim:,.0f}): off until the owner re-enables it"
+    return None
+
+
 def buy_block(c, inst=None) -> str | None:
     I = inst_of(inst)
     if I.key == "qf":                          # DECISION 138: Quick Flip's loss stop (realized, until re-enabled), not a daily kill
         import quick_flip
         return quick_flip.buy_block(c)
+    if I.key == "cpy":                         # DECISION 170 / t945u: all-time realized loss cap, before the daily one
+        why = cpy_total_block(c)
+        if why:
+            return why
     lim = limit(sv(c.s, I))
     if lim <= 0:
         return None
@@ -552,9 +589,9 @@ async def kill_check(c, push=None, inst=None) -> str | None:
         return None
     c.db.set_meta(I.tripped, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
     others = ("Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip and Hot Dip" if I.key == "yc"
-              else "Young Coin, Wide Dip and Hot Dip" if I.key == "yca"
+              else "Young Coin, Wide Dip and Hot Dip" if I.key in ("yca", "cpy")
               else "Wide Dip, A2.0 and B2.0")   # (Quick Flip has its own loss stop)
-    head = f"{I.label}: daily loss limit hit" if I.key == "yca" else f"Desk: {I.label} kill hit"   # DECISION 167: headline starts with the strategy
+    head = f"{I.label}: daily loss limit hit" if I.key in ("yca", "cpy") else f"Desk: {I.label} kill hit"   # DECISION 167: headline starts with the strategy
     text = (f"{head}\n"
             f"{I.label} lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
             f"No new {I.label} buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "
