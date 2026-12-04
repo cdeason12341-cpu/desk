@@ -1069,6 +1069,7 @@
         <div class="ypcchk">${chk(c.trades, (st.trades || 0) + "/" + bar.trades + " trades")}${chk(c.win_rate, "WR " + (wr != null ? wr + "%" : "—") + " ≥ " + bar.winRate + "%")}${chk(c.net, "net " + money(net))}${chk(c.worst_day, "worst day " + (wd != null ? money(wd) : "—"))}${chk(c.rugs, "rugs " + (rugs != null ? rugs + "%" : "—") + " ≤ " + bar.rugPct + "%")}</div></div>`;
     };
     h += `<div class="grid2 ypcbooks">${bookCard("tp12", (y.books || {}).tp12)}${bookCard("tp20", (y.books || {}).tp20)}</div>`;
+    h += ycVariants(y.variants);   // DECISION 165: YC Moderate / Aggressive / Extended Window (+ Control), paper only
     const row = o => {
       const href = o.mint ? `#/coin/${encodeURIComponent(o.mint)}` : "#/paper";
       const val = o.pnlUsd != null ? o.pnlUsd : o.openPct;
@@ -1083,6 +1084,25 @@
       h += `<details class="card earlier"><summary>Skip reasons (${total})</summary><div class="card list" style="border:0">${y.funnel.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t" style="white-space:normal">${esc(x.reason)}</div></div><div class="r"><div class="s">${x.n}</div></div></div>`).join("")}</div></details>`;
     }
     return h;
+  }
+  function ycVariants(v) {   // DECISION 165 (owner t919ua0): paper entry variants, unique coins, TP 12% book at a realistic $10
+    if (!v || !(v.rows || []).length) return "";
+    const pf = x => x == null ? "—" : (x === "inf" ? "∞" : Number(x).toFixed(2));
+    const wr = x => x == null ? "—" : x + "%";
+    const o = v.original;
+    const row = r => {
+      const t = r.today || {}, a = r.all || {};
+      const rej = (t.rejects || []).slice(0, 3).map(x => `${esc(x.label)} ${x.n}`).join(" · ");
+      return `<div class="row" style="cursor:default;align-items:flex-start"><div class="grow"><div class="t">${esc(r.label)} <span class="badge">PAPER</span></div>
+        <div class="s" style="white-space:normal">${t.buys || 0} unique buy${t.buys === 1 ? "" : "s"} today · ${t.closed || 0} closed · WR ${wr(t.winRate)} · PF ${pf(t.pf)}${r.open ? " · " + r.open + " open" : ""}${r.watching ? " · watching " + r.watching : ""}</div>
+        ${rej ? `<div class="s" style="white-space:normal">Top skips today: ${rej}</div>` : ""}
+        <div class="s" style="white-space:normal;font-size:11px">All time ${money(a.net10 || 0)} at $10 · ${a.buys || 0} unique buys${a.perDay != null ? " (" + a.perDay + "/day)" : ""} · WR ${wr(a.winRate)} · PF ${pf(a.pf)} · ${money(a.net100 || 0)} at $100 · TP 20% book ${money(a.tp20net10 || 0)} at $10</div>
+        <div class="s" style="white-space:normal;font-size:11px">${esc(r.rule)}</div></div>
+        <div class="r"><div class="${(t.net10 || 0) >= 0 ? "green" : "red"}">${money(t.net10 || 0)}</div><div class="s">today at $10</div></div></div>`;
+    };
+    return `<h1>Young Coin variants <span class="badge" style="margin-left:6px">PAPER</span></h1>
+      <div class="card list">${v.rows.map(row).join("")}</div>
+      <div class="hint">${esc(v.note || "")}${o ? ` Original Young Coin paper: ${o.buysToday} unique buy${o.buysToday === 1 ? "" : "s"} today, ${o.buysAll} all time.` : ""}</div>`;
   }
   function ycFunnel(fu) {   // DECISION 162: last 24 h, how many graduates reached each step and which check stopped the rest
     if (!fu) return "";

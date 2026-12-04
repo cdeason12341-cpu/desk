@@ -110,6 +110,8 @@ class Desk:
         from young_coin import YoungCoin                           # Young Coin paper books, DECISION 135: PAPER ONLY, no order path
         self.young_coin = YoungCoin(self.ctx, log_files=log_files)
         self.ctx.young_coin = self.young_coin
+        from yc_variants import YCVariants                         # DECISION 165: YC Moderate / Aggressive / Extended Window + Control, PAPER ONLY
+        self.yc_variants = YCVariants(self.ctx, log_files=log_files, reader=self.young_coin)
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')
         self.quick_flip = QuickFlip(self.ctx, log_files=log_files)
         from overrides import Overrides
@@ -462,7 +464,8 @@ class Desk:
                 "strat_b_feed": self.strat_b_feed.loop, "gmgn_dip": self.dip.loop,
                 "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
-                "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop}
+                "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop,
+                "yc_variants": self.yc_variants.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop

@@ -118,6 +118,11 @@ class Builder:
                 d["liveBook"] = young_coin_live.scorecard(self.c)
             except Exception as e:
                 self.c.error("publisher", "young_coin_live", str(e)[:200])
+            try:                                     # DECISION 165: YC Moderate / Aggressive / Extended Window (paper only)
+                import yc_variants
+                d["variants"] = yc_variants.scorecard(self.c)
+            except Exception as e:
+                self.c.error("publisher", "yc_variants", str(e)[:200])
             return d
         except Exception as e:
             self.c.error("publisher", "young_coin", str(e)[:200])

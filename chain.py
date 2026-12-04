@@ -69,8 +69,36 @@ async def wallet_sells(net, wallet, mint, since_ts, skip=(), cache=None, limit=4
     return sorted(out, key=lambda d: d["ts"] or 0)
 
 
+def own_sells(buy: dict, sells: list[dict]) -> list[dict]:
+    """DECISION 165 (Emmy #488, Dec 3): only the desk's own tokens count toward its exit.
+    When the owner buys the same coin by hand and sells it, those sells land in the same wallet after the desk's buy and used
+    to be summed into the desk's result. If the sells move more tokens than the desk's buy received: a single sell of exactly
+    the desk's amount is taken alone (the resting take-profit / desk sell); otherwise sells are taken oldest first up to the
+    desk's amount, the last one pro rata. Sells that add up to no more than the desk's buy are returned unchanged."""
+    need = int(buy.get("tok") or 0)
+    total = -sum(int(s.get("tok") or 0) for s in sells)
+    if need <= 0 or total <= need:
+        return list(sells)
+    exact = [s for s in sells if -int(s.get("tok") or 0) == need]
+    if exact:
+        return [exact[0]]
+    out, left = [], need
+    for s in sorted(sells, key=lambda d: d.get("ts") or 0):
+        moved = -int(s.get("tok") or 0)
+        if moved <= 0:
+            continue
+        take = min(moved, left)
+        out.append(s if take == moved else {**s, "tok": -take, "sol": int(round(int(s.get("sol") or 0) * take / moved)), "partial": True})
+        left -= take
+        if left <= 0:
+            break
+    return out
+
+
 def result(buy: dict, sells: list[dict], sol_usd: float) -> dict:
-    """Real trade numbers. sol_in includes the buy tx's fees and token-account rent; sol_out is after sell fees."""
+    """Real trade numbers. sol_in includes the buy tx's fees and token-account rent; sol_out is after sell fees.
+    Only the desk's own share of the sells counts (own_sells, DECISION 165)."""
+    sells = own_sells(buy, sells)
     dec = buy.get("dec") or 6
     sol_in = -buy["sol"] / 1e9
     tok_in = buy["tok"] / 10 ** dec
