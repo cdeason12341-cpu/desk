@@ -2274,3 +2274,8 @@ App: no web change; the YC Agg page reads dipReserveUsd from the feed and now sh
 Tests: test_yc_aggressive_live default check → 100 (yc + yca), reserve test pinned to an explicit $200, new test that a $10 buy passes the $100 reserve for YC and YCA; test_yc_checks live-settings tuple → 100. YC + Quick Flip suites 85 passed.
 Backups: `data/desk_pre_d168_20261204_105452.db` (integrity ok), `data/code_backup_pre_d168_20261204_105452.tgz`.
 **Rollback:** set both keys back to 200 (force) and restart under the rules.
+
+## DECISION 169 — Pause YC Aggressive LIVE new buys (owner t925s3537, 2026-12-04)
+`yca.enabled` true → false (force, source "owner-chat t925s3537"), hot-loaded at 11:04:48 AM CT, no restart (heartbeat "off" at 11:05:30). Entries are gated on yca.enabled in YCALive.signal(), GmgnTrader.f_buy and the live_buy last check; exits are not: trail_once takes every open LIVE gmgn_orders row and runs strat_f.exit_check (stop / TP / max hold) with no enabled check, and the GMGN resting exits stay. Paper YC Aggressive, live Young Coin and every other setting unchanged. The app reads ycaBook.enabled, so the YC Agg tab, page and card show OFF.
+Why: all four live YC Aggressive buys after D168 lost their pool within minutes (#503 SANTA RAMPAGE, #504 American Crypto Reserve, #505 G0TF, #506 Jensen Huang Coin, bought 10:58–11:04 AM CT; GMGN "little pool hit" / "no route", DexScreener liquidity ~$0). Desk keeps retrying / freezes per its sell-fail rules; nothing sold by hand.
+**Undo:** `yca enabled on` (force, hot-loaded).
