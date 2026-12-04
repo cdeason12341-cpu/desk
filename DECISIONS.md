@@ -2134,3 +2134,65 @@ Backups: data/desk_pre_d162_20261203_2219.db (integrity ok), data/code_backup_pr
 **Honest coverage note.** `dropped=0` only means the fetch queue never overflowed. Checked against the chain for 7:40–8:00 AM CT, the websocket delivered 3,019 of 3,050 successful QEPE transactions (99.0%); ~1% of swaps are silently never notified. desk-research (DECISION 164) watches QEPE as a reference pool with end-of-session reconciliation and recovery.
 Backups: `data/tx_pilot_pre_d163_20261204_081334.db` (integrity ok, 159,245 swap rows), `data/code_backup_pre_d163_20261204_081334.tgz` (excludes .secrets/.local, data, logs, .venv).
 **Rollback:** set `TXPILOT_RUN_S=86400` and `RuntimeMaxSec=86700` back in the unit and `UPDATE runs SET end_ts=<epoch> WHERE run=2`, or `systemctl disable --now desk-txpilot`. Nothing in the desk reads tx_pilot.db.
+
+## DECISION 164 — Unrestricted research scanner, research only (owner t917ua1, 2026-12-04)
+**Owner directive (t917ua1):** stop limiting research data with trading-strategy filters. Build a separate unrestricted research scanner:
+- The only admission rule is liquidity >= $5,000.
+- No mc, age, volume, buy-pressure, momentum/surge or dip rule.
+- Safety and holder data are recorded, never used to reject a coin.
+- Rugs, failures and winners are all kept.
+- Price, liquidity, swaps, buy/sell activity and unique wallets are collected where available.
+- Where API limits apply, use representative sampling.
+- No live trading change and no paid API.
+
+**What changed.** A new unit `desk-research.service` runs `research_scanner.py` (`deploy/desk-research.service`).
+- It places **no orders** and has no wallet, keys or GMGN calls.
+- It imports no desk module, opens `desk.db` read-only (`mode=ro`, `query_only`) and writes only `data/research.db`.
+- desk.service was not touched or restarted. desk-universe (D159) stays stopped and disabled.
+
+How it works:
+- **Discovery (free feeds already in use):** every coin in desk.db `coins`, whatever its scanner verdict, plus DexScreener token-profiles/boosts latest (Solana).
+- **Admission:** DexScreener `/tokens` (30 mints per call).
+  - `liq_adm` = 2 x the quote side in USD when the quote is SOL/USDC/USDT. DexScreener's own USD liquidity is used when it's smaller, or for other quotes (flagged `liq_kind='reported'`).
+  - A coin is admitted at `liq_adm >= $5k`.
+  - Every admission is logged in `admissions` with its stratum (liquidity band x age band x mc band) and age basis.
+- **Snapshots (`snaps`):** price, mc/fdv, liquidity (usd / quote / base), DexScreener m5/h1 volume and m5/h1 buy/sell **transaction counts**.
+  - These are aggregate proxies, not unique wallets and not buy vs sell volume.
+  - Cadence: 60 s for 2 h, 5 min to 24 h, 30 min to 3 d, 2 h to 7 d.
+  - A coin turns 'dormant' (polled every 6 h) after 5 polls below $1k liquidity, or with no trades in 1 h after its first 2 h.
+  - Most-overdue first, young coins weighted 3x / 2x. No strategy signal is used.
+- **Safety / holders (`safety`):** copied from desk.db (audits, coins, ypc_evals): mint and freeze authority, top-10, dev %, bundles, holders, buy share, auditor verdict. No new GMGN or rugcheck load.
+- **Swaps (`swaps`, `sessions`, `session_missing`):** a stratified rotating sample of pump-amm pools that have a WSOL side (the pool account is read to orient base/quote; `coin_side` is in coin terms).
+  - Each session lasts 30 min on `logsSubscribe` (mainnet-beta websocket, up to 10 pools per connection).
+  - pump-amm's Buy/Sell event in the logs gives amounts, pre-trade reserves, user wallet and fees, so no per-swap getTransaction call is needed.
+  - The sampler fills the stratum with the fewest completed sessions first and never resamples a pool within 12 h. QEPE is a permanent reference slot.
+  - After each session, getSignaturesForAddress (publicnode, <= 60 calls/min, 60 s pause on 429) lists the on-chain successful transactions for the slot window. `coverage_raw` = websocket captured / on-chain.
+  - Up to 60 missed or truncated transactions are recovered by getTransaction (the event is decoded from the inner self-CPI). `complete=1` only if final coverage >= 99.5%, nothing is left undecoded and verification wasn't capped.
+  - The slot count adapts (+2 / -2) on raw coverage.
+- **Budgets:** DexScreener <= 40 calls/min with a 1 s gap (desk-universe's 20/min is freed). A 429 means a 120 s pause; a second 429 within 30 min halves the budget permanently. No GeckoTerminal, no GMGN.
+- **Resources:**
+  - Unit limits: Nice 15, IOSchedulingClass idle, CPUQuota 20%, MemoryMax 180M, OOMScoreAdjust 800 (the kernel kills it before the desk).
+  - Disk guard: below 2.0 GB free, sampling pauses and snapshots slow 5x; below 1.4 GB, snapshot/swap writes stop.
+  - Retention: snapshots are thinned to one per 15 min after 7 d; swaps are kept 3 d (`RS_SWAP_DAYS=3`) and slots are capped at 8. Both limits are for **disk**: swaps are about 600 bytes/row with indexes, about 40k rows/h at 4 slots.
+
+**Started** 8:34:14 AM CT Dec 4. **Restarted** 9:11:41 AM CT (dropped the redundant `swaps_session` index, swap retention 30 d -> 3 d, slot cap 16 -> 8). The restart aborted the 5 sessions then open (ids 6-10, flagged `aborted`). Their partial swaps are kept.
+
+**First measurements (8:34–9:11 AM CT):**
+- Discovery: 3,229 coins (24 h backfill from desk.db plus 26 from DexScreener feeds). About 81 new coins in 30 min after the backfill; 41 of them were admitted at $5k.
+- Admitted: 229 (193 from the backfill). Liquidity bands L1 115 / L2 52 / L3 31 / L4 31.
+- First 5 swap sessions (30 min each):
+
+| session | on-chain txs | raw capture | after recovery | status |
+|---|---|---|---|---|
+| QEPE | 7,516 | 99.55% | 100% | complete |
+| NAEST | 35 | 100% | 100% | complete |
+| MEEBO | 3,441 | 99.33% | 100% | complete |
+| Quantum Intelligence | 3,991 | 99.32% | 100% | complete |
+| So Did Jesus | 10,444 (59,882 notifications, mostly non-swap bot txs) | 99.29% | 99.87% | incomplete (verify capped, 14 undecoded) |
+
+- 21,242 swap events, 4,537 unique wallets.
+- Unit at 9:11 AM CT: 93 MB RSS, about 2% CPU, research.db 21 MB. Droplet: 414 MB RAM available, 4.4 GB disk free.
+
+**Rollback:** `systemctl disable --now desk-research`. Nothing in the desk reads research.db.
+Backup: `data/code_backup_pre_d164_20261204_083412.tgz` (excludes .secrets/.local, data, logs, .venv). There was no prior research.db.
+Box companion (not committed): `/workspace/stopbt/research_baseline/` (no-filter baseline + single-filter framework, preliminary and selection-biased).

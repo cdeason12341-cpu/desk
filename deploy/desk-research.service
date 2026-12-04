@@ -1,0 +1,34 @@
+[Unit]
+Description=Desk unrestricted RESEARCH scanner (research only: no orders, no wallet, no GMGN; reads desk.db read-only, writes data/research.db) DECISION 164
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/research_scanner.py
+Environment=TZ=America/Chicago
+Environment=RS_DB=/opt/desk/data/research.db
+Environment=RS_DESK_DB=/opt/desk/desk.db
+Environment=RS_MIN_LIQ=5000
+Environment=RS_DEX_PER_MIN=40
+Environment=RS_RPC_PER_MIN=60
+Environment=RS_SESSION_S=1800
+Environment=RS_SLOTS_START=4
+Environment=RS_SLOTS_MAX=8
+Environment=RS_SOFT_FREE_GB=2.0
+Environment=RS_HARD_FREE_GB=1.4
+Environment=RS_SNAP_FULL_DAYS=7
+Environment=RS_SWAP_DAYS=3
+Restart=always
+RestartSec=30
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=180M
+OOMScoreAdjust=800
+StandardOutput=append:/opt/desk/logs/research.log
+StandardError=append:/opt/desk/logs/research.log
+
+[Install]
+WantedBy=multi-user.target
