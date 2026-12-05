@@ -778,7 +778,7 @@
     const aPnl = aIsPaper() ? (sf?.pnl?.A_paper || sf?.pnl?.A) : sf?.pnl?.A;
     const aOpen = aIsPaper() ? aGmgnPaperRows(F("trades.json")?.paper?.open).length : bg.A?.openCount;
     const a2 = F("strat_a2.json"), b2 = F("strat_b2.json");
-    // DECISION 176: only show strategy cards that are actually running; open/frozen bags from hidden ones still list below.
+    // DECISION 176: only show strategy cards that are actually running; live open bags from hidden ones still list below (frozen bags are not listed as open).
     const ypc = F("ypc.json") || {};
     const scards = [];
     if (bookLive(F("strat_hd.json"))) scards.push(fCard(F("strat_hd.json"), "Hot Dip", "#/strhd"));
@@ -794,20 +794,21 @@
       for (let i = 0; i < scards.length; i += 2) h += `<div class="grid2"${i ? ' style="margin-top:8px"' : ""}>${scards[i]}${scards[i + 1] || ""}</div>`;
     }
     const bags = [];
-    const take = (book, label, href, frozen) => {
-      (((frozen ? (book && book.frozen) : (book && book.open)) || [])).forEach(o => bags.push({ o, label, href, frozen: !!frozen }));
+    // Owner t984u: Open positions is live trades only. Frozen bags (sell_frozen, in book.frozen) are not listed or counted as open.
+    const take = (book, label, href) => {
+      ((book && book.open) || []).forEach(o => bags.push({ o, label, href }));
     };
     take(F("strat_hd.json"), "Hot Dip", "#/strhd");
     take(F("strat_f.json"), "Wide Dip", "#/strf");
-    take(F("strat_qf.json"), "Quick Flip", "#/strqf"); take(F("strat_qf.json"), "Quick Flip", "#/strqf", true);
+    take(F("strat_qf.json"), "Quick Flip", "#/strqf");
     take(ypc.liveBook, "Young Coin", "#/paper");
-    take(ypc.ycaBook, "YC Aggressive", "#/yca"); take(ypc.ycaBook, "YC Aggressive", "#/yca", true);
+    take(ypc.ycaBook, "YC Aggressive", "#/yca");
     take(ypc.cpyBook, "Copy A7NPQ", "#/cpy");
     if (bags.length) {
       const row = b => {
         const o = b.o, pnl = o.pnlUsd ?? o.openPct;
-        return `<a class="row" href="#/coin/${encodeURIComponent(o.mint || "")}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge${b.frozen ? "" : " live"}">${esc(b.label)}${b.frozen ? " · frozen" : ""}</span></div>
-          <div class="s">${b.frozen ? "still in the wallet, sell paused" : ("opened " + tmCT(o.openedAt))} · held ${o.holdMin ?? "—"}m</div></div>
+        return `<a class="row" href="#/coin/${encodeURIComponent(o.mint || "")}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge live">${esc(b.label)}</span></div>
+          <div class="s">opened ${tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
           <div class="r"><div class="${(pnl || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : (o.status || "")}</div></div></a>`;
       };
       h += `<h1>Open positions</h1><div class="card list">${bags.map(row).join("")}</div>`;
@@ -822,7 +823,7 @@
     const and = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : (names[0] || "No live strategy");
     const shownHint = names.length
       ? and + " trade real money from this shared wallet, never holding the same coin twice."
-      : "No live strategy is buying right now. Open and frozen positions stay in the wallet and keep their exits.";
+      : "No live strategy is buying right now. Open trades stay listed here and keep their exits.";
     const ypcHint = bookLive(ypc.liveBook) ? " Young Coin trades real money at $10 a ticket; its tp12 / tp20 paper books are a comparison only and do not change this wallet." : "";
     return h + `<div class="hint">${shownHint}${ypcHint} This app is read-only.</div>`;
   }
