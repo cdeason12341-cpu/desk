@@ -33,9 +33,11 @@ class Net:
         self.http = httpx.AsyncClient(timeout=20, headers={"User-Agent": "grokbot-desk/1"})
         self.dex_bucket = MinuteBucket(int(settings["scanner.max_dex_rpm"]))
         self.rpc_sem = asyncio.Semaphore(4)
+        self.rpc_exit_sem = asyncio.Semaphore(2)   # DECISION 108: exit prices / sell balance never queue behind scanner RPC
         self.rug_sem = asyncio.Semaphore(2)
         self.log = log or (lambda *a, **k: None)
         self.dex_calls = 0
+        self._rpc_cool = {}   # DECISION 173: url -> unix time when a 429 cooldown ends
 
     async def _send(self, coro, timeout, label):
         """Hard cap around every HTTP await. httpx timeouts can still stall on a wedged transport."""
@@ -128,10 +130,35 @@ class Net:
         return r.json()
 
     # ---- Solana RPC
-    async def rpc(self, method, params, timeout=30):
+    # DECISION 173: extra free public endpoints (no paid keys). Light reads fall back here on 429;
+    # rpc_fast() races them for copy detection / getTransaction. Heavy getProgramAccounts stays on desk.rpc_url.
+    FREE_RPC_URLS = ("https://solana-rpc.publicnode.com",)
+    RPC_COOL_S = 30.0
+    LIGHT_RPC = frozenset({
+        "getTransaction", "getSignaturesForAddress", "getBalance", "getTokenAccountsByOwner",
+        "getAccountInfo", "getMultipleAccounts", "getSlot", "getHealth", "getBlockTime",
+        "getLatestBlockhash", "getTokenAccountBalance",
+    })
+
+    def rpc_pool(self) -> list:
+        urls = []
+        for u in (str(self.s["desk.rpc_url"] or ""),) + self.FREE_RPC_URLS:
+            u = u.rstrip("/")
+            if u.startswith("https://") and u not in urls:
+                urls.append(u)
+        return urls
+
+    def rpc_cool(self, url):
+        self._rpc_cool[url] = time.time() + self.RPC_COOL_S
+
+    def rpc_warm(self) -> list:
+        now = time.time()
+        warm = [u for u in self.rpc_pool() if self._rpc_cool.get(u, 0) <= now]
+        return warm or list(self.rpc_pool())
+
+    async def _rpc_post(self, url, method, params, timeout):
         body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-        async with self.rpc_sem:
-            r = await self._send(self.http.post(self.s["desk.rpc_url"], json=body, timeout=timeout), timeout + 2, f"rpc {method}")
+        r = await self._send(self.http.post(url, json=body, timeout=timeout), timeout + 2, f"rpc {method}")
         if r.status_code == 429:
             raise RateLimited(f"rpc 429 {method}")
         try:
@@ -144,6 +171,83 @@ class Net:
                 raise RateLimited(f"rpc 429 {method}")
             raise SourceError(f"rpc error {method}: {json.dumps(e)[:200]}")
         return d.get("result")
+
+    async def _rpc_with_fallback(self, method, params, timeout, sem):
+        primary = str(self.s["desk.rpc_url"] or "").rstrip("/")
+        urls = [primary] if primary.startswith("https://") else []
+        if method in self.LIGHT_RPC:
+            urls += [u for u in self.rpc_warm() if u not in urls]
+        if not urls:
+            urls = self.rpc_pool()
+        last = None
+        async with sem:
+            for url in urls:
+                try:
+                    return await self._rpc_post(url, method, params, timeout)
+                except RateLimited as e:
+                    self.rpc_cool(url)
+                    last = e
+                    continue
+        if last:
+            raise last
+        raise SourceError(f"rpc {method} failed")
+
+    async def rpc(self, method, params, timeout=30):
+        return await self._rpc_with_fallback(method, params, timeout, self.rpc_sem)
+
+    async def rpc_exit(self, method, params, timeout=30):
+        """DECISION 108 (YEET 2026-11-30): same RPC, own 2-slot lane, so a position's exit price read or sell-time
+        balance check never waits behind the scanner's 30-60 s getProgramAccounts calls on the shared 4-slot lane.
+        DECISION 173: light exit reads also fail over to a free public endpoint on 429."""
+        return await self._rpc_with_fallback(method, params, timeout, self.rpc_exit_sem)
+
+    async def rpc_fast(self, method, params, timeout=8, skip_none=False):
+        """DECISION 173: race warm free RPCs on their own lane (does not take the scanner semaphore).
+        First successful result wins; if skip_none, a null result (tx not yet available) is ignored until
+        one endpoint returns the tx or all have answered None."""
+        urls = self.rpc_warm()[:3]
+        if not urls:
+            return await self.rpc(method, params, timeout)
+        errors = []
+        nones = 0
+
+        async def one(url):
+            try:
+                return ("ok", await self._rpc_post(url, method, params, timeout), url)
+            except RateLimited as e:
+                self.rpc_cool(url)
+                return ("err", e, url)
+            except Exception as e:
+                return ("err", e, url)
+
+        tasks = [asyncio.ensure_future(one(u)) for u in urls]
+        try:
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for d in done:
+                    try:
+                        kind, val, _url = d.result()
+                    except Exception as e:
+                        errors.append(e)
+                        continue
+                    if kind == "err":
+                        errors.append(val)
+                        continue
+                    if val is not None or not skip_none:
+                        for t in pending:
+                            t.cancel()
+                        return val
+                    nones += 1
+            if skip_none and (nones or errors):
+                return None
+            if errors:
+                raise errors[-1]
+            return None
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
 
     # DECISION 74: two short retries on getProgramAccounts 429s before the caller declares no data.
     GPA_RETRY_DELAYS = (1.0, 3.0)

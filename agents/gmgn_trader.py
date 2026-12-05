@@ -1492,6 +1492,8 @@ class GmgnTrader:
         # DECISION 155: read-only Jupiter buy-quote then sell-quote of the same tokens; skip if the sell-back is under
         # desk.min_roundtrip_pct of the buy-in, or if the quote is unknown (fail closed). Not the GMGN rate gate.
         rt_min = _bg.min_roundtrip_pct(self.s)
+        # DECISION 173: Copy's target-exited / price-over-his check runs at the same time as the Jupiter sell-back quote.
+        pre_task = asyncio.ensure_future(c.copy_a7nq.pre_submit(mint, info)) if I.key == "cpy" else None
         if rt_min > 0:
             rt = await _bg.roundtrip(mint, lamports, rt_min, _bg.roundtrip_timeout_s(self.s))
             _bg.remember(mint, rt)
@@ -1499,11 +1501,13 @@ class GmgnTrader:
                 info["roundTrip"] = {k: rt.get(k) for k in ("status", "pct", "min", "reason", "route", "impact_pct")}
             why_rt = _bg.skip_reason(rt)
             if why_rt:
+                if pre_task:
+                    pre_task.cancel()
                 self._log("LIVE", mint, f"{I.label} sell-quote skip", name, rt.get("status"), why_rt)
                 return {"status": "refused", "reason": why_rt, "roundtrip": rt.get("status")}
             self._log("LIVE", mint, f"{I.label} sell-quote ok", name, f"{rt.get('pct')}%", f"min={rt_min:g}%")
-        if I.key == "cpy":                                # DECISION 170 / t945u: target already exited? fill > 5% over his price?
-            why_c = await c.copy_a7nq.pre_submit(mint, info)
+        if pre_task is not None:                          # DECISION 170 / t945u: target already exited? fill > 5% over his price?
+            why_c = await pre_task
             if why_c:
                 self._log("LIVE", mint, f"{I.label} pre-submit skip", name, why_c)
                 return {"status": "refused", "reason": why_c}

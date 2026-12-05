@@ -24,8 +24,8 @@ I = _f.CPY
 LABEL = I.label                       # "Copy A7NPQ": every push headline starts with it
 PUSH_KIND = "strat_cpy"
 LAM = 1e9
-PAIR_TRIES, PAIR_GAP_S = 3, 1.0
-TX_TRIES, TX_GAP_S = 12, 0.5
+PAIR_TRIES, PAIR_GAP_S = 3, 0.35   # DECISION 173: tighter Dex retries (was 1.0s)
+TX_TRIES, TX_GAP_S = 12, 0.20  # DECISION 173: tighter getTransaction retries (was 0.5s)
 QUIET = ("already open", "already held", "positions already open", "budget", "keeping $", "night ticket", "night spend",
          "blocked by desk list", "share has", "not LIVE", "daily loss limit", "off for the day", "already traded by")
 SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REAL, side TEXT, mint TEXT, name TEXT, sig TEXT, slot INTEGER,
@@ -116,6 +116,7 @@ class CopyQ:
         self.inflight: set = set()
         self.q: asyncio.Queue | None = None
         self.ws_state = "init"
+        self.ws_ok = set()            # DECISION 173: hosts with a live logsSubscribe
         self.last_ws = 0.0
         self.last_poll = 0.0
         self.counts = {"seen": 0, "buys": 0, "bought": 0, "skipped": 0, "sold": 0}
@@ -171,14 +172,22 @@ class CopyQ:
     async def land_info(self, txsig):
         if not txsig:
             return None, None
+        rpc = getattr(self.c.net, "rpc_fast", self.c.net.rpc)
         for _ in range(4):
             try:
-                t = await self.c.net.rpc("getTransaction", [txsig, TX_OPTS])
+                t = await rpc("getTransaction", [txsig, TX_OPTS], timeout=8, skip_none=True)
                 if t:
                     return t.get("blockTime"), t.get("slot")
+            except TypeError:
+                try:
+                    t = await self.c.net.rpc("getTransaction", [txsig, TX_OPTS])
+                    if t:
+                        return t.get("blockTime"), t.get("slot")
+                except Exception:
+                    pass
             except Exception:
                 pass
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.8)
         return None, None
 
     # ------------------------------------------------------------- detection
@@ -192,20 +201,55 @@ class CopyQ:
         self.counts["seen"] += 1
         await self.q.put((sig, slot, time.time(), via))
 
+    def rpc_urls(self):
+        fn = getattr(self.c.net, "rpc_pool", None)
+        if fn:
+            return list(fn())
+        try:
+            from net import Net
+            extra = Net.FREE_RPC_URLS
+        except Exception:
+            extra = ("https://solana-rpc.publicnode.com",)
+        urls = []
+        for u in (str(self.c.s["desk.rpc_url"] or ""),) + tuple(extra):
+            u = u.rstrip("/")
+            if u.startswith("https://") and u not in urls:
+                urls.append(u)
+        return urls
+
+    def _ws_note(self):
+        n = len(self.rpc_urls()) or 1
+        live = len(self.ws_ok)
+        self.ws_state = f"{live}/{n} live" if live else (self.ws_state if str(self.ws_state).startswith("error") else "down")
+
     async def ws_loop(self):
+        """DECISION 173: one logsSubscribe per free public RPC; first-seen wins via enqueue."""
+        urls = self.rpc_urls() or [str(self.c.s["desk.rpc_url"])]
+        tasks = [asyncio.ensure_future(self._ws_one(u)) for u in urls]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+
+    async def _ws_one(self, url):
         import websockets
+        host = url.split("/")[2] if "://" in url else url
         backoff = 1.0
+        ws_url = url.replace("https://", "wss://").replace("http://", "ws://")
         while True:
             try:
-                url = str(self.c.s["desk.rpc_url"]).replace("https://", "wss://").replace("http://", "ws://")
-                async with websockets.connect(url, open_timeout=10, ping_interval=20, ping_timeout=20, max_size=2 ** 22) as ws:
+                async with websockets.connect(ws_url, open_timeout=10, ping_interval=20, ping_timeout=20, max_size=2 ** 22) as ws:
                     w = self.wallet()
+                    # processed: wake up ~1 slot earlier; we still read the tx at confirmed before acting.
                     await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
-                                              "params": [{"mentions": [w]}, {"commitment": "confirmed"}]}))
-                    self.ws_state = "live"
+                                              "params": [{"mentions": [w]}, {"commitment": "processed"}]}))
+                    self.ws_ok.add(host)
                     self.last_ws = time.time()
                     backoff = 1.0
-                    self._log("ws connected", w[:8])
+                    self._ws_note()
+                    self._log("ws connected", w[:8], host)
                     async for raw in ws:
                         self.last_ws = time.time()
                         m = json.loads(raw)
@@ -216,23 +260,36 @@ class CopyQ:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                self._log("ws error", host, type(e).__name__, str(e)[:100])
                 self.ws_state = f"error {type(e).__name__}"
-                self._log("ws error", type(e).__name__, str(e)[:100])
+            finally:
+                self.ws_ok.discard(host)
+                self._ws_note()
             await asyncio.sleep(backoff)
             backoff = min(30.0, backoff * 2)
 
     async def poll_loop(self):
+        """DECISION 173: rotate warm free RPCs; on 429 cool that endpoint and try the next immediately."""
         base = None
+        i = 0
         while True:
+            wait = max(1.0, float(self.c.s["cpy.poll_s"]))
+            urls = list(self.c.net.rpc_warm()) if hasattr(self.c.net, "rpc_warm") else self.rpc_urls()
+            url = urls[i % len(urls)] if urls else str(self.c.s["desk.rpc_url"])
+            i += 1
             try:
-                sigs = await self.c.net.rpc("getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}])
+                post = getattr(self.c.net, "_rpc_post", None)
+                if post:
+                    sigs = await post(url, "getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}], 10)
+                else:
+                    sigs = await self.c.net.rpc("getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}])
                 self.last_poll = time.time()
                 sigs = [x for x in (sigs or []) if x.get("signature")]
                 if base is None:                                  # first poll: whatever is there already is history, never copied
                     for x in sigs:
                         self.seen[x["signature"]] = time.time()
                     base = True
-                    self._log("poll baseline", len(sigs), "signatures (history, not copied)")
+                    self._log("poll baseline", len(sigs), "signatures (history, not copied)", url.split("/")[2] if "://" in url else "")
                 else:
                     for x in reversed(sigs):
                         if not x.get("err"):
@@ -240,20 +297,30 @@ class CopyQ:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                self._log("poll error", type(e).__name__, str(e)[:100])
-            await asyncio.sleep(max(1.0, float(self.c.s["cpy.poll_s"])))
+                self._log("poll error", type(e).__name__, str(e)[:100], url.split("/")[2] if "://" in url else "")
+                if type(e).__name__ == "RateLimited" and hasattr(self.c.net, "rpc_cool"):
+                    self.c.net.rpc_cool(url)
+                    wait = 0.2
+            await asyncio.sleep(wait)
 
     async def worker(self):
         while True:
             sig, slot, detect, via = await self.q.get()
             asyncio.ensure_future(self.handle(sig, slot, detect, via))
 
+    async def _get_tx(self, sig):
+        fn = getattr(self.c.net, "rpc_fast", self.c.net.rpc)
+        try:
+            return await fn("getTransaction", [sig, TX_OPTS], timeout=8, skip_none=True)
+        except TypeError:
+            return await self.c.net.rpc("getTransaction", [sig, TX_OPTS])
+
     async def handle(self, sig, slot, detect, via):
         try:
             t = None
             for i in range(TX_TRIES):
                 try:
-                    t = await self.c.net.rpc("getTransaction", [sig, TX_OPTS])
+                    t = await self._get_tx(sig)
                 except Exception as e:
                     self._log("tx read", type(e).__name__)
                 if t:
@@ -318,22 +385,17 @@ class CopyQ:
             return await skip(why)
         if mint in self.exit_req:
             return await skip("he already sold it")
-        sol = await g.sol_usd()
+        from agents.scanner import pick_pair, market_cap
+        sol_task = asyncio.ensure_future(g.sol_usd())
+        pair_task = asyncio.ensure_future(self._dex_pair(mint))
+        sol = await sol_task
         if not sol:
+            pair_task.cancel()
             return await skip("no SOL price")
         his_usd = ev["sol"] / LAM * sol
         his_px = ev["his_px"] = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if ev.get("tok") else None
         ticket = clamp_usd(c.s, his_usd)
-        from agents.scanner import pick_pair, market_cap
-        pair = None
-        for i in range(PAIR_TRIES):
-            try:
-                pair = pick_pair(await c.net.dex_tokens([mint]), mint)
-            except Exception as e:
-                self._log("dex", mint, type(e).__name__)
-            if pair:
-                break
-            await asyncio.sleep(PAIR_GAP_S)
+        pair = await pair_task
         if not pair:
             return await skip("no DexScreener pair (cannot check price / liquidity): skipped", ticket=ticket)
         name = (fields.get(pair, "baseToken.symbol") or fields.get(pair, "baseToken.name") or name)
@@ -363,6 +425,20 @@ class CopyQ:
             return
         why = str((res or {}).get("reason") or st or "no result")[:200]
         await skip(why, oid, dex_px, mc, dex_liq, info, name, ticket)
+
+    async def _dex_pair(self, mint):
+        from agents.scanner import pick_pair
+        pair = None
+        for i in range(PAIR_TRIES):
+            try:
+                pair = pick_pair(await self.c.net.dex_tokens([mint]), mint)
+            except Exception as e:
+                self._log("dex", mint, type(e).__name__)
+            if pair:
+                return pair
+            if i + 1 < PAIR_TRIES:
+                await asyncio.sleep(PAIR_GAP_S)
+        return None
 
     async def pre_submit(self, mint, info) -> str | None:
         """Last look before the signed swap (GmgnTrader._f_buy, owner t945u): (1) the target already sold, fully or partly -> 'target exited';

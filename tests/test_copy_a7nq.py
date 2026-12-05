@@ -253,3 +253,55 @@ def test_labels_push_format_and_scorecard():
     for k in ("name", "key", "live", "enabled", "open", "closed", "today", "all", "timing", "missed", "totalLoss", "skips", "maxOpen", "minUsd", "maxUsd"):
         assert k in d, k
     assert d["live"] is True and d["totalLoss"]["limitUsd"] == 25.0 and d["name"] == "Copy A7NPQ"
+
+
+def _real_net(c):
+    import net as _net
+    return _net.Net(c.s)
+
+
+def test_free_rpc_pool_and_429_fallback(monkeypatch):
+    """DECISION 173: official + publicnode in the pool; a 429 cools that URL and the next light read uses the other."""
+    import net as _net
+    c, _ = make_ctx(**LIVE)
+    n = _real_net(c)
+    urls = n.rpc_pool()
+    assert urls[0] == str(c.s["desk.rpc_url"]).rstrip("/")
+    assert "https://solana-rpc.publicnode.com" in urls and len(urls) >= 2
+    hits = []
+    async def fake_post(url, method, params, timeout):
+        hits.append(url)
+        if url == urls[0]:
+            raise _net.RateLimited("rpc 429 getBalance")
+        return {"ok": 1}
+    monkeypatch.setattr(n, "_rpc_post", fake_post)
+    out = asyncio.run(n.rpc("getBalance", ["x"], timeout=2))
+    assert out == {"ok": 1} and hits[0] == urls[0] and hits[1] == urls[1]
+    assert n.rpc_warm() == [urls[1]]          # official is cooling; publicnode stays warm
+
+
+def test_rpc_fast_first_success_wins_and_skip_none(monkeypatch):
+    import asyncio as _a
+    c, _ = make_ctx(**LIVE)
+    n = _real_net(c)
+    order = []
+    async def fake_post(url, method, params, timeout):
+        order.append(url)
+        if "publicnode" in url:
+            await _a.sleep(0.01)
+            return {"tx": 1}
+        return None
+    monkeypatch.setattr(n, "_rpc_post", fake_post)
+    assert asyncio.run(n.rpc_fast("getTransaction", ["sig"], timeout=2, skip_none=True)) == {"tx": 1}
+    assert any("publicnode" in u for u in order)
+
+
+def test_copy_detection_uses_pool_and_tighter_gaps():
+    c, _ = make_ctx(**LIVE)
+    q = cq.CopyQ(c, log_files=False)
+    assert "https://solana-rpc.publicnode.com" in q.rpc_urls()
+    assert cq.TX_GAP_S <= 0.2 and cq.PAIR_GAP_S <= 0.35
+    q.q = __import__("asyncio").Queue()
+    asyncio.run(q.enqueue("sigA", 1, "ws"))
+    asyncio.run(q.enqueue("sigA", 1, "poll"))   # first-seen wins: not queued twice
+    assert q.q.qsize() == 1 and q.counts["seen"] == 1
