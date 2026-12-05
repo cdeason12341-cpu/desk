@@ -126,13 +126,16 @@
   function pushSection() {
     if (!pushSupported()) return `<h1>Notifications</h1><div class="card"><div class="sub wrap">This browser can't show notifications. Open the app in Chrome on your phone.</div></div>`;
     const on = pushOn(), cats = pushCats(), me = deskHasMe(), last = F("state.json")?.push?.last;
+    const ypc = F("ypc.json") || {};
+    const pcatShow = { trades: true, alerts: true, copy: bookLive(ypc.cpyBook),
+      approvals: false, pipeline: false, stratb: !HIDE_V2 && bookLive(F("strat_a2.json")), paper: false };   // DECISION 176
     let h = `<h1>Notifications</h1><div class="card">`;
     if (!on) {
       h += `<div class="sub wrap">Off on this phone. Telegram (@Denarpobot) still gets everything.</div>
         <button class="btn pushbtn" id="pushOn"${P.busy ? " disabled" : ""}>${P.busy ? "Turning on…" : "🔔 Turn on notifications"}</button>`;
     } else {
       h += `<div class="row"><div class="grow"><div class="t">On for this phone</div><div class="s wrap">${me === true ? "The desk has this phone ✓" : me === false ? "Waiting for the desk to confirm (next update)" : "Checking…"}${last ? " · last sent " + esc(tm(last.t)) : ""}</div></div><span class="toggle on"></span></div>`;
-      h += PCATS.map(([k, label, sub]) => `<label class="row pcat"><div class="grow"><div class="t">${label}</div><div class="s wrap">${sub}</div></div>
+      h += PCATS.filter(([k]) => pcatShow[k]).map(([k, label, sub]) => `<label class="row pcat"><div class="grow"><div class="t">${label}</div><div class="s wrap">${sub}</div></div>
         <input type="checkbox" class="pchk" data-cat="${k}"${cats[k] ? " checked" : ""}><span class="toggle${cats[k] ? " on" : ""}"></span></label>`).join("");
       h += `<div class="ovr"><button class="btn ghost" id="pushTest">Send a test</button><button class="btn ghost" id="pushOff">Turn off</button></div>`;
     }
@@ -271,6 +274,22 @@
   // Set HIDE_V2 to false to bring the tabs and cards back; old #/stra2 and #/stratb2 links then open those tabs again.
   const HIDE_V2 = true;
   const V2 = HIDE_V2 ? "strf" : "stra2";
+  // DECISION 176 (owner t983u): hide tabs/cards/notification sections for strategies that are not running.
+  // Running = the published book is live. Code stays; turning the strategy back on brings the tab back. Old #/ links to a hidden tab still open it (so an open bag is reachable).
+  function bookLive(book) { return !!(book && book.live); }
+  function hideIdleTabs() {
+    const y = F("ypc.json") || {};
+    const hide = (tab, book) => {
+      if (!book) return;                         // not published yet: leave the index.html default
+      document.querySelectorAll(".tabs a[data-tab=" + tab + "]").forEach(el => el.classList.toggle("hidden", !bookLive(book)));
+    };
+    hide("strhd", F("strat_hd.json"));
+    hide("strf", F("strat_f.json"));
+    hide("strqf", F("strat_qf.json"));
+    hide("paper", y.liveBook);
+    hide("yca", y.ycaBook);
+    hide("cpy", y.cpyBook);
+  }
   const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
   const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1 };   // 15s polls: wallet + budgets stay fresh
@@ -401,6 +420,7 @@
       }); }   // DECISION 129: Hot Dip in Strat A's tab slot
     { const y = F("ypc.json") || {}, L = y.liveBook || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { const t = L.live ? "LIVE" : L.enabled ? (L.mode || "PAPER") : (y.off ? "OFF" : "PAPER"); el.textContent = t; el.classList.toggle("off", !L.live && !!y.off); }); }   // DECISION 137 / 156: LIVE when the Young Coin live book is on
     { const B = (F("ypc.json") || {}).ycaBook || {}; document.querySelectorAll(".tabs a[data-tab=yca] .tabbadge").forEach(el => { el.textContent = B.live ? "LIVE" : B.enabled ? (B.mode || "PAPER") : "OFF"; el.classList.toggle("off", !B.live); }); const C = (F("ypc.json") || {}).cpyBook || {}; document.querySelectorAll(".tabs a[data-tab=cpy] .tabbadge").forEach(el => { el.textContent = C.live ? "LIVE" : C.enabled ? (C.mode || "PAPER") : "OFF"; el.classList.toggle("off", !C.live); }); }   // DECISION 167: YC Aggressive LIVE badge
+    hideIdleTabs();   // DECISION 176
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
     const top = act && act.items && act.items[0] ? act.items[0].id : 0;
@@ -758,24 +778,52 @@
     const aPnl = aIsPaper() ? (sf?.pnl?.A_paper || sf?.pnl?.A) : sf?.pnl?.A;
     const aOpen = aIsPaper() ? aGmgnPaperRows(F("trades.json")?.paper?.open).length : bg.A?.openCount;
     const a2 = F("strat_a2.json"), b2 = F("strat_b2.json");
-    h += `<h1>Strategies</h1><div class="grid2">` + fCard(F("strat_hd.json"), "Hot Dip", "#/strhd")   // DECISION 129: Hot Dip replaces retired Strat A
-      + (HIDE_V2 ? fCard(F("strat_f.json")) : a2Card(a2, bg.A2)) + `</div>`;   // DECISION 130: Wide Dip sits next to Hot Dip while A2.0 is hidden
-    h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")}${qfBudgetCard(F("strat_qf.json"))}</div>`;   // DECISION 138
-    h += `<div class="grid2" style="margin-top:8px">${fCard((F("ypc.json") || {}).liveBook, "Young Coin", "#/paper")}${ypcCard(F("ypc.json"))}</div>`;   // DECISION 156: Young Coin LIVE card + its paper books (never mixed into live P&L)
-    h += `<div class="grid2" style="margin-top:8px">${fCard((F("ypc.json") || {}).ycaBook, "YC Aggressive", "#/yca")}${fCard((F("ypc.json") || {}).cpyBook, "Copy A7NPQ", "#/cpy")}</div>`;   // DECISION 170   // DECISION 167: YC Aggressive LIVE card, next to Young Coin
-    if (!HIDE_V2) h += `<div class="grid2" style="margin-top:8px">${fCard(F("strat_f.json"))}</div>`;   // DECISION 125
-    if (!HIDE_V2 && b2 && b2Shown()) h += `<div class="grid2" style="margin-top:8px">${b2Card(b2)}</div>`;
-    const a2L = a2?.mode === "LIVE";
-    const hint = aIsPaper() ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice." + (a2L ? " Strat A2.0 trades real money." : " Strat A2.0 and B2.0 are paper only.")
-      : a2L ? "Strat A and Strat A2.0 trade real money from this wallet, each with its own share. B2.0 is a paper test: its numbers are not real money."
-      : "Only Strat A trades real money from this wallet. Strat A2.0 and B2.0 are paper tests: their numbers are not real money.";
-    const hint2 = b2Shown() ? hint : hint.replace(" and B2.0 are paper only.", " is paper only.").replace(" B2.0 is a paper test: its numbers are not real money.", "").replace("Strat A2.0 and B2.0 are paper tests: their numbers are", "Strat A2.0 is a paper test: its numbers are");
-    const shownHint = HIDE_V2
-      ? (aIsPaper()
-          ? "Strat A is paper trading — its profit is not real money and does not change this wallet. Strat A is retired (DECISION 129); Hot Dip and Wide Dip trade real money from this shared wallet, never holding the same coin twice."
-          : "Hot Dip, Wide Dip and Young Coin trade real money from this shared wallet, never holding the same coin twice.")
-      : hint2;   // DECISION 130: don't mention hidden A2.0 / B2.0 on the wallet
-    const ypcHint = (((F("ypc.json") || {}).liveBook || {}).live ? " Young Coin trades real money at $10 a ticket; its tp12 / tp20 paper books are a comparison only and do not change this wallet." : " Young Coin's paper books are a test only: their P&L is not real money and does not change this wallet.");   // DECISION 156
+    // DECISION 176: only show strategy cards that are actually running; open/frozen bags from hidden ones still list below.
+    const ypc = F("ypc.json") || {};
+    const scards = [];
+    if (bookLive(F("strat_hd.json"))) scards.push(fCard(F("strat_hd.json"), "Hot Dip", "#/strhd"));
+    if (bookLive(F("strat_f.json"))) scards.push(fCard(F("strat_f.json")));
+    if (bookLive(F("strat_qf.json"))) { scards.push(fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")); scards.push(qfBudgetCard(F("strat_qf.json"))); }
+    if (bookLive(ypc.liveBook)) { scards.push(fCard(ypc.liveBook, "Young Coin", "#/paper")); scards.push(ypcCard(ypc)); }
+    if (bookLive(ypc.ycaBook)) scards.push(fCard(ypc.ycaBook, "YC Aggressive", "#/yca"));
+    if (bookLive(ypc.cpyBook)) scards.push(fCard(ypc.cpyBook, "Copy A7NPQ", "#/cpy"));
+    if (!HIDE_V2 && a2) scards.push(a2Card(a2, bg.A2));
+    if (!HIDE_V2 && b2 && b2Shown()) scards.push(b2Card(b2));
+    if (scards.length) {
+      h += `<h1>Strategies</h1>`;
+      for (let i = 0; i < scards.length; i += 2) h += `<div class="grid2"${i ? ' style="margin-top:8px"' : ""}>${scards[i]}${scards[i + 1] || ""}</div>`;
+    }
+    const bags = [];
+    const take = (book, label, href, frozen) => {
+      (((frozen ? (book && book.frozen) : (book && book.open)) || [])).forEach(o => bags.push({ o, label, href, frozen: !!frozen }));
+    };
+    take(F("strat_hd.json"), "Hot Dip", "#/strhd");
+    take(F("strat_f.json"), "Wide Dip", "#/strf");
+    take(F("strat_qf.json"), "Quick Flip", "#/strqf"); take(F("strat_qf.json"), "Quick Flip", "#/strqf", true);
+    take(ypc.liveBook, "Young Coin", "#/paper");
+    take(ypc.ycaBook, "YC Aggressive", "#/yca"); take(ypc.ycaBook, "YC Aggressive", "#/yca", true);
+    take(ypc.cpyBook, "Copy A7NPQ", "#/cpy");
+    if (bags.length) {
+      const row = b => {
+        const o = b.o, pnl = o.pnlUsd ?? o.openPct;
+        return `<a class="row" href="#/coin/${encodeURIComponent(o.mint || "")}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge${b.frozen ? "" : " live"}">${esc(b.label)}${b.frozen ? " · frozen" : ""}</span></div>
+          <div class="s">${b.frozen ? "still in the wallet, sell paused" : ("opened " + tmCT(o.openedAt))} · held ${o.holdMin ?? "—"}m</div></div>
+          <div class="r"><div class="${(pnl || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : (o.status || "")}</div></div></a>`;
+      };
+      h += `<h1>Open positions</h1><div class="card list">${bags.map(row).join("")}</div>`;
+    }
+    const names = [];
+    if (bookLive(F("strat_hd.json"))) names.push("Hot Dip");
+    if (bookLive(F("strat_f.json"))) names.push("Wide Dip");
+    if (bookLive(F("strat_qf.json"))) names.push("Quick Flip");
+    if (bookLive(ypc.liveBook)) names.push("Young Coin");
+    if (bookLive(ypc.ycaBook)) names.push("YC Aggressive");
+    if (bookLive(ypc.cpyBook)) names.push("Copy A7NPQ");
+    const and = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : (names[0] || "No live strategy");
+    const shownHint = names.length
+      ? and + " trade real money from this shared wallet, never holding the same coin twice."
+      : "No live strategy is buying right now. Open and frozen positions stay in the wallet and keep their exits.";
+    const ypcHint = bookLive(ypc.liveBook) ? " Young Coin trades real money at $10 a ticket; its tp12 / tp20 paper books are a comparison only and do not change this wallet." : "";
     return h + `<div class="hint">${shownHint}${ypcHint} This app is read-only.</div>`;
   }
   function stratA() {
