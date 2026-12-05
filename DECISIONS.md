@@ -2336,3 +2336,12 @@ App (desk-shell-v79 / app.js?v=72): tabs, wallet strategy cards, and notificatio
 Running after this: Copy A7NPQ LIVE, Hot Dip LIVE, Wide Dip LIVE. Hidden: Young Coin (just turned off), YC Aggressive (already off), Quick Flip (already off), Strat A2.0 and B2.0 (already hidden). No desk restart.
 
 Backup: desk_pre_d176_20261205_025424.db. Setting hot-loaded 2:54 AM CT.
+
+## DECISION 177 — Copy A7NPQ reserve $0 so it can use the wallet (owner t985u, 2026-12-05)
+Owner t985u + widget: "Keep $50 trades and drop the copy reserve to $0" (Young Coin is off, so Copy gets the wallet).
+
+cpy.dip_reserve_usd set 50 -> 0 with force=True, source "owner-chat t985u". Copy tickets stay $50 (cpy.min_usd / cpy.max_usd). Daily loss cap $75 and all-time cap $100, cpy.max_open 5, and Young Coin / YC Aggressive / Hot Dip / Wide Dip reserves were not changed. The $0 copy reserve is not hot-loaded (only cpy.enabled is), so the desk was restarted after Copy #513 had already closed (cpy mirror) and nothing was submitting, pending, or exiting. Frozen bags #465/466/468/469/471/478 and #503-#506, and open Young Coin #514, were left untouched.
+
+A separate fee buffer remains: gmgn.sol_reserve = 0.005 SOL, subtracted from the wallet before any buy (plus buy fees, 1% GMGN, tip, and rent). No new buffer was added.
+
+Backups: desk_pre_d177_20261205_030746.db and /root/code_pre_d177_20261205_030746.tgz. Restarted 3:09:10 AM CT.
