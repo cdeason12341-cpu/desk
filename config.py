@@ -642,6 +642,9 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
                       tuple(_yc_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
 SPECS += [
     _s("yc.dip_reserve_usd", 100.0, 0, 100000, aliases=("yc dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip (DECISION 168: $200 -> $100, owner t925s3528)
+    # DECISION 174 (owner t973u): 0 = off. Original Young Coin paper does not run the DexScreener-vs-pool gap check.
+    # Leaves gmgn.max_dex_pool_diff_pct (30) unchanged for every other strategy.
+    _s("yc.max_dex_pool_diff_pct", 0.0, 0, 100, aliases=("yc dex pool diff", "yc max dex pool diff"), fmt="{v:g}%"),
 ]
 # DECISION 167 (owner t920u "Put aggressive live next to yc"): YC Aggressive LIVE. yca.* twins of the yc.* keys, same engine path
 # (a_kind 'yca'), same exits / guards / $10 ticket / $200 dip reserve as live Young Coin; its own $50 daily loss kill and max open 8.

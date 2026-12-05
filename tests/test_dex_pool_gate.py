@@ -131,3 +131,46 @@ def test_open_position_exit_feed_still_accepts_jupiter(monkeypatch):
     """The exit-price sanity check is unchanged: Jupiter can still vouch for a pool far from DexScreener."""
     from tests.test_fastprice import test_sanity_check_accepts_pool_when_jupiter_agrees
     test_sanity_check_accepts_pool_when_jupiter_agrees(monkeypatch)
+
+
+# DECISION 174 (owner t973u): live Young Coin uses yc.max_dex_pool_diff_pct (default 0 = off).
+# Other strategies still use gmgn.max_dex_pool_diff_pct (30).
+
+
+def test_yc_dex_gap_setting_default_and_protected():
+    c, _ = make_ctx()
+    assert c.s["yc.max_dex_pool_diff_pct"] == 0.0
+    assert c.s["gmgn.max_dex_pool_diff_pct"] == 30.0
+    assert "yc.max_dex_pool_diff_pct" in config.PROTECTED
+    assert "gmgn.max_dex_pool_diff_pct" not in config.PROTECTED
+    assert config.resolve("yc dex pool diff").key == "yc.max_dex_pool_diff_pct"
+    assert config.resolve("yc max dex pool diff").key == "yc.max_dex_pool_diff_pct"
+
+
+def test_gate_res_yc_off_leaves_other_strategies_on_global_30():
+    """An 83%-class Dex vs pool gap is off for YC, still blocked for HD / YCA / unset kind."""
+    c, _, t = trader(FakeClient())
+    assert c.s["yc.max_dex_pool_diff_pct"] == 0.0
+    t._f_kind = "yc"
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["error"] == "off" and res["blocked"] is False and res["max_pct"] == 0.0
+    t._f_kind = "hd"
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["blocked"] is True and abs(res["diff_pct"]) > 30
+    t._f_kind = "yca"
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["blocked"] is True
+    t._f_kind = "cpy"
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["blocked"] is True
+    t._f_kind = None
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["blocked"] is True
+
+
+def test_gate_res_yc_can_be_tightened_to_match_global():
+    c, _, t = trader(FakeClient())
+    c.s._cache["yc.max_dex_pool_diff_pct"] = 30.0
+    t._f_kind = "yc"
+    res = t._gate_res(5.99e-05, 1.03e-05)
+    assert res["blocked"] is True and res["max_pct"] == 30.0

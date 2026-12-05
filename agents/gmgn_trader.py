@@ -1798,7 +1798,7 @@ class GmgnTrader:
                 if self._f_info is not None:
                     self._f_info["poolSrc"] = src
         if res is None:
-            res = await fp.check_buy_dex_pool(self.c, mint, dex_price, sol_usd=sol, pair=pair)
+            res = await fp.check_buy_dex_pool(self.c, mint, dex_price, sol_usd=sol, pair=pair, max_pct=self._dex_pool_max_pct())
         self._pool_px[mint] = (res.get("pool_usd"), time.time())     # DECISION 127: Wide Dip's slippage guard reuses this read
         if res.get("error") and res["error"] != "off":
             self._log(self.mode(), mint, "dex vs pool: no pool price, not blocking", res["error"],
@@ -1815,13 +1815,25 @@ class GmgnTrader:
         await self.push(f"{self.prefix()}Skipped {name}: {why}", kind="gmgn_refused", mint=mint)
         return {"status": "refused", "reason": why}
 
+    def _dex_pool_max_pct(self) -> float:
+        """Per-strategy DexScreener-vs-pool limit. yc.max_dex_pool_diff_pct default 0 turns the gate
+        off for live Young Coin only (the original paper books never run it). Other kinds keep
+        gmgn.max_dex_pool_diff_pct. DECISION 174 (owner t973u)."""
+        kind = getattr(self, "_f_kind", None)
+        if kind == "yc":
+            try:
+                return float(self.s["yc.max_dex_pool_diff_pct"] or 0)
+            except Exception:
+                return 0.0
+        try:
+            return float(self.s["gmgn.max_dex_pool_diff_pct"] or 0)
+        except Exception:
+            return 30.0
+
     def _gate_res(self, dex_price, pool):
         """fastprice.check_buy_dex_pool's answer for a pool price read elsewhere (DECISION 134)."""
         import fastprice as fp
-        try:
-            max_pct = float(self.s["gmgn.max_dex_pool_diff_pct"] or 0)
-        except Exception:
-            max_pct = 30.0
+        max_pct = self._dex_pool_max_pct()
         out = {"blocked": False, "reason": None, "dex_usd": dex_price, "pool_usd": pool, "diff_pct": None, "error": None, "max_pct": max_pct}
         if max_pct <= 0:
             out["error"] = "off"
