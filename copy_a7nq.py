@@ -1,4 +1,8 @@
-"""DECISION 170 (owner t939u, 2026-12-04): live copy trade of ONE public wallet, 'Copy A7NPQ' (a_kind 'cpy').
+"""DECISION 178 (owner t993u): two wallets can be followed, each by its own CopyQ (slot 1 = A7NPQ, slot 2 = cpy.wallet2, shipped OFF via
+cpy.wallet2_on). Both feed the same a_kind 'cpy' book, so cpy.max_open, the daily and total loss caps are SHARED. Each order records walletSlot /
+walletLabel in f_info; a wallet's sells only exit coins it bought. Labels / pushes say 'Copy A7NPQ' or 'Copy 6WoM'.
+
+DECISION 170 (owner t939u, 2026-12-04): live copy trade of ONE public wallet, 'Copy A7NPQ' (a_kind 'cpy').
 
 Detection: logsSubscribe (mentions = the wallet) on the public RPC websocket + a getSignaturesForAddress poll every cpy.poll_s as the
 fallback; whichever sees a signature first wins. No paid API. The tx is read (getTransaction, jsonParsed) and classified with
@@ -31,7 +35,7 @@ QUIET = ("already open", "already held", "positions already open", "budget", "ke
          "blocked by desk list", "share has", "not LIVE", "daily loss limit", "off for the day", "already traded by")
 SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REAL, side TEXT, mint TEXT, name TEXT, sig TEXT, slot INTEGER,
   block_ts REAL, detect_ts REAL, read_ts REAL, submit_ts REAL, land_ts REAL, land_slot INTEGER, via TEXT, action TEXT, reason TEXT,
-  order_id INTEGER, his_sol REAL, ticket_usd REAL);
+  order_id INTEGER, his_sol REAL, ticket_usd REAL, wallet TEXT);
 CREATE INDEX IF NOT EXISTS cpy_timing_ts ON cpy_timing(ts);
 CREATE TABLE IF NOT EXISTS cpy_missed(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, name TEXT, reason TEXT, his_px REAL, entry_ref REAL,
   ticket_usd REAL, status TEXT, last_ts REAL, max_px REAL, min_px REAL, last_px REAL, exit_ts REAL, exit_px REAL, mirror_pct REAL,
@@ -51,8 +55,13 @@ def num(v):
         return None
 
 
-def fmt_push(kind, name, detail):
-    return f"{LABEL}: {kind} {name}\n{detail}"
+def wallet_label(slot, wallet) -> str:
+    """'Copy A7NPQ' for slot 1 (unchanged), 'Copy ' + first 4 chars of the wallet for slot 2 (e.g. 'Copy 6WoM')."""
+    return LABEL if int(slot) == 1 else "Copy " + str(wallet or "")[:4]
+
+
+def fmt_push(kind, name, detail, label=None):
+    return f"{label or LABEL}: {kind} {name}\n{detail}"
 
 
 def clamp_usd(s, his_usd):
@@ -106,11 +115,16 @@ class CopyQ:
     name = "copy_a7nq"
     watch = False
 
-    def __init__(self, ctx, log_files=True):
+    def __init__(self, ctx, log_files=True, slot=1):
         self.c = ctx
-        self.log = make_logger("copy_a7nq", log_files)
+        self.slot = 2 if int(slot) == 2 else 1
+        self.name = "copy_a7nq" if self.slot == 1 else "copy_w2"
+        self.wkey = "cpy.wallet" if self.slot == 1 else "cpy.wallet2"
+        self.state_key = "cpy_state" if self.slot == 1 else "cpy_state2"
+        self.log = make_logger(self.name, log_files)
         ctx.db.c.executescript(I.schema())
         ctx.db.c.executescript(SCHEMA)
+        ensure_cols(ctx.db)
         self.seen: dict = {}
         self.exit_req: dict = {}          # mint -> his sell event info (arrived while our buy was in flight / before it started)
         self.firsts: set = set()          # coins whose first buy we already handled
@@ -123,7 +137,7 @@ class CopyQ:
         self.specs: dict = {}              # DECISION 175: mint -> pool spec read from his buy tx (fresh re-read in pre_submit)
         self.counts = {"seen": 0, "buys": 0, "bought": 0, "skipped": 0, "sold": 0}
         try:
-            st = ctx.db.meta("cpy_state") or {}
+            st = ctx.db.meta(self.state_key) or {}
             self.firsts = set(st.get("firsts") or []) if isinstance(st, dict) else set()
         except Exception:
             pass
@@ -140,14 +154,23 @@ class CopyQ:
         return bool(s["f.enabled"]) and s["f.mode"] == "LIVE"
 
     def wallet(self):
-        return str(self.c.s["cpy.wallet"] or "").strip()
+        return str(self.c.s[self.wkey] or "").strip()
+
+    def label(self) -> str:
+        return wallet_label(self.slot, self.wallet())
+
+    def active(self) -> bool:
+        """Slot 1 follows cpy.enabled / LIVE; slot 2 additionally needs cpy.wallet2_on (shipped OFF)."""
+        return self.live() and (self.slot == 1 or bool(self.c.s["cpy.wallet2_on"]))
 
     def save_state(self):
-        self.c.db.set_meta("cpy_state", {"firsts": list(self.firsts)[-1500:]})
+        self.c.db.set_meta(self.state_key, {"firsts": list(self.firsts)[-1500:]})
 
     # ------------------------------------------------------------- bookkeeping
     def sig_row(self, ev, name, action, reason, px=None, mc=None, liq=None, oid=None, info=None):
         c = self.c
+        if self.slot == 2:
+            reason = f"[{self.label()[5:]}] {reason or ''}"
         c.db.x(f"INSERT INTO {I.tbl}_signals(ts,night,mint,name,bar_ts,px,mc,liq_est,lag_s,mode,action,reason,order_id,info)"
                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (time.time(), c.night, ev["mint"], name, ev.get("ts"), px, mc, liq, round(time.time() - float(ev.get("ts") or time.time()), 1),
@@ -157,9 +180,9 @@ class CopyQ:
     def timing(self, ev, side, name, action, reason="", oid=None, submit=None, land=None, land_slot=None, ticket=None):
         try:
             self.c.db.x("INSERT INTO cpy_timing(ts,side,mint,name,sig,slot,block_ts,detect_ts,read_ts,submit_ts,land_ts,land_slot,via,action,reason,"
-                        "order_id,his_sol,ticket_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "order_id,his_sol,ticket_usd,wallet) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (time.time(), side, ev["mint"], name, ev.get("sig"), ev.get("slot"), ev.get("ts"), ev.get("detect"), ev.get("read"),
-                         submit, land, land_slot, ev.get("via"), action, (reason or "")[:200], oid, round(ev["sol"] / LAM, 4), ticket))
+                         submit, land, land_slot, ev.get("via"), action, (reason or "")[:200], oid, round(ev["sol"] / LAM, 4), ticket, self.label()))
         except Exception as e:
             self.c.error("copy_a7nq", "timing", repr(e)[:160])
         self._log("timing", side, ev["mint"][:8], f"block->detect={None if not ev.get('ts') else round(ev['detect'] - ev['ts'], 1)}s",
@@ -371,10 +394,10 @@ class CopyQ:
             self.timing(ev, "buy", nm or name, "skipped", why, oid, ticket=ticket)
             self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
             if not any(k in why for k in QUIET):
-                await self.push(fmt_push("skipped", nm or name, why + " · not copied"), mint)
+                await self.push(fmt_push("skipped", nm or name, why + " · not copied", self.label()), mint)
 
-        if not self.live():
-            return await skip(f"{LABEL} is off or not LIVE")
+        if not self.active():
+            return await skip(f"{self.label()} is off or not LIVE")
         if g is None:
             return await skip("no GMGN client")
         why = None
@@ -417,15 +440,17 @@ class CopyQ:
             return await skip("no price from the on-chain pool or DexScreener (cannot check the price guard): skipped", ticket=ticket)
         if dex_liq is not None and dex_liq <= 0:
             return await skip("pool liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
-        info = {"src": "copy_a7nq", "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px if px_src == "dex" else None, "pxSrc": px_src,
+        info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px if px_src == "dex" else None, "pxSrc": px_src,
                 "poolKind": (cp or {}).get("kind"), "pool": (cp or {}).get("pool"), "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
                 "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
                 "t": {"detect": ev["detect"], "read": ev["read"], "act": time.time()}}
         self.inflight.add(mint)
+        _tok = _f.CPY_WALLET_LABEL.set(self.label())                  # DECISION 178: the buy's pushes / refusals name this wallet
         try:
             res = await g.f_buy(mint, name, name, dex_px, dex_liq, mc, info, inst="cpy", pair=pair)
         finally:
+            _f.CPY_WALLET_LABEL.reset(_tok)
             self.inflight.discard(mint)
             self.specs.pop(mint, None)
         st, oid = (res or {}).get("status"), (res or {}).get("order_id")
@@ -563,13 +588,15 @@ class CopyQ:
         if net <= -lim + 1e-9:
             self.c.s.set("cpy.enabled", "false", source="owner-chat t945u (total loss cap)", force=True)
             self._log("TOTAL LOSS CAP", net, "-> cpy.enabled false")
-            await self.push(f"{LABEL}: total loss limit hit\nRealized net ${net:+,.2f} all-time (cap -${lim:,.0f}). Copy A7NPQ is switched off; "
+            await self.push(f"{LABEL}: total loss limit hit\nRealized net ${net:+,.2f} all-time (cap -${lim:,.0f}) across all copied wallets. Copy trading is switched off; "
                             "open positions keep their sell-when-he-sells, stop and max-hold exits. Turn it back on only by command.", None)
 
     # ------------------------------------------------------------- sell
     def open_row(self, mint):
+        """This wallet's own open copy of the coin (DECISION 178: a wallet's sells only exit coins that wallet bought)."""
+        neg = "" if self.slot == 2 else "NOT "
         return self.c.db.one("SELECT * FROM gmgn_orders WHERE mint=? AND a_kind='cpy' AND status IN ('submitting','pending','open','exiting') "
-                             "ORDER BY id DESC LIMIT 1", (mint,))
+                             f"AND {neg}COALESCE(f_info,'') LIKE '%\"walletSlot\": 2%' ORDER BY id DESC LIMIT 1", (mint,))
 
     async def on_sell(self, ev):
         mint = ev["mint"]
@@ -577,6 +604,8 @@ class CopyQ:
             return
         asyncio.ensure_future(self.missed_exit(ev))
         o = self.open_row(mint)
+        if o and mint not in self.firsts and mint not in self.inflight:
+            return                                                    # another wallet's copy of this coin
         if not o and mint not in self.inflight:
             if mint in self.firsts:
                 self.exit_req.setdefault(mint, ev)                   # he sold before we even tried: don't buy it afterwards
@@ -617,6 +646,8 @@ class CopyQ:
     async def loop(self):
         """Starts the detection tasks; then the daily-loss alert and heartbeat."""
         self.q = asyncio.Queue()
+        if self.slot == 2:
+            return await self.loop2()
         tasks = [asyncio.ensure_future(x()) for x in (self.ws_loop, self.poll_loop, self.worker, self.track_loop)]
         try:
             while True:
@@ -637,11 +668,63 @@ class CopyQ:
             for t in tasks:
                 t.cancel()
 
+    async def loop2(self):
+        """DECISION 178: wallet 2 listens (websocket on every free RPC + poll) only while cpy.wallet2_on is true; flipping it needs no restart.
+        The kill / total-cap checks and the missed-copy tracker already run in slot 1's loop (shared book)."""
+        tasks = []
+        try:
+            while True:
+                try:
+                    on = bool(self.c.s["cpy.wallet2_on"]) and bool(self.wallet())
+                    if on and not tasks:
+                        self.q = asyncio.Queue()
+                        tasks = [asyncio.ensure_future(x()) for x in (self.ws_loop, self.poll_loop, self.worker)]
+                        self._log("wallet 2 detection started", self.wallet()[:8])
+                    elif not on and tasks:
+                        for t in tasks:
+                            t.cancel()
+                        tasks = []
+                        self.ws_ok.clear()
+                        self.ws_state = "off"
+                        self._log("wallet 2 detection stopped")
+                    ts = timing_stats(self.c.db)
+                    self.c.hb(self.name, f"{'ON' if on else 'off'} {self.label()} ws={self.ws_state} poll={int(time.time() - self.last_poll)}s "
+                                         f"seen={self.counts['seen']} buys={self.counts['buys']} bought={self.counts['bought']} "
+                                         f"skipped={self.counts['skipped']} sold={self.counts['sold']}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.c.error(self.name, "loop", str(e)[:160])
+                await asyncio.sleep(10)
+        finally:
+            for t in tasks:
+                t.cancel()
+
+
+def ensure_cols(db):
+    """DECISION 178: cpy_timing.wallet on databases created before the second wallet."""
+    try:
+        cols = [r[1] for r in db.c.execute("PRAGMA table_info(cpy_timing)").fetchall()]
+        if "wallet" not in cols:
+            db.c.execute("ALTER TABLE cpy_timing ADD COLUMN wallet TEXT")
+    except Exception:
+        pass
+
+
+def wallets_info(c) -> list:
+    out = []
+    for slot, key in ((1, "cpy.wallet"), (2, "cpy.wallet2")):
+        w = str(c.s[key] or "").strip()
+        if w:
+            out.append({"slot": slot, "label": wallet_label(slot, w), "wallet": w, "on": True if slot == 1 else bool(c.s["cpy.wallet2_on"])})
+    return out
+
 
 def scorecard(c, limit_n=30) -> dict:
     """cpyBook inside ypc.json: the Wide Dip scorecard shape for a_kind='cpy' rows, plus skips and the latency numbers."""
     c.db.c.executescript(I.schema())
     c.db.c.executescript(SCHEMA)
+    ensure_cols(c.db)
     s = _f.sv(c.s, I)
     try:
         d = _f.scorecard(c, limit_n=limit_n, inst=I)
@@ -649,12 +732,28 @@ def scorecard(c, limit_n=30) -> dict:
         c.error("copy_a7nq", "scorecard", repr(e)[:200])
         d = {"open": [], "closed": [], "today": {}, "all": {}, "signals": []}
     sk = c.db.rows(f"SELECT ts, mint, name, action, reason FROM {I.tbl}_signals WHERE action!='bought' ORDER BY id DESC LIMIT 15")
-    tm = c.db.rows("SELECT ts, side, mint, name, block_ts, detect_ts, submit_ts, land_ts, via, action FROM cpy_timing ORDER BY id DESC LIMIT 12")
+    tm = c.db.rows("SELECT ts, side, mint, name, block_ts, detect_ts, submit_ts, land_ts, via, action, wallet FROM cpy_timing ORDER BY id DESC LIMIT 12")
+    wl = wallets_info(c)
+    on = [w for w in wl if w["on"]]
+    try:                                                    # DECISION 178: each row says which wallet it copied
+        rows = list(d.get("open") or []) + list(d.get("closed") or [])
+        ids = [r["id"] for r in rows if r.get("id")]
+        if ids:
+            fi = {r["id"]: r["f_info"] for r in c.db.rows(f"SELECT id, f_info FROM gmgn_orders WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))}
+            for r in rows:
+                try:
+                    r["walletLabel"] = json.loads(fi.get(r["id"]) or "{}").get("walletLabel") or LABEL
+                except Exception:
+                    r["walletLabel"] = LABEL
+    except Exception as e:
+        c.error("copy_a7nq", "scorecard-wallet", repr(e)[:160])
     d.update({"name": LABEL, "key": "cpy", "enabled": bool(s["f.enabled"]), "mode": s["f.mode"],
               "live": bool(s["f.enabled"]) and s["f.mode"] == "LIVE", "wallet": str(c.s["cpy.wallet"] or ""),
               "tradeUsd": float(s["f.trade_usd"]), "maxOpen": int(s["f.max_open"]), "dipReserveUsd": float(c.s["cpy.dip_reserve_usd"]),
               "minUsd": float(c.s["cpy.min_usd"]), "maxUsd": float(c.s["cpy.max_usd"]),
-              "entry": (f"Copies the first buy of each coin by wallet {str(c.s['cpy.wallet'])[:6]}…{str(c.s['cpy.wallet'])[-4:]}: {float(c.s['cpy.pct']):g}% of its SOL "
+              "title": "Copy " + " + ".join(w["label"][5:] for w in on),
+              "wallets": wl,
+              "entry": (f"Copies the first buy of each coin by wallet{'s' if len(on) > 1 else ''} {', '.join(w['wallet'][:6] + '…' + w['wallet'][-4:] for w in on)}: {float(c.s['cpy.pct']):g}% of its SOL "
                         f"spend, ${float(c.s['cpy.min_usd']):g}–${float(c.s['cpy.max_usd']):g} a buy, max {int(s['f.max_open'])} open. Sells when it sells; "
                         f"backstops −{float(s['f.stop_pct']):g}% after {int(float(s['f.stop_confirm_s']))}s, GMGN −{float(s['f.backstop_pct']):g}% floor, "
                         f"{float(s['f.max_hold_min']):g} min max hold. Same safety checks as live Young Coin."),
@@ -665,7 +764,8 @@ def scorecard(c, limit_n=30) -> dict:
               "recentTiming": [{"ts": iso(r["ts"]), "side": r["side"], "name": r["name"], "action": r["action"], "via": r["via"],
                                 "detectS": round(r["detect_ts"] - r["block_ts"], 1) if r["detect_ts"] and r["block_ts"] else None,
                                 "submitS": round(r["submit_ts"] - r["block_ts"], 1) if r["submit_ts"] and r["block_ts"] else None,
-                                "landS": round(r["land_ts"] - r["block_ts"], 1) if r["land_ts"] and r["block_ts"] else None} for r in tm],
+                                "landS": round(r["land_ts"] - r["block_ts"], 1) if r["land_ts"] and r["block_ts"] else None,
+                                "wallet": r.get("wallet")} for r in tm],
               "feed": [], "watchList": [], "watching": 0, "near": 0,
               "note": "Real money. Closed P&L from the chain; open % is a price estimate. Today resets at 8 AM CT. "
                       "Timing = seconds from his tx's block time (1 s resolution) to our detection / order / landing."})

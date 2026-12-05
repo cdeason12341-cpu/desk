@@ -723,6 +723,10 @@ SPECS += [
     _s("cpy.dip_reserve_usd", 100.0, 0, 100000, aliases=("cpy dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip, same $100 as Young Coin
     _s("cpy.no_tp", True, aliases=("cpy no tp",)),
     _s("cpy.wallet", "A7NPQHU5fUhBmXjgr2worNKhnbnjekwhFFxzUVb9vANf", kind="str", aliases=("cpy wallet",)),
+    # DECISION 178 (owner t993u): a second copied wallet, same f_buy path / a_kind 'cpy' (so max_open, daily and total loss caps are SHARED).
+    # Shipped OFF: cpy.wallet2_on false until the owner turns it on (picked up live, no restart).
+    _s("cpy.wallet2", "6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ", kind="str", aliases=("cpy wallet2", "cpy wallet 2")),
+    _s("cpy.wallet2_on", False, aliases=("cpy wallet2 on", "copy 6wom enabled", "cpy 6wom")),
     _s("cpy.pct", 1.0, 0.01, 100, aliases=("cpy pct",), fmt="{v:g}%"),
     _s("cpy.min_usd", 3.0, 1, 1000, aliases=("cpy min",), fmt="${v:,.2f}"),
     _s("cpy.max_usd", 8.0, 1, 1000, aliases=("cpy max",), fmt="${v:,.2f}"),
@@ -734,7 +738,7 @@ SPECS += [
     _s("cpy.exit_check", True, aliases=("cpy exit check", "cpy target exit check")),                         # t945u: skip a buy if the target already sold (fully or partly)
 ]
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170: every Copy A7NPQ setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled"}              # DECISION 170: 'copy.enabled' off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on"}              # DECISION 170: 'copy.enabled' off switch picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings

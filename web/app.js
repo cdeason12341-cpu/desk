@@ -786,7 +786,7 @@
     if (bookLive(F("strat_qf.json"))) { scards.push(fCard(F("strat_qf.json"), "Quick Flip", "#/strqf")); scards.push(qfBudgetCard(F("strat_qf.json"))); }
     if (bookLive(ypc.liveBook)) { scards.push(fCard(ypc.liveBook, "Young Coin", "#/paper")); scards.push(ypcCard(ypc)); }
     if (bookLive(ypc.ycaBook)) scards.push(fCard(ypc.ycaBook, "YC Aggressive", "#/yca"));
-    if (bookLive(ypc.cpyBook)) scards.push(fCard(ypc.cpyBook, "Copy A7NPQ", "#/cpy"));
+    if (bookLive(ypc.cpyBook)) scards.push(fCard(ypc.cpyBook, cpyTitle(ypc.cpyBook), "#/cpy"));
     if (!HIDE_V2 && a2) scards.push(a2Card(a2, bg.A2));
     if (!HIDE_V2 && b2 && b2Shown()) scards.push(b2Card(b2));
     if (scards.length) {
@@ -803,7 +803,7 @@
     take(F("strat_qf.json"), "Quick Flip", "#/strqf");
     take(ypc.liveBook, "Young Coin", "#/paper");
     take(ypc.ycaBook, "YC Aggressive", "#/yca");
-    take(ypc.cpyBook, "Copy A7NPQ", "#/cpy");
+    take(ypc.cpyBook, cpyTitle(ypc.cpyBook), "#/cpy");
     if (bags.length) {
       const row = b => {
         const o = b.o, pnl = o.pnlUsd ?? o.openPct;
@@ -819,7 +819,7 @@
     if (bookLive(F("strat_qf.json"))) names.push("Quick Flip");
     if (bookLive(ypc.liveBook)) names.push("Young Coin");
     if (bookLive(ypc.ycaBook)) names.push("YC Aggressive");
-    if (bookLive(ypc.cpyBook)) names.push("Copy A7NPQ");
+    if (bookLive(ypc.cpyBook)) names.push(cpyTitle(ypc.cpyBook));
     const and = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : (names[0] || "No live strategy");
     const shownHint = names.length
       ? and + " trade real money from this shared wallet, never holding the same coin twice."
@@ -1216,31 +1216,32 @@
     if ((f.skips || []).length) h += `<h1>Recent skips</h1><div class="card list">${f.skips.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h + `<div class="hint">The YC Aggressive paper book (Young Coin tab, variants) keeps running for comparison and is not real money. This app is read-only.</div>`;
   }
+  function cpyTitle(b) { return (b && b.title) || "Copy A7NPQ"; }   // DECISION 178: "Copy A7NPQ" or "Copy A7NPQ + 6WoM" when the second wallet is on
   function copyA7() {   // DECISION 170 (owner t939u / t940u): Copy A7NPQ LIVE, real money, 1% of its buys clamped $3-$8, with end-to-end latency
     const g = gate(); if (g) return g;
     const f = (F("ypc.json") || {}).cpyBook;
     if (!f) return `<h1>Copy A7NPQ</h1>` + emptyBox("Not published yet", "Copy A7NPQ shows here once the desk publishes it.");
     const lab = f.live ? "LIVE" : f.enabled ? (f.mode || "PAPER") : "OFF", t = f.today || {}, all = f.all || {}, k = f.kill || {}, tm = f.timing || {};
     const sec = v => v == null ? "—" : v + "s";
-    let h = `<h1>Copy A7NPQ · real money <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
+    let h = `<h1>${esc(cpyTitle(f))} · real money <span class="badge${f.live ? " live" : ""}" style="margin-left:6px">${esc(lab)}</span></h1>
       <div class="card real"><div class="rowx"><div class="sub">Today (resets 8 AM CT)${f.live ? " · real money" : ""}</div><span class="badge${f.live ? " live" : ""}">${esc(lab)}</span></div>
       <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
       <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(f.open || []).length}/${f.maxOpen} open · ${money(f.minUsd || 0)}–${money(f.maxUsd || 0)} a buy</div>
       <div class="sub">Daily loss limit ${k.limitUsd ? money(-k.limitUsd) : "off"}${k.tripped ? ' · <b class="red">hit, off until 8 AM CT</b>' : ` · used ${money(k.netUsd || 0)}`}</div>
       ${f.dipReserveUsd ? `<div class="sub">Keeps ${money(f.dipReserveUsd)} of the wallet free for Hot Dip / Wide Dip</div>` : ""}
       <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>
-      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub">${esc(f.entry || "")}</div><div class="sub">${esc(f.note || "")}</div></div>
+      <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub">${esc(f.entry || "")}</div>${(f.wallets || []).length ? `<div class="sub"><b>Wallets</b> · ${(f.wallets || []).map(w => esc(w.label) + " " + (w.on ? "ON" : "OFF")).join(" · ")} · shared caps</div>` : ""}<div class="sub">${esc(f.note || "")}</div></div>
       <div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub"><b>How fast are we</b> · from his tx's block time · ${tm.n || 0} trades logged</div>
       <div class="sub">Detected: median ${sec(tm.detectMed)} · p90 ${sec(tm.detectP90)}</div>
       <div class="sub">Our order sent: median ${sec(tm.submitMed)} · p90 ${sec(tm.submitP90)}</div>
       <div class="sub">Our tx landed: median ${sec(tm.landMed)} · p90 ${sec(tm.landP90)}</div></div>`;
-    const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge live">LIVE</span></div>
+    const row = o => `<a class="row" href="#/coin/${encodeURIComponent(o.mint)}"><div class="grow"><div class="t">${esc(o.name || o.symbol || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge live">LIVE</span>${o.walletLabel ? ` <span class="badge">${esc(o.walletLabel)}</span>` : ""}</div>
       <div class="s">${o.status === "closed" ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)} · held ${o.holdMin ?? "—"}m</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : pct(o.openPct)}</div><div class="s">${o.pct != null ? pct(o.pct) : o.status}</div></div></a>`;
     h += `<h1>Open (real money)</h1>` + ((f.open || []).length ? `<div class="card list">${f.open.map(row).join("")}</div>` : emptyBox("No Copy A7NPQ position open", "It buys the first time that wallet buys a coin and sells when it sells."));
     h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No Copy A7NPQ trades yet", "Results show here with on-chain P&L."));
     if ((f.skips || []).length) h += `<h1>Recent skips</h1><div class="card list">${f.skips.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div></div>`).join("")}</div>`;
-    if ((f.recentTiming || []).length) h += `<h1>Latest timing</h1><div class="card list">${f.recentTiming.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.side)} ${esc(x.name || "")} · ${esc(x.action)}</div><div class="s">detected ${sec(x.detectS)} · sent ${sec(x.submitS)} · landed ${sec(x.landS)} · ${esc(x.via || "")}</div></div></div>`).join("")}</div>`;
+    if ((f.recentTiming || []).length) h += `<h1>Latest timing</h1><div class="card list">${f.recentTiming.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.side)} ${esc(x.name || "")} · ${esc(x.action)}${x.wallet ? " · " + esc(x.wallet) : ""}</div><div class="s">detected ${sec(x.detectS)} · sent ${sec(x.submitS)} · landed ${sec(x.landS)} · ${esc(x.via || "")}</div></div></div>`).join("")}</div>`;
     return h + `<div class="hint">Real money. This app is read-only.</div>`;
   }
   function qfBudgetCard(f) {   // DECISION 138: Quick Flip's $50 slice of the wallet

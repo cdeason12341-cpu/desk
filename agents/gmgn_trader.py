@@ -831,7 +831,7 @@ EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip 
                    "qf drain": "pool draining", "qf trail": "trailing take-profit"})   # DECISION 138 / 139 / 152
 EXIT_LABEL.update({"yc tp": "take profit (desk backup)", "yc stop": "Young Coin stop", "yc max hold": "max hold time"})   # DECISION 156
 EXIT_LABEL.update({"yca tp": "take profit (desk backup)", "yca stop": "YC Aggressive stop", "yca max hold": "max hold time"})   # DECISION 167
-EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "Copy A7NPQ stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
+EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "copy stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
 F_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")              # DECISION 129 / 156: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
 
@@ -840,13 +840,19 @@ def f_inst(o):
     return _f.inst_of(o)
 
 
+def f_row_label(o):
+    """DECISION 178: Copy rows name their wallet ('Copy 6WoM'); every other kind keeps its Inst label."""
+    import strat_f as _f
+    return _f.row_label(o)
+
+
 def f_view(s, o):
     """Settings for a Wide Dip / Hot Dip row (Hot Dip reads hd.*)."""
     import strat_f as _f
     return _f.sv(s, _f.inst_of(o))
 
 
-def f_label(text, kind, inst=None):
+def f_label(text, kind, inst=None, label=None):
     """DECISION 125: 'GMGN · Bought X …' about a Wide Dip row -> 'Wide Dip: bought X … · LIVE', kind strat_f (alerts keep theirs).
     DECISION 129: a Hot Dip row -> 'Hot Dip: …', kind strat_hd."""
     I = f_inst(inst)
@@ -861,7 +867,7 @@ def f_label(text, kind, inst=None):
         if core.startswith(a):
             core = b + core[len(a):]
             break
-    first = f"{I.label}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
+    first = f"{label or I.label}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
     return first + ("\n" + rest if rest else ""), (kind if kind not in ("gmgn",) else I.kind)
 
 
@@ -1278,7 +1284,11 @@ class GmgnTrader:
         except Exception:
             pass
         if r and r.get("a_kind") in F_KINDS:
-            return f_label(text, kind, r.get("a_kind"))
+            lab = None
+            if r.get("a_kind") == "cpy":                                      # DECISION 178: name the copied wallet
+                import strat_f as _sf
+                lab = _sf.CPY_WALLET_LABEL.get() or _sf.cpy_mint_label(self.c.db, mint)
+            return f_label(text, kind, r.get("a_kind"), lab)
         if not r or r.get("a_kind") != "a2":
             return text, kind
         first, _, rest = text.partition("\n")
@@ -1402,6 +1412,7 @@ class GmgnTrader:
     async def _f_buy(self, mint, name, symbol, price, liq, mc, info, I=None):
         import strat_f as _f
         I = _f.inst_of(I)
+        LBL = _f.label_of(I, info)
         c, s = self.c, _f.sv(self.s, I)
         ph = ",".join("?" * len(ACTIVE))
         if c.db.one(f"SELECT id FROM gmgn_orders WHERE mint=? AND mode='LIVE' AND status IN ({ph})", (mint, *ACTIVE)):
@@ -1416,7 +1427,7 @@ class GmgnTrader:
         if self.halted():
             return {"status": "refused", "reason": "halted"}
         if not s["f.enabled"] or s["f.mode"] != "LIVE" or not s["gmgn.enabled"]:
-            return {"status": "refused", "reason": f"{I.label} not LIVE"}
+            return {"status": "refused", "reason": f"{LBL} not LIVE"}
         why = _f.buy_block(c, I)
         if why:
             return {"status": "refused", "reason": why}
@@ -1424,13 +1435,13 @@ class GmgnTrader:
         import buy_guard as _bg
         why = _bg.block_reason(c.db, self.s, mint, pair=self._f_pair)
         if why:
-            self._log("LIVE", mint, f"{I.label} blocked-list skip", name, why)
+            self._log("LIVE", mint, f"{LBL} blocked-list skip", name, why)
             if info is not None:
                 info["blocked"] = why
             return {"status": "refused", "reason": why, "blocked": True}
         gated = gmgn.GATE.buy_blocked()
         if gated:
-            self._gate_log(mint, f"{I.label} buy skipped", name, gated)
+            self._gate_log(mint, f"{LBL} buy skipped", name, gated)
             return {"status": "refused", "reason": gated}
         # DECISION 127: the pool read, SOL price and wallet balance run together (they were three round trips in a row).
         # DECISION 134: the wallet balance comes from the cache when < 30 s old (refreshed in the background by the engines;
@@ -1457,7 +1468,7 @@ class GmgnTrader:
             info["preBuySlipPct"] = round(100 * (pool_px / float(sig_px) - 1), 2)
             if lim > 0 and info["preBuySlipPct"] > lim + 1e-9:
                 why = f"price ran {info['preBuySlipPct']:.1f}% above the signal price (limit {lim:g}%): skipped"
-                self._log("LIVE", mint, f"{I.label} slippage skip", why, f"sig={sig_px:.10g}", f"pool={pool_px:.10g}")
+                self._log("LIVE", mint, f"{LBL} slippage skip", why, f"sig={sig_px:.10g}", f"pool={pool_px:.10g}")
                 return {"status": "refused", "reason": why, "slip": True}
         # DECISION 133: ticket = min(max_trade, pct of liq_est) — the t716 backtest measure, not DexScreener dex_liq.
         # Then whatever free SOL covers, down to f.min_trade_usd ($10); skip below that. No leftover $100/$60/$40 steps.
@@ -1472,7 +1483,7 @@ class GmgnTrader:
             top = float((info or {})["ticketUsd"])
         if f_liq_pct(s) > 0 and top < low:
             why = f"ticket ${top:,.2f} is under the ${low:,.2f} minimum"
-            self._refuse(mint, name, "LIVE", 0, f"{I.label}: {why}")
+            self._refuse(mint, name, "LIVE", 0, f"{LBL}: {why}")
             return {"status": "refused", "reason": why}
         if f_liq_pct(s) > 0 or I.key == "cpy":
             steps = [top]
@@ -1481,7 +1492,7 @@ class GmgnTrader:
         size, lamports, why = pick_a2_size(s, strategy_free_lamports(s, c.db, I.strategy, wallet), sol_usd, self.pool_cap_usd(liq),
                                            tiers=steps, low=low)
         if size is None:
-            self._refuse(mint, name, "LIVE", 0, f"{I.label}: {why}")
+            self._refuse(mint, name, "LIVE", 0, f"{LBL}: {why}")
             return {"status": "refused", "reason": why}
         body = buy_body(s, mint, lamports)
         body["slippage"] = int(float(s["f.swap_slippage_pct"]))      # DECISION 127: the swap itself aborts if the price ran past this
@@ -1493,7 +1504,7 @@ class GmgnTrader:
         # desk.min_roundtrip_pct of the buy-in, or if the quote is unknown (fail closed). Not the GMGN rate gate.
         rt_min = _bg.min_roundtrip_pct(self.s)
         # DECISION 173: Copy's target-exited / price-over-his check runs at the same time as the Jupiter sell-back quote.
-        pre_task = asyncio.ensure_future(c.copy_a7nq.pre_submit(mint, info)) if I.key == "cpy" else None
+        pre_task = asyncio.ensure_future((getattr(c, "copy_w2", None) if (info or {}).get("walletSlot") == 2 else c.copy_a7nq).pre_submit(mint, info)) if I.key == "cpy" else None
         if rt_min > 0:
             rt = await _bg.roundtrip(mint, lamports, rt_min, _bg.roundtrip_timeout_s(self.s))
             _bg.remember(mint, rt)
@@ -1503,21 +1514,21 @@ class GmgnTrader:
             if why_rt:
                 if pre_task:
                     pre_task.cancel()
-                self._log("LIVE", mint, f"{I.label} sell-quote skip", name, rt.get("status"), why_rt)
+                self._log("LIVE", mint, f"{LBL} sell-quote skip", name, rt.get("status"), why_rt)
                 return {"status": "refused", "reason": why_rt, "roundtrip": rt.get("status")}
-            self._log("LIVE", mint, f"{I.label} sell-quote ok", name, f"{rt.get('pct')}%", f"min={rt_min:g}%")
+            self._log("LIVE", mint, f"{LBL} sell-quote ok", name, f"{rt.get('pct')}%", f"min={rt_min:g}%")
         if pre_task is not None:                          # DECISION 170 / t945u: target already exited? fill > 5% over his price?
             why_c = await pre_task
             if why_c:
-                self._log("LIVE", mint, f"{I.label} pre-submit skip", name, why_c)
+                self._log("LIVE", mint, f"{LBL} pre-submit skip", name, why_c)
                 return {"status": "refused", "reason": why_c}
         import sell_guard as _sg
         why_lag = _sg.detect_lag_blocked(_sg.detect_lag_s(info, time.time()), s.get("f.max_detect_lag_s"))
         if why_lag:
-            self._log("LIVE", mint, f"{I.label} detect-lag skip", why_lag)
+            self._log("LIVE", mint, f"{LBL} detect-lag skip", why_lag)
             return {"status": "refused", "reason": why_lag, "lag": True}
         return await self.live_buy(mint, name, symbol, price, liq, size, sol_usd, lamports, body,
-                                   f"{I.label} exits: " + _f.exits_text(s), extra=extra)
+                                   f"{LBL} exits: " + _f.exits_text(s), extra=extra)
 
     def paper_since(self):
         return self.c.db.meta("gmgn_paper_since")
@@ -2388,7 +2399,7 @@ class GmgnTrader:
         self._sell_frozen_alerted.add(oid)
         if not page:
             return "frozen"
-        label = sg.alert_label(cur.get("a_kind"))
+        label = f_row_label(cur) if cur.get("a_kind") == "cpy" else sg.alert_label(cur.get("a_kind"))
         why = f"({reason})" if reason else ""
         await self.push(sg.freeze_alert(label, cur["name"], why), kind="gmgn_alert", mint=cur["mint"])
         self._log("LIVE", cur["mint"], "sell frozen", f"#{oid}", reason or "")
@@ -4073,7 +4084,7 @@ class GmgnTrader:
                 txt = (f"Quick Flip: trailing TP sold {o['name']}\n{100 * (price / entry - 1):+.1f}% from entry, peak "
                        f"{100 * (peak / entry - 1):+.1f}% · selling now · LIVE")
             elif reason in F_REASONS:                                         # DECISION 125
-                txt = (f"{f_inst(o).label}: selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
+                txt = (f"{f_row_label(o)}: selling {o['name']} ({EXIT_LABEL[reason]}, {100 * (price / entry - 1):+.1f}% from entry, "
                        f"peak {100 * (peak / entry - 1):+.1f}%) · LIVE")
             elif reason in A2_REASON.values():                                # DECISION 106
                 txt = (f"GMGN · {o['name']}: {EXIT_LABEL[reason]} ({100 * (price / entry - 1):+.1f}% from entry, "
@@ -4219,7 +4230,7 @@ class GmgnTrader:
                     self._log("LIVE", o["mint"], "qf close info", str(e)[:120])
             if o.get("a_kind") in F_KINDS:
                 held = ((r["sell_ts"] or now) - float(o.get("filled_at") or o["ts"])) / 60
-                await self.push(f"{f_inst(o).label}: sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
+                await self.push(f"{f_row_label(o)}: sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
                                 f"Exit: {F_EXIT_LABEL.get(reason) or EXIT_LABEL.get(reason, reason)} · held {held:.0f} min\n"
                                 f"On-chain: {r['sol_in']:.4f} SOL in → {r['sol_out']:.4f} SOL out, fees included", kind=f_inst(o).kind, mint=o["mint"])
                 self._log("LIVE", o["mint"], "closed", reason, r["sell_tx"], f"sol_in={r['sol_in']:.9f}", f"sol_out={r['sol_out']:.9f}")

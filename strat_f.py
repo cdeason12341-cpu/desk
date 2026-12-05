@@ -29,7 +29,7 @@ Limits: ticket = min(f.max_trade_usd, f.liq_pct_size% of liq_est) (DECISION 133:
 "Desk: Wide Dip kill hit" alert. A2.0 has priority on a mint; F never buys a coin another strategy holds or A2.0 traded
 tonight, and (DECISION 143) never a mint Wide Dip, Hot Dip or Quick Flip filled or closed in the last 24h. Never places FOMO orders. Never signs anything itself."""
 from __future__ import annotations
-import asyncio, json, math, time
+import asyncio, contextvars, json, math, time
 from ctx import iso, make_logger
 from dip_checks import buy_checks, checks_summary, hist_preview, rules_of, usd_short
 from qf_trail import trail_cfg, trail_stop_px, check as trail_check   # DECISION 152
@@ -114,6 +114,40 @@ EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max
                   "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
                   "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time",   # DECISION 167
                   "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
+
+
+CPY_WALLET_LABEL = contextvars.ContextVar("cpy_wallet_label", default=None)   # DECISION 178: 'Copy 6WoM' while that wallet's buy is being made
+
+
+def label_of(inst, info=None) -> str:
+    """Headline label of an Inst; Copy rows/buys name the wallet they follow ('Copy A7NPQ' / 'Copy 6WoM')."""
+    inst = inst_of(inst)
+    if inst.key == "cpy":
+        lab = (info or {}).get("walletLabel") or CPY_WALLET_LABEL.get()
+        if lab:
+            return lab
+    return inst.label
+
+
+def row_label(o) -> str:
+    """Label for a gmgn_orders row (Copy rows carry walletLabel inside f_info)."""
+    inst = inst_of(o)
+    if inst.key == "cpy" and isinstance(o, dict):
+        try:
+            lab = json.loads(o.get("f_info") or "{}").get("walletLabel")
+            if lab:
+                return lab
+        except Exception:
+            pass
+    return inst.label
+
+
+def cpy_mint_label(db, mint) -> str | None:
+    try:
+        r = db.one("SELECT f_info FROM gmgn_orders WHERE mint=? AND a_kind='cpy' ORDER BY id DESC LIMIT 1", (mint,))
+        return json.loads((r or {}).get("f_info") or "{}").get("walletLabel")
+    except Exception:
+        return None
 
 
 def inst_of(x) -> Inst:

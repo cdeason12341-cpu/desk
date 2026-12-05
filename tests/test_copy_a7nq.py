@@ -400,3 +400,181 @@ def test_copy_skips_the_dex_pool_gate():
     class T:
         _f_kind = "cpy"
     assert asyncio.run(gt.GmgnTrader._dex_pool_gate(T(), CM, "x", 0.001, mode="LIVE", pair=None, fast=True)) is None
+
+
+# ---------------------------------------------------------------- DECISION 178 (owner t993u): second copied wallet
+W2 = "6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ"
+
+
+def _L2(**kw):
+    c, L1 = _L(**kw)
+    L2 = cq.CopyQ(c, log_files=False, slot=2)
+    L2.sent = []
+
+    async def push(text, mint=None):
+        L2.sent.append(text)
+    L2.push = push
+    return c, L1, L2
+
+
+def test_wallet2_settings_default_off_protected_hotload():
+    by = config.BY_KEY
+    assert by["cpy.wallet2"].default == W2 and by["cpy.wallet2_on"].default is False
+    assert "cpy.wallet2" in config.PROTECTED and "cpy.wallet2_on" in config.PROTECTED and "cpy.wallet2_on" in config.HOTLOAD_PROTECTED
+    assert by["cpy.max_open"].default == 5 and by["cpy.max_loss_usd"].default == 25.0 and by["cpy.max_total_loss_usd"].default == 25.0   # caps unchanged
+    c, _ = make_ctx(**LIVE)
+    with pytest.raises(config.SettingError):
+        c.s.set("cpy.wallet2_on", "true")                                     # money setting: owner command only
+    L2 = cq.CopyQ(c, log_files=False, slot=2)
+    assert L2.wallet() == W2 and L2.label() == "Copy 6WoM" and L2.name == "copy_w2" and not L2.active()
+    L1 = cq.CopyQ(c, log_files=False)
+    assert L1.wallet() == W and L1.label() == "Copy A7NPQ" and L1.active() and L1.state_key != L2.state_key
+
+
+def test_wallet2_off_means_no_order_and_on_buys_with_its_own_label():
+    c, L1, L2 = _L2()
+    asyncio.run(L2.on_buy(EV()))                                              # shipped OFF: skipped, never ordered
+    assert c.gmgn.calls == []
+    r = c.db.one("SELECT action, reason FROM strat_cpy_signals")
+    assert r["action"] == "passed" and r["reason"].startswith("[6WoM] ") and "off or not LIVE" in r["reason"]
+    c, L1, L2 = _L2(**{"cpy.wallet2_on": True})
+    asyncio.run(L2.on_buy(EV()))
+    assert len(c.gmgn.calls) == 1 and c.gmgn.calls[0]["inst"] == "cpy"
+    i = c.gmgn.calls[0]["info"]
+    assert i["walletSlot"] == 2 and i["walletLabel"] == "Copy 6WoM" and i["ticketUsd"] == 3.0
+    t = c.db.one("SELECT * FROM cpy_timing WHERE action='bought'")
+    assert t["wallet"] == "Copy 6WoM"
+    asyncio.run(L1.on_buy(EV(mint="Other" + "2" * 39)))                         # wallet 1 unchanged
+    assert c.gmgn.calls[1]["info"]["walletSlot"] == 1 and c.gmgn.calls[1]["info"]["walletLabel"] == "Copy A7NPQ"
+
+
+def test_wallet2_target_exit_check_reads_its_own_wallet(monkeypatch):
+    import chain
+    seen = {}
+
+    async def bal(net, wallet, mint):
+        seen["w"] = wallet
+        return 0.0
+    monkeypatch.setattr(chain, "token_balance", bal)
+    c, L1, L2 = _L2(**{"cpy.wallet2_on": True})
+    why = asyncio.run(L2.pre_submit(M, {"hisPostTok": 1000.0, "hisPx": 1.0, "dexPx": 1.0}))
+    assert why and why.startswith("target exited") and seen["w"] == W2
+    why = asyncio.run(L2.pre_submit(M + "x", {"hisPx": 1.0, "dexPx": 1.2}))     # the same shared 5% guard
+    assert why and "20.0% above" in why and float(c.s["cpy.max_above_his_pct"]) == 5.0
+
+
+def _open(c, mint, slot, label, **kw):
+    info = json.dumps({"src": "copy_a7nq", "walletSlot": slot, "walletLabel": label})
+    c.db.x("INSERT INTO gmgn_orders(ts,night,mode,mint,name,status,a_kind,last_price,entry_price,size_usd,f_info,sol_usd,lamports) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+           (time.time(), c.night, "LIVE", mint, "x", "open", "cpy", 1.0, 1.0, 3.0, info, 64.0, 47_000_000))
+
+
+def _mint(c, oid):
+    return c.db.one("SELECT mint FROM gmgn_orders WHERE id=?", (oid,))["mint"]
+
+
+def test_each_wallets_sells_only_exit_its_own_coins():
+    c, L1, L2 = _L2(**{"cpy.wallet2_on": True})
+    M1, M2 = M, "MintCpy2222222222222222222222222222222222pump"
+    _open(c, M1, 1, "Copy A7NPQ")
+    _open(c, M2, 2, "Copy 6WoM")
+    L1.firsts.add(M1)
+    L2.firsts.add(M2)
+    assert L1.open_row(M1)["mint"] == M1 and L1.open_row(M2) is None
+    assert L2.open_row(M2)["mint"] == M2 and L2.open_row(M1) is None
+    base = c.gmgn.desk_sell
+
+    async def sell(o, reason, price, peak, now):
+        await base(o, reason, price, peak, now)
+        c.db.x("UPDATE gmgn_orders SET status='exiting', sell_order_id='s1' WHERE id=?", (o["id"],))
+    c.gmgn.desk_sell = sell
+
+    async def run(L, mint):
+        await L.on_sell(EV(mint=mint, side="sell", frac=0.5))
+    asyncio.run(asyncio.wait_for(run(L1, M2), 10))                             # wallet A7NPQ sells a coin only 6WoM bought: nothing
+    asyncio.run(asyncio.wait_for(run(L2, M1), 10))
+    assert c.gmgn.sells == []
+    asyncio.run(asyncio.wait_for(run(L2, M2), 10))
+    assert len(c.gmgn.sells) == 1 and _mint(c, c.gmgn.sells[0][0]) == M2 and c.gmgn.sells[0][1] == "cpy mirror"
+    asyncio.run(asyncio.wait_for(run(L1, M1), 10))
+    assert len(c.gmgn.sells) == 2 and _mint(c, c.gmgn.sells[1][0]) == M1
+
+
+def test_caps_are_shared_across_both_wallets():
+    c, _ = make_ctx(**LIVE)
+    for i in range(3):
+        _open(c, f"A{i}" + "1" * 38, 1, "Copy A7NPQ")
+    for i in range(2):
+        _open(c, f"B{i}" + "2" * 38, 2, "Copy 6WoM")
+    with pytest.raises(gt.CapError) as e:
+        gt.check_caps(c.s, c.db, c.night, "LIVE", 3.0, 47_000_000, 64.0, 50 * 10**9, strategy="CPY")
+    assert "5/5" in str(e.value)                                              # one max_open 5 for both wallets
+    c2, _ = make_ctx(**LIVE)
+    _closed(c2, -40.0, kind="cpy")
+    _closed(c2, -35.0, kind="cpy")                                             # losses from either wallet add to the same $75 / $100 caps
+    assert _f.cpy_total(c2) == -75.0
+
+
+def test_wallet_labels_in_pushes_rows_and_scorecard():
+    assert nl.who("strat_cpy", "Copy 6WoM: bought Foo · $3.00 · LIVE") == "Copy 6WoM"
+    assert nl.who("strat_cpy", "Copy A7NPQ: bought Foo") == "Copy A7NPQ" and nl.is_labelled("Copy 6WoM: sold Foo")
+    t, k = gt.f_label("GMGN · Bought Foo · $3.00 · 1 open", "gmgn", "cpy", "Copy 6WoM")
+    assert t.startswith("Copy 6WoM: bought Foo") and k == "strat_cpy"
+    assert cq.fmt_push("skipped", "Foo", "x", "Copy 6WoM").startswith("Copy 6WoM: skipped Foo\n")
+    row = {"a_kind": "cpy", "f_info": json.dumps({"walletLabel": "Copy 6WoM"})}
+    assert _f.row_label(row) == "Copy 6WoM" and gt.f_row_label(row) == "Copy 6WoM" and gt.f_row_label({"a_kind": "cpy"}) == "Copy A7NPQ"
+    assert gt.f_row_label({"a_kind": "yc"}) == "Young Coin"
+    tok = _f.CPY_WALLET_LABEL.set("Copy 6WoM")
+    try:
+        assert _f.label_of(_f.CPY) == "Copy 6WoM" and _f.label_of(_f.YC) == "Young Coin"
+    finally:
+        _f.CPY_WALLET_LABEL.reset(tok)
+    assert _f.label_of(_f.CPY) == "Copy A7NPQ" and _f.label_of(_f.CPY, {"walletLabel": "Copy 6WoM"}) == "Copy 6WoM"
+    c, _ = make_ctx(**LIVE)
+    _open(c, M, 2, "Copy 6WoM")
+    d = cq.scorecard(c)
+    assert d["title"] == "Copy A7NPQ" and [w["label"] for w in d["wallets"]] == ["Copy A7NPQ", "Copy 6WoM"] and d["wallets"][1]["on"] is False
+    assert d["open"] and d["open"][0]["walletLabel"] == "Copy 6WoM"
+    c, _ = make_ctx(**{**LIVE, "cpy.wallet2_on": True})
+    assert cq.scorecard(c)["title"] == "Copy A7NPQ + 6WoM"
+
+
+def test_wallet2_detection_runs_only_while_on():
+    c, L1, L2 = _L2()
+
+    async def forever(*a):
+        await asyncio.sleep(3600)
+    L2.ws_loop = L2.poll_loop = L2.worker = forever
+    real = asyncio.sleep
+
+    async def go():
+        t = asyncio.ensure_future(L2.loop())
+        await real(0.05)
+        assert t is not None
+        started = bool(getattr(L2, "q", None))
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+        return started
+    asyncio.run(go())
+    assert L2.ws_state in ("init", "off")                                       # OFF: no websocket / poll tasks were started
+    c, L1, L2 = _L2(**{"cpy.wallet2_on": True})
+    started = []
+
+    async def mark(*a):
+        started.append(1)
+        await asyncio.sleep(3600)
+    L2.ws_loop = L2.poll_loop = L2.worker = mark
+
+    async def go2():
+        t = asyncio.ensure_future(L2.loop())
+        await asyncio.sleep(0.05)
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
+    asyncio.run(go2())
+    assert len(started) == 3                                                    # ON: websocket + poll + worker for wallet 2

@@ -119,6 +119,8 @@ class Desk:
         from copy_a7nq import CopyQ                                # DECISION 170: Copy A7NPQ LIVE (f_buy path, a_kind 'cpy'); own websocket + poll detection
         self.copy_a7nq = CopyQ(self.ctx, log_files=log_files)
         self.ctx.copy_a7nq = self.copy_a7nq
+        self.copy_w2 = CopyQ(self.ctx, log_files=log_files, slot=2)   # DECISION 178 (owner t993u): second copied wallet; shares a_kind 'cpy' caps
+        self.ctx.copy_w2 = self.copy_w2
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')
         self.quick_flip = QuickFlip(self.ctx, log_files=log_files)
         from overrides import Overrides
@@ -472,7 +474,7 @@ class Desk:
                 "strat_b2": self.strat_b2.loop, "strat_b_bo": self.strat_b_bo.loop, "strat_a2": self.strat_a2.loop,
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
                 "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop,
-                "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop, "copy_a7nq": self.copy_a7nq.loop}
+                "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop, "copy_a7nq": self.copy_a7nq.loop, "copy_w2": self.copy_w2.loop}
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop

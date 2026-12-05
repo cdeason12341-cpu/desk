@@ -8,6 +8,7 @@ telegram(kind, text) -> the Telegram text: headline on line 1, the original mess
 from __future__ import annotations
 import re
 
+_COPY_W = re.compile(r"^(Copy [A-Za-z0-9]{4,6})[: ]")
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
 LABELS = ("Copy A7NPQ", "YC Aggressive", "Young Coin (paper)", "Young Coin", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Quick Flip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
@@ -17,8 +18,9 @@ def who(kind: str, text: str) -> str:
     first = (text or "").split("\n", 1)[0]
     if kind == "young_paper" or first.startswith("Young Coin (paper) "):   # DECISION 135: paper books, never Strat A
         return "Young Coin"                                                 # DECISION 156: headline is "Young Coin" now that it is LIVE
-    if kind == "strat_cpy" or first.startswith(("Copy A7NPQ:", "Copy A7NPQ ")):   # DECISION 170: Copy A7NPQ LIVE, never muted
-        return "Copy A7NPQ"
+    if kind == "strat_cpy" or first.startswith(("Copy A7NPQ:", "Copy A7NPQ ")) or _COPY_W.match(first):   # DECISION 170: Copy A7NPQ LIVE, never muted
+        m = _COPY_W.match(first)                                                  # DECISION 178: 'Copy 6WoM: ...' names the wallet
+        return m.group(1) if m else "Copy A7NPQ"
     if kind == "strat_yca" or first.startswith(("YC Aggressive:", "YC Aggressive ")):   # DECISION 167: YC Aggressive LIVE, never muted
         return "YC Aggressive"
     if kind == "strat_yc" or first.startswith(("Young Coin:", "Young Coin ")):   # DECISION 156: Young Coin LIVE, never muted
@@ -152,7 +154,7 @@ def is_labelled(text: str) -> bool:
     t = text or ""
     if t.startswith(tuple(f"{l} " for l in LABELS)):
         return True
-    return t.startswith(("Desk:", "Wide Dip:", "Hot Dip:", "Quick Flip:", "Young Coin:", "YC Aggressive:"))                     # "Desk: A2.0 kill hit" is already the headline
+    return t.startswith(("Desk:", "Wide Dip:", "Hot Dip:", "Quick Flip:", "Young Coin:", "YC Aggressive:")) or bool(_COPY_W.match(t))                     # "Desk: A2.0 kill hit" is already the headline
 
 
 def telegram(kind: str, text: str) -> str:
