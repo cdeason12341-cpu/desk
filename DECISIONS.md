@@ -2369,3 +2369,15 @@ Size, caps, reserve, 5% limit, mirror-sell, YC, Hot Dip, Wide Dip, and wallet 2 
 Tests: 8 new in `tests/test_copy_a7nq.py`; 38 passed in that file.
 
 Deploy: backups `desk_pre_d179_20261205_142843.db` and `/root/code_pre_d179_20261205_142843.tgz` (git archive of HEAD). Restarted 2:29:02 PM CT when idle (frozen bags #465/466/468/469/471/478 and #503–#506, and open Young Coin #514, left untouched; no open / pending / exiting copy; 3+ min after D178 at 1:39:20 PM CT).
+
+## DECISION 180 — Copy slot 2 live on ENGkTt… (owner t1003u, 2026-12-05)
+
+Owner t1003u: "Ik I dont have much usage so this wallet live ENGkTtUanFtqD5avHk5jJARwZNz5DX1AZ8TGQqASw8CT". No research or backtest was run; this is on the owner's call.
+
+cpy.wallet2 set 6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ -> ENGkTtUanFtqD5avHk5jJARwZNz5DX1AZ8TGQqASw8CT and cpy.wallet2_on set False -> True, both with force=True, source "owner-chat t1003u". Slot 1 (A7NPQ) is unchanged. Shared caps stay: $50 tickets (cpy.min_usd / cpy.max_usd / cpy.trade_usd), 5% guard, daily $75 and all-time $100 loss caps, cpy.max_open 5, cpy.dip_reserve_usd $0. YC and YCA stay off.
+
+cpy.wallet2_on is hot-loaded, but cpy.wallet2 is protected and not hot-loaded (the websocket subscribes to the address held in memory). The desk was stopped first so turning wallet2_on on could not start detection on the old 6WoM address, then both settings were written, then the desk was started.
+
+Deploy: backups `/root/desk_pre_d180_20261205_165057.db` and `/root/code_pre_d180_20261205_165057.tgz` (git archive of HEAD). Restarted 4:50:58 PM CT when idle (frozen bags #465/466/468/469/471/478 and #503–#506, open Young Coin #514, and open Wide Dip #522 Memestonk, left untouched; nothing pending/exiting/buying/selling; 3+ min after D179 at 2:29:02 PM CT).
+
+Verified: copy_w2 "wallet 2 detection started ENGkTtUa" at 4:51:00 PM CT and websockets connected to that wallet on api.mainnet-beta.solana.com and solana-rpc.publicnode.com; copy_a7nq "ws connected A7NPQHU5" on the same RPCs at 4:51:00–4:51:01 PM CT.
