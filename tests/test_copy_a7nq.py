@@ -325,13 +325,30 @@ def _acc(data, owner=pp.PUMP_PROGRAM):
     return {"owner": owner, "data": [base64.b64encode(data).decode(), "base64"], "lamports": 1}
 
 
-def _curve_tx(mint=CM):
+def _trade_log(mint, sol, tok, user=W, is_buy=1):
+    """A pump.fun TradeEvent Program data log line."""
+    from solana import b58decode
+    b = bytearray(8 + 32 + 8 + 8 + 1 + 32)
+    b[:8] = cpp.TRADE_DISC
+    b[8:40] = b58decode(mint)
+    struct.pack_into("<QQ", b, 40, int(sol), int(tok))
+    b[56] = int(is_buy)
+    b[57:89] = b58decode(user)
+    return "Program data: " + base64.b64encode(bytes(b)).decode()
+
+
+def _curve_tx(mint=CM, logs="trade", curve_dsol=6 * 10 ** 8):
     cur = pp.curve_address(mint)
+    if logs == "trade":
+        logs = [_trade_log(mint, 6 * 10 ** 8, 10 ** 13)]
+    elif not logs:
+        logs = []
     return cur, {"transaction": {"message": {"accountKeys": [{"pubkey": W}, {"pubkey": cur}, {"pubkey": mint}],
                                               "instructions": [{"programId": "Jup6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "accounts": []}]}},
-                 "meta": {"preBalances": [9 * 10 ** 9, 10 * 10 ** 9, 1], "postBalances": [8 * 10 ** 9, 10 * 10 ** 9 + 6 * 10 ** 8, 1],
+                 "meta": {"preBalances": [9 * 10 ** 9, 10 * 10 ** 9, 1], "postBalances": [8 * 10 ** 9, 10 * 10 ** 9 + curve_dsol, 1],
                           "preTokenBalances": [{"accountIndex": 5, "owner": cur, "mint": mint, "uiTokenAmount": {"amount": str(710_000_000 * 10 ** 6)}}],
                           "postTokenBalances": [{"accountIndex": 5, "owner": cur, "mint": mint, "uiTokenAmount": {"amount": str(700_000_000 * 10 ** 6)}}],
+                          "logMessages": list(logs),
                           "innerInstructions": [{"instructions": [{"programId": pp.PUMP_PROGRAM, "accounts": [cur, "OtherPumpAcct" + "1" * 30, W]}]}]}}
 
 
@@ -373,13 +390,26 @@ def test_on_buy_copies_a_coin_dexscreener_has_no_pair_for():
     assert c.db.one("SELECT action FROM strat_cpy_signals")["action"] == "bought" and CM not in L.specs
 
 
-def test_on_buy_dex_is_only_a_fallback_and_no_price_anywhere_still_skips_with_a_new_reason():
-    c, L = _L()                                                                   # no tx kept: Dex pair fallback still works as before
-    asyncio.run(L.on_buy(EV()))
-    assert c.gmgn.calls[0]["info"]["pxSrc"] == "dex" and c.gmgn.calls[0]["info"]["dexPx"]
-    c2, L2 = _L(pairs=[])
+def test_on_buy_without_a_chain_pool_does_not_use_dex_for_the_guard():
+    c, L = _L()                                                                   # Dex pair exists, but no tx / no chain pool
+    ev = EV()
+    asyncio.run(L.on_buy(ev))
+    assert len(c.gmgn.calls) == 1
+    i = c.gmgn.calls[0]["info"]
+    assert i["pxSrc"] == "jupiter" and i["dexPx"] is None and i["sigPx"] is None
+    assert abs(i["hisPx"] - ev["sol"] / 1e9 / (ev["tok"] / 10 ** ev["dec"]) * 64) < 1e-12
+    c2, L2 = _L(pairs=[])                                                         # no Dex either: still goes through, guard is Jupiter in pre_submit
     asyncio.run(L2.on_buy(EV()))
-    assert not c2.gmgn.calls and "no price from the on-chain pool or DexScreener" in c2.db.one("SELECT reason FROM strat_cpy_signals")["reason"]
+    assert len(c2.gmgn.calls) == 1 and c2.gmgn.calls[0]["info"]["pxSrc"] == "jupiter" and c2.gmgn.calls[0]["info"]["dexPx"] is None
+
+
+def test_on_buy_skips_when_there_is_no_wallet_buy_price():
+    c, L = _L()
+    ev = EV(tok=0)
+    ev["tok"] = 0
+    asyncio.run(L.on_buy(ev))
+    assert not c.gmgn.calls
+    assert "no wallet buy price (cannot check the price guard)" in c.db.one("SELECT reason FROM strat_cpy_signals")["reason"]
 
 
 def test_pre_submit_rereads_the_pool_on_chain_for_the_five_percent_guard():
@@ -400,6 +430,107 @@ def test_copy_skips_the_dex_pool_gate():
     class T:
         _f_kind = "cpy"
     assert asyncio.run(gt.GmgnTrader._dex_pool_gate(T(), CM, "x", 0.001, mode="LIVE", pair=None, fast=True)) is None
+
+
+# ---------------------------------------------------------------- DECISION 179: trade-log his_px; Jupiter when the pool isn't SOL
+def test_curve_his_px_uses_the_trade_log_not_the_lamport_delta():
+    cur, t = _curve_tx(logs=[_trade_log(CM, 6 * 10 ** 8, 10 ** 13)], curve_dsol=9 * 10 ** 8)  # lamports disagree on purpose
+    net = RpcNet({cur: _acc(_curve_data())})
+    r = asyncio.run(cpp.read(net, t, CM, 6, W, 64.0))
+    assert abs(r["his_px"] - 0.6 / 1e7 * 64) < 1e-15                             # TradeEvent sol/tok, not 0.6*1.00775
+
+
+def test_curve_his_px_divides_lamports_by_00775_when_the_trade_log_is_missing():
+    cur, t = _curve_tx(logs=[], curve_dsol=6 * 10 ** 8)
+    net = RpcNet({cur: _acc(_curve_data())})
+    r = asyncio.run(cpp.read(net, t, CM, 6, W, 64.0))
+    assert abs(r["his_px"] - (0.6 / cpp.CURVE_ACCT_FEE) / 1e7 * 64) < 1e-15
+    # exec_price directly, no trade log: same fallback
+    spec = {"kind": "pump_curve", "pool": cur}
+    assert abs(cpp.exec_price(t, spec, CM, 6, W) - (0.6 / cpp.CURVE_ACCT_FEE) / 1e7) < 1e-18
+
+
+def test_curve_his_px_ignores_a_trade_log_for_the_wrong_mint():
+    other = "FQUhv6wmd4CMkuoXD4DZAJe56awu1bhcKX2KPd6Ypump"
+    cur, t = _curve_tx(logs=[_trade_log(other, 1 * 10 ** 9, 10 ** 13)], curve_dsol=6 * 10 ** 8)
+    spec = {"kind": "pump_curve", "pool": cur}
+    assert abs(cpp.exec_price(t, spec, CM, 6, W) - (0.6 / cpp.CURVE_ACCT_FEE) / 1e7) < 1e-18
+
+
+def _jup(monkeypatch, out=None, error=None, calls=None):
+    import jupiter
+    calls = calls if calls is not None else []
+
+    async def q(input_mint, output_mint, amount, slippage_bps=2500):
+        calls.append({"in": input_mint, "out": output_mint, "amount": int(amount)})
+        if error:
+            return {"ok": False, "no_route": True, "error": error}
+        return {"ok": True, "out": int(out), "impact_pct": 1.0, "route": "Pump.fun"}
+    monkeypatch.setattr(jupiter, "quote", q)
+    return calls
+
+
+def test_pre_submit_uses_a_jupiter_ticket_quote_when_there_is_no_chain_pool(monkeypatch):
+    c, L = _L()
+    # $3 ticket at $64/SOL, 6 decimals: 3/64 SOL = 46_875_000 lamports; 1e9 tokens → px = 3 / 1000 = 0.003 USD
+    calls = _jup(monkeypatch, out=1_000 * 10 ** 6)
+    i = {"hisPx": 0.0030, "ticketUsd": 3.0, "hisDec": 6}
+    assert asyncio.run(L.pre_submit(M, i)) is None
+    assert i["pxSrc"] == "jupiter" and abs(i["preBuyPx"] - 0.003) < 1e-15 and abs(i["aboveHisPct"] - 0.0) < 0.01
+    assert i["jupRoute"] == "Pump.fun"
+    assert calls and calls[0]["in"] == "So11111111111111111111111111111111111111112" and calls[0]["out"] == M
+    assert calls[0]["amount"] == int(round(3.0 / 64.0 * 1e9))
+    i2 = {"hisPx": 0.0030, "ticketUsd": 3.0, "hisDec": 6}
+    _jup(monkeypatch, out=int(1_000 * 10 ** 6 / 1.10))                         # our fill 10% above his: skipped
+    why = asyncio.run(L.pre_submit(M, i2))
+    assert why and "10.0% above the wallet's own buy price" in why and i2["pxSrc"] == "jupiter"
+
+
+def test_pre_submit_skips_when_jupiter_is_unavailable(monkeypatch):
+    c, L = _L()
+    _jup(monkeypatch, error="COULD_NOT_FIND_ANY_ROUTE")
+    i = {"hisPx": 0.0030, "ticketUsd": 3.0, "hisDec": 6, "dexPx": 0.0025}       # Dex price must not be used
+    why = asyncio.run(L.pre_submit(M, i))
+    assert why == "no Jupiter quote (cannot check the price guard): skipped"
+    assert i.get("pxSrc") != "dex" and "preBuyPx" not in i
+
+
+def test_pre_submit_ignores_dexPx_and_does_not_hit_jupiter_when_preBuyPx_is_set(monkeypatch):
+    c, L = _L()
+    calls = _jup(monkeypatch, out=1)
+    i = {"hisPx": 1.0, "preBuyPx": 1.04, "dexPx": 9.0}
+    assert asyncio.run(L.pre_submit(M, i)) is None and i["aboveHisPct"] == 4.0
+    assert calls == []                                                         # no network: caller already gave preBuyPx
+    i2 = {"hisPx": 1.0, "dexPx": 1.20}                                         # dex only: no preBuyPx, Jupiter required
+    _jup(monkeypatch, error="no route")
+    why = asyncio.run(L.pre_submit(M, i2))
+    assert "no Jupiter quote" in why
+
+
+def test_jup_exec_and_target_exit_run_together(monkeypatch):
+    """Jupiter and the target-exited balance read start together: if they were sequential the balance
+    read would wait forever for Jupiter to have started."""
+    import chain, jupiter
+    started = []
+
+    async def tb(net, wallet, mint):
+        started.append("bal")
+        while "jup" not in started:
+            await asyncio.sleep(0)
+        return 1000
+
+    async def q(input_mint, output_mint, amount, slippage_bps=2500):
+        started.append("jup")
+        while "bal" not in started:
+            await asyncio.sleep(0)
+        return {"ok": True, "out": 1_000 * 10 ** 6, "impact_pct": 0.0, "route": "Pump.fun"}
+
+    monkeypatch.setattr(chain, "token_balance", tb)
+    monkeypatch.setattr(jupiter, "quote", q)
+    c, L = _L()
+    i = {"hisPx": 0.003, "ticketUsd": 3.0, "hisDec": 6, "hisPostTok": 1000}
+    assert asyncio.run(asyncio.wait_for(L.pre_submit(M, i), 2)) is None and i["pxSrc"] == "jupiter"
+    assert "bal" in started and "jup" in started
 
 
 # ---------------------------------------------------------------- DECISION 178 (owner t993u): second copied wallet
@@ -457,9 +588,9 @@ def test_wallet2_target_exit_check_reads_its_own_wallet(monkeypatch):
         return 0.0
     monkeypatch.setattr(chain, "token_balance", bal)
     c, L1, L2 = _L2(**{"cpy.wallet2_on": True})
-    why = asyncio.run(L2.pre_submit(M, {"hisPostTok": 1000.0, "hisPx": 1.0, "dexPx": 1.0}))
+    why = asyncio.run(L2.pre_submit(M, {"hisPostTok": 1000.0, "hisPx": 1.0, "preBuyPx": 1.0}))
     assert why and why.startswith("target exited") and seen["w"] == W2
-    why = asyncio.run(L2.pre_submit(M + "x", {"hisPx": 1.0, "dexPx": 1.2}))     # the same shared 5% guard
+    why = asyncio.run(L2.pre_submit(M + "x", {"hisPx": 1.0, "preBuyPx": 1.2}))     # the same shared 5% guard
     assert why and "20.0% above" in why and float(c.s["cpy.max_above_his_pct"]) == 5.0
 
 

@@ -1,4 +1,10 @@
-"""DECISION 178 (owner t993u): two wallets can be followed, each by its own CopyQ (slot 1 = A7NPQ, slot 2 = cpy.wallet2, shipped OFF via
+"""DECISION 179 (owner t1000u): curve his_px comes from the pump.fun TradeEvent (or curve lamports / 1.00775). When
+cpy_price cannot price the pool (non-SOL quote, e.g. wBTC, or no supported pool), the 5% guard does not use DexScreener:
+his price is SOL spent / tokens received from his tx, our price is a free Jupiter SOL→mint quote at the ticket size,
+started in pre_submit alongside the target-exited check and the Jupiter sell-back (no added latency). If either is
+missing, skip with a clear reason. pxSrc is "chain" / "chain-fresh" or "jupiter". The 5% limit itself is unchanged.
+
+DECISION 178 (owner t993u): two wallets can be followed, each by its own CopyQ (slot 1 = A7NPQ, slot 2 = cpy.wallet2, shipped OFF via
 cpy.wallet2_on). Both feed the same a_kind 'cpy' book, so cpy.max_open, the daily and total loss caps are SHARED. Each order records walletSlot /
 walletLabel in f_info; a wallet's sells only exit coins it bought. Labels / pushes say 'Copy A7NPQ' or 'Copy 6WoM'.
 
@@ -411,7 +417,6 @@ class CopyQ:
             return await skip(why)
         if mint in self.exit_req:
             return await skip("he already sold it")
-        from agents.scanner import pick_pair, market_cap
         sol_task = asyncio.ensure_future(g.sol_usd())
         sol = await sol_task
         if not sol:
@@ -419,28 +424,25 @@ class CopyQ:
         his_usd = ev["sol"] / LAM * sol
         his_px = ev["his_px"] = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if ev.get("tok") else None
         ticket = clamp_usd(c.s, his_usd)
-        # DECISION 175 (owner t982u): price from the chain, not DexScreener. The pool is named in his own buy tx; its current price,
-        # liquidity and market cap come from its on-chain accounts (free RPC), and HIS price from the pool's balance change in that tx.
-        # DexScreener is only the fallback when the chain read finds no supported pool.
+        # DECISION 175 / 179: price from the chain. The pool is named in his own buy tx; current price, liquidity and
+        # market cap come from its on-chain accounts (free RPC); HIS price from the TradeEvent (or curve lamports / 1.00775).
+        # If the chain read cannot price the pool, DexScreener is not used for the guard: his_px stays SOL-spent /
+        # tokens-received, and pre_submit quotes Jupiter at the ticket size.
         cp = await self.chain_price(ev, sol)
         ev.pop("_tx", None)
         pair, px_src = None, "chain"
-        if cp is None:
-            pair = await self._dex_pair(mint)
-            px_src = "dex"
         if cp:
             if cp.get("his_px"):
                 his_px = ev["his_px"] = cp["his_px"]
             dex_px, dex_liq, mc = cp["px"], cp["liq"], cp["mc"]
             self.specs[mint] = cp["spec"]
-        elif pair:
-            name = (fields.get(pair, "baseToken.symbol") or fields.get(pair, "baseToken.name") or name)
-            dex_px, dex_liq, mc = num(fields.get(pair, "priceUsd")), num(fields.get(pair, "liquidity.usd")), market_cap(pair)
         else:
-            return await skip("no price from the on-chain pool or DexScreener (cannot check the price guard): skipped", ticket=ticket)
+            if not his_px:
+                return await skip("no wallet buy price (cannot check the price guard): skipped", ticket=ticket)
+            dex_px, dex_liq, mc, px_src = his_px, None, None, "jupiter"
         if dex_liq is not None and dex_liq <= 0:
             return await skip("pool liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
-        info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px if px_src == "dex" else None, "pxSrc": px_src,
+        info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "sigPx": dex_px if px_src == "chain" else None, "sigTs": ev.get("ts"), "dexPx": None, "pxSrc": px_src,
                 "poolKind": (cp or {}).get("kind"), "pool": (cp or {}).get("pool"), "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
                 "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
@@ -489,27 +491,81 @@ class CopyQ:
                 await asyncio.sleep(PAIR_GAP_S)
         return None
 
+    async def _jup_exec(self, mint, info):
+        """Ticket-sized SOL→mint Jupiter quote as USD per whole token. None if unusable. Free lite-api, no signing."""
+        import jupiter
+        info = info or {}
+        sol = (getattr(getattr(self.c, "gmgn", None), "_sol", None) or (0, None))[1]
+        ticket = num(info.get("ticketUsd"))
+        try:
+            dec = int(info.get("hisDec"))
+        except (TypeError, ValueError):
+            dec = None
+        if not sol or not ticket or ticket <= 0 or dec is None or dec < 0:
+            return None
+        lam = int(round(ticket / sol * 1e9))
+        if lam <= 0:
+            return None
+        try:
+            q = await jupiter.quote(jupiter.SOL, mint, lam)
+        except Exception as e:
+            info["jupError"] = type(e).__name__
+            return None
+        if not q.get("ok"):
+            info["jupError"] = str(q.get("error") or "quote failed")[:120]
+            return None
+        out = q["out"] / 10 ** dec
+        if out <= 0:
+            info["jupError"] = "zero out"
+            return None
+        return {"px": ticket / out, "route": q.get("route"), "impact_pct": q.get("impact_pct")}
+
     async def pre_submit(self, mint, info) -> str | None:
         """Last look before the signed swap (GmgnTrader._f_buy, owner t945u): (1) the target already sold, fully or partly -> 'target exited';
-        (2) our expected fill price (the pool read just taken) is more than cpy.max_above_his_pct over HIS purchase price."""
+        (2) our expected fill price is more than cpy.max_above_his_pct over HIS purchase price. DECISION 179: our price is a
+        fresh on-chain read when we have a supported pool, else a Jupiter ticket quote; never DexScreener. The Jupiter
+        quote and the target-exited balance read start together (and pre_submit already overlaps the sell-back quote)."""
         c = self.c
         info = info or {}
         if mint in self.exit_req:
             return "target exited (his sell was already seen)"
+        bal_task = fresh_task = jup_task = None
         if c.s["cpy.exit_check"] and info.get("hisPostTok"):
             import chain
-            bal = await chain.token_balance(c.net, self.wallet(), mint)
-            if bal is not None and bal < float(info["hisPostTok"]) * (1 - max(0.001, float(c.s["cpy.mirror_min_frac"]))):
-                return f"target exited (its balance fell {100 * (1 - bal / float(info['hisPostTok'])):.0f}% since its buy)"
+            bal_task = asyncio.ensure_future(chain.token_balance(c.net, self.wallet(), mint))
         lim = float(c.s["cpy.max_above_his_pct"] or 0)
         spec = self.specs.get(mint)
-        if spec:                                                  # DECISION 175: a fresh on-chain read of the same pool, no DexScreener
+        if spec:                                                  # DECISION 175: a fresh on-chain read of the same pool
             sol = (getattr(getattr(c, "gmgn", None), "_sol", None) or (0, None))[1]
-            fresh = await cpy_price.fresh(c.net, spec, sol)
+            fresh_task = asyncio.ensure_future(cpy_price.fresh(c.net, spec, sol))
+        elif lim > 0 and not num(info.get("preBuyPx")):
+            # DECISION 179: no supported pool — Jupiter at the ticket size, not DexScreener.
+            # Skip the quote when a test / caller already provided preBuyPx, so we don't hit the network.
+            jup_task = asyncio.ensure_future(self._jup_exec(mint, info))
+        if bal_task is not None:
+            bal = await bal_task
+            if bal is not None and bal < float(info["hisPostTok"]) * (1 - max(0.001, float(c.s["cpy.mirror_min_frac"]))):
+                for t in (fresh_task, jup_task):
+                    if t is not None:
+                        t.cancel()
+                return f"target exited (its balance fell {100 * (1 - bal / float(info['hisPostTok'])):.0f}% since its buy)"
+        if fresh_task is not None:
+            fresh = await fresh_task
             if fresh:
                 info["preBuyPx"], info["pxSrc"] = fresh, "chain-fresh"
-        his, mine = num(info.get("hisPx")), num(info.get("preBuyPx")) or num(info.get("dexPx")) or num(info.get("sigPx"))
-        if lim > 0 and his and mine:
+        if jup_task is not None:
+            jp = await jup_task
+            if jp:
+                info["preBuyPx"], info["pxSrc"] = jp["px"], "jupiter"
+                info["jupRoute"] = jp.get("route")
+            else:
+                return "no Jupiter quote (cannot check the price guard): skipped"
+        his, mine = num(info.get("hisPx")), num(info.get("preBuyPx")) or (num(info.get("sigPx")) if spec else None)
+        if lim > 0:
+            if not his:
+                return "no wallet buy price (cannot check the price guard): skipped"
+            if not mine:
+                return "no price from the on-chain pool or Jupiter (cannot check the price guard): skipped"
             above = 100 * (mine / his - 1)
             info["aboveHisPct"] = round(above, 2)
             if above > lim + 1e-9:

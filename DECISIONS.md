@@ -2355,3 +2355,17 @@ Owner t988u/t989u/t990u-t992u/t993u: add a second wallet to the live copy, "send
 **Engine:** one `CopyQ` per wallet (`copy_a7nq.CopyQ(slot=1|2)`, slot 2 = `cpy.wallet2`, task `copy_w2`). Both write the one a_kind 'cpy' book, so cpy.max_open 5, the daily $75 and all-time $100 loss caps, the pool-wide checks and the one-position-per-coin rule are **shared across both wallets** (nothing raised). Each order records walletSlot/walletLabel in f_info; a wallet's sells only exit coins that wallet bought (open_row filter + firsts ownership); pre_submit (target-exited and the 5% guard, on-chain pricing) is dispatched to the wallet that made the buy. Slot 2 opens its own websocket on every free RPC plus a poll on cpy.wallet2 only while `cpy.wallet2_on` is true (new protected setting, default false, hot-loaded: flipping it needs no restart; it also needs cpy.enabled + LIVE). Notifications and the app name the wallet: "Copy A7NPQ:" / "Copy 6WoM:" headlines and sell/stop texts (strat_f.label_of / row_label, gmgn_trader f_row_label, notif_label), per-row wallet badge and "Wallets … ON/OFF" line in the Copy page, title "Copy A7NPQ" or "Copy A7NPQ + 6WoM", cpy_timing.wallet column. Stop text "Copy A7NPQ stop" -> "copy stop".
 
 Not changed: A7NPQ behaviour, any cap, mode, ticket, guard, backstop. Tests: 8 new (tests/test_copy_a7nq.py). The 10 failing tests in the suite fail identically without this change. To turn wallet 2 on later: owner command `cpy.wallet2_on true` (force, source owner-chat tNNNu).
+
+## DECISION 179 — Copy pricing: curve his_px from the trade log; Jupiter when the pool isn't SOL (owner t1000u, 2026-12-05)
+
+Owner t997u audited the 5% guard premiums; t1000u / t1002u approved two measurement fixes. The 5% limit is unchanged. No settings changed.
+
+1. **Curve his_px.** `cpy_price.exec_price` now prefers the pump.fun TradeEvent `sol_amount` / `token_amount` from the buy tx log (the official curve trade size). The curve account's lamport change is a constant 0.775% high because 77.5 bps of fees stay on the account; if the log is missing, that delta is divided by 1.00775. This removes a 0.775% lenient bias in the 5% guard.
+
+2. **No DexScreener fallback for the guard.** When cpy_price cannot price the pool (non-SOL quote such as wBTC 3NZ9JM, or no supported pool), his price is SOL spent / tokens received from his tx, and our price is a free Jupiter SOL→mint quote at the ticket size, started in `pre_submit` alongside the target-exited balance read (`pre_submit` already overlaps the Jupiter sell-back, so no added latency). If either price is missing, the copy is skipped with a clear reason. `pxSrc` is `chain` / `chain-fresh` or `jupiter`. DexScreener is not used for the guard (it was stale on #513 / #515 and sat before his impact).
+
+Size, caps, reserve, 5% limit, mirror-sell, YC, Hot Dip, Wide Dip, and wallet 2 (still shipped OFF) were not changed. No paid data, no test orders, no new settings.
+
+Tests: 8 new in `tests/test_copy_a7nq.py`; 38 passed in that file.
+
+Deploy: backups `desk_pre_d179_20261205_142843.db` and `/root/code_pre_d179_20261205_142843.tgz` (git archive of HEAD). Restarted 2:29:02 PM CT when idle (frozen bags #465/466/468/469/471/478 and #503–#506, and open Young Coin #514, left untouched; no open / pending / exiting copy; 3+ min after D178 at 1:39:20 PM CT).

@@ -4,10 +4,15 @@ The target's own buy tx (jsonParsed getTransaction, already fetched to classify 
 its accounts (pump.fun curve / PumpSwap / Raydium / Orca / Meteora). One free-RPC getMultipleAccounts on those candidates finds the pool
 (poolprice.describe), reads its current USD price, an estimate of its liquidity and market cap, and the price HE paid is taken from the
 pool's own balance change in that tx (SOL into the pool / tokens out), which is exact and has no fee / rent / tip noise.
-Read-only: never signs or sends anything. No paid data."""
+
+DECISION 179 (owner t1000u): on a pump.fun curve, HIS price is the TradeEvent sol_amount / token_amount from the tx log
+(the official curve trade size). The curve account's lamport change is ~0.775% higher because 77.5 bps of fees stay on the
+account; if the log is missing, that delta is divided by CURVE_ACCT_FEE (1.00775). DexScreener is not a guard fallback
+(see copy_a7nq). Read-only: never signs or sends anything. No paid data."""
 from __future__ import annotations
+import base64, struct
 import poolprice as pp
-from solana import WSOL
+from solana import WSOL, b58encode
 
 MAX_CANDS = 40
 CHUNK = 10            # publicnode rejects getMultipleAccounts with more than 10 keys (HTTP 403); the official RPC takes 100
@@ -16,6 +21,39 @@ SKIP = {"11111111111111111111111111111111", WSOL, "TokenkegQfeZyiNwAJbNbGKPFXCWu
         "SysvarC1ock11111111111111111111111111111111", "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"}
 SKIP |= set(pp.KIND_BY_PROGRAM)
 RENT_TOKEN_ACCT = 2039280
+TRADE_DISC = bytes([189, 219, 127, 211, 78, 230, 97, 238])  # sha256("event:TradeEvent")[:8]
+CURVE_ACCT_FEE = 1.00775  # DECISION 179: fraction of trade SOL that stays on the curve account (77.5 bps of fees)
+
+
+def trade_sol_tok(t, mint, wallet=None):
+    """(sol_lamports, tok_raw) from a pump.fun TradeEvent log for this mint, else None.
+    Prefers the copied wallet's own buy when the tx has several events."""
+    found = []
+    for line in (t.get("meta") or {}).get("logMessages") or []:
+        if not line.startswith("Program data: "):
+            continue
+        try:
+            b = base64.b64decode(line[14:])
+        except Exception:
+            continue
+        if len(b) < 57 or b[:8] != TRADE_DISC:
+            continue
+        if b58encode(b[8:40]) != mint:
+            continue
+        sol, tok = struct.unpack_from("<QQ", b, 40)
+        is_buy = bool(b[56])
+        user = b58encode(b[57:89]) if len(b) >= 89 else None
+        found.append((sol, tok, is_buy, user))
+    if not found:
+        return None
+    if wallet:
+        own = [e for e in found if e[3] == wallet]
+        if own:
+            found = own
+    buys = [e for e in found if e[2] and e[0] > 0 and e[1] > 0]
+    pick = buys[-1] if buys else next((e for e in reversed(found) if e[0] > 0 and e[1] > 0), None)
+    return (pick[0], pick[1]) if pick else None
+
 
 
 def _keys(t) -> list[str]:
@@ -54,14 +92,19 @@ def _bal(arr, idx):
     return 0
 
 
-def exec_price(t, spec, mint, dec):
-    """Quote-asset price (SOL or USD per whole token) of the swap in this tx, from the pool's own balance change. None if unclear."""
+def exec_price(t, spec, mint, dec, wallet=None):
+    """Quote-asset price (SOL or USD per whole token) of the swap in this tx. None if unclear.
+    On a pump.fun curve: TradeEvent sol/tok when the log is present, else the curve lamport
+    change divided by CURVE_ACCT_FEE (the account also keeps 77.5 bps of fees)."""
     try:
         keys, m = _keys(t), t["meta"]
         pre_t, post_t = m.get("preTokenBalances") or [], m.get("postTokenBalances") or []
         if spec["kind"] == "pump_curve":
+            ev = trade_sol_tok(t, mint, wallet)
+            if ev:
+                return (ev[0] / 1e9) / (ev[1] / 10 ** dec)
             i = keys.index(spec["pool"])
-            dq = (int(m["postBalances"][i]) - int(m["preBalances"][i])) / 1e9
+            dq = (int(m["postBalances"][i]) - int(m["preBalances"][i])) / 1e9 / CURVE_ACCT_FEE
             dt = sum(int(b["uiTokenAmount"]["amount"]) for b in post_t if b.get("owner") == spec["pool"] and b.get("mint") == mint) \
                 - sum(int(b["uiTokenAmount"]["amount"]) for b in pre_t if b.get("owner") == spec["pool"] and b.get("mint") == mint)
             dt /= 10 ** dec
@@ -144,7 +187,7 @@ async def read(net, t, mint, dec, wallet, sol_usd):
             px = _usd(spec, p_q, sol_usd)
             if not px:
                 continue
-            ex = exec_price(t, spec, mint, dec)
+            ex = exec_price(t, spec, mint, dec, wallet)
             liq, mc = _liq_mc(spec, datas, mint, px, sol_usd)
             return {"px": px, "px_sol": p_q if spec["quote"] == WSOL else None, "his_px": _usd(spec, ex, sol_usd) if ex else None,
                     "liq": liq, "mc": mc, "kind": spec["kind"], "pool": addr, "spec": spec}
