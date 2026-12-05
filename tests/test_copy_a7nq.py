@@ -305,3 +305,98 @@ def test_copy_detection_uses_pool_and_tighter_gaps():
     asyncio.run(q.enqueue("sigA", 1, "ws"))
     asyncio.run(q.enqueue("sigA", 1, "poll"))   # first-seen wins: not queued twice
     assert q.q.qsize() == 1 and q.counts["seen"] == 1
+
+
+# ---------------------------------------------------------------- DECISION 175: price from the chain, not DexScreener
+import base64, struct
+import poolprice as pp
+import cpy_price as cpp
+CM = "iViPLHa1g7CLPUEZpVgKmWNwXpQFgwKfknzY5GYpump"
+
+
+def _curve_data(vtr=700_000_000 * 10 ** 6, vsr=40 * 10 ** 9, rsr=10 * 10 ** 9, supply=10 ** 9 * 10 ** 6, complete=0):
+    d = bytearray(150)
+    struct.pack_into("<QQQQQ", d, 8, vtr, vsr, 0, rsr, supply)
+    d[48] = complete
+    return bytes(d)
+
+
+def _acc(data, owner=pp.PUMP_PROGRAM):
+    return {"owner": owner, "data": [base64.b64encode(data).decode(), "base64"], "lamports": 1}
+
+
+def _curve_tx(mint=CM):
+    cur = pp.curve_address(mint)
+    return cur, {"transaction": {"message": {"accountKeys": [{"pubkey": W}, {"pubkey": cur}, {"pubkey": mint}],
+                                              "instructions": [{"programId": "Jup6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", "accounts": []}]}},
+                 "meta": {"preBalances": [9 * 10 ** 9, 10 * 10 ** 9, 1], "postBalances": [8 * 10 ** 9, 10 * 10 ** 9 + 6 * 10 ** 8, 1],
+                          "preTokenBalances": [{"accountIndex": 5, "owner": cur, "mint": mint, "uiTokenAmount": {"amount": str(710_000_000 * 10 ** 6)}}],
+                          "postTokenBalances": [{"accountIndex": 5, "owner": cur, "mint": mint, "uiTokenAmount": {"amount": str(700_000_000 * 10 ** 6)}}],
+                          "innerInstructions": [{"instructions": [{"programId": pp.PUMP_PROGRAM, "accounts": [cur, "OtherPumpAcct" + "1" * 30, W]}]}]}}
+
+
+class RpcNet:
+    """c.net stand-in: getMultipleAccounts answers from a dict (<=10 keys per call, like publicnode)."""
+    def __init__(self, accts):
+        self.accts, self.calls = accts, []
+
+    async def rpc(self, method, params, timeout=5):
+        assert method == "getMultipleAccounts" and len(params[0]) <= 10
+        self.calls.append(list(params[0]))
+        return {"value": [self.accts.get(k) for k in params[0]]}
+
+
+def test_chain_read_pump_curve_prices_without_dex():
+    cur, t = _curve_tx()
+    net = RpcNet({cur: _acc(_curve_data()), "OtherPumpAcct" + "1" * 30: _acc(_curve_data())})
+    r = asyncio.run(cpp.read(net, t, CM, 6, W, 64.0))
+    assert r["kind"] == "pump_curve" and r["pool"] == cur
+    assert abs(r["px"] - 40 / 7e8 * 64) < 1e-15                                  # current curve price, USD
+    assert abs(r["his_px"] - 0.6 / 1e7 * 64) < 1e-15                             # his price = SOL into the curve / tokens out of it
+    assert abs(r["liq"] - 10 * 64 * 2) < 1e-6 and abs(r["mc"] - r["px"] * 1e9) < 1e-3
+    assert all(len(c) <= 10 for c in net.calls) and W not in sum(net.calls, [])   # chunked; his wallet is never a candidate
+    done = _curve_data(complete=1)                                               # migrated curve + nothing else = no supported pool
+    assert asyncio.run(cpp.read(RpcNet({cur: _acc(done)}), t, CM, 6, W, 64.0)) is None
+
+
+def test_on_buy_copies_a_coin_dexscreener_has_no_pair_for():
+    cur, t = _curve_tx()
+    c, L = _L(pairs=[])                                                           # DexScreener knows nothing
+    c.net.rpc = RpcNet({cur: _acc(_curve_data())}).rpc
+    ev = EV(mint=CM, sol=0.6e9, tok=10 ** 13)
+    ev["_tx"] = t
+    asyncio.run(L.on_buy(ev))
+    assert len(c.gmgn.calls) == 1, [r["reason"] for r in c.db.rows("SELECT reason FROM strat_cpy_signals")]
+    i = c.gmgn.calls[0]["info"]
+    assert i["pxSrc"] == "chain" and i["dexPx"] is None and i["poolKind"] == "pump_curve" and abs(c.gmgn.calls[0]["price"] - 40 / 7e8 * 64) < 1e-15
+    assert abs(i["hisPx"] - 0.6 / 1e7 * 64) < 1e-15 and "_tx" not in ev
+    assert c.db.one("SELECT action FROM strat_cpy_signals")["action"] == "bought" and CM not in L.specs
+
+
+def test_on_buy_dex_is_only_a_fallback_and_no_price_anywhere_still_skips_with_a_new_reason():
+    c, L = _L()                                                                   # no tx kept: Dex pair fallback still works as before
+    asyncio.run(L.on_buy(EV()))
+    assert c.gmgn.calls[0]["info"]["pxSrc"] == "dex" and c.gmgn.calls[0]["info"]["dexPx"]
+    c2, L2 = _L(pairs=[])
+    asyncio.run(L2.on_buy(EV()))
+    assert not c2.gmgn.calls and "no price from the on-chain pool or DexScreener" in c2.db.one("SELECT reason FROM strat_cpy_signals")["reason"]
+
+
+def test_pre_submit_rereads_the_pool_on_chain_for_the_five_percent_guard():
+    cur, t = _curve_tx()
+    c, L = _L()
+    c.gmgn._sol = (time.time(), 64.0)
+    spec = asyncio.run(cpp.read(RpcNet({cur: _acc(_curve_data())}), t, CM, 6, W, 64.0))["spec"]
+    L.specs[CM] = spec
+    his = 40 / 7e8 * 64
+    c.net.rpc = RpcNet({cur: _acc(_curve_data(vsr=int(40e9 * 1.04)))}).rpc         # pool now +4% over his price: ok
+    i = {"hisPx": his, "preBuyPx": 99.0}                                           # stale pre-read is replaced by the fresh chain one
+    assert asyncio.run(L.pre_submit(CM, i)) is None and i["pxSrc"] == "chain-fresh" and abs(i["aboveHisPct"] - 4.0) < 0.01
+    c.net.rpc = RpcNet({cur: _acc(_curve_data(vsr=int(40e9 * 1.07)))}).rpc         # +7%: skipped
+    assert "above the wallet's own buy price" in asyncio.run(L.pre_submit(CM, {"hisPx": his}))
+
+
+def test_copy_skips_the_dex_pool_gate():
+    class T:
+        _f_kind = "cpy"
+    assert asyncio.run(gt.GmgnTrader._dex_pool_gate(T(), CM, "x", 0.001, mode="LIVE", pair=None, fast=True)) is None

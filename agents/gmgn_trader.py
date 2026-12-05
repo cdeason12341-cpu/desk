@@ -1780,6 +1780,8 @@ class GmgnTrader:
         If the pool can't be read, do not block. Never applied to already-open positions.
         fast (DECISION 134, Wide Dip / Hot Dip): the pool price comes from the websocket bars (no network) or one read on the
         cached pool spec; the old describe-the-pool read is only the fallback."""
+        if getattr(self, "_f_kind", None) == "cpy":     # DECISION 175: Copy A7NPQ prices from the chain; no DexScreener-vs-pool gate
+            return None
         import fastprice as fp
         sol = None
         try:

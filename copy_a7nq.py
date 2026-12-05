@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio, json, time, statistics
 from ctx import iso, make_logger
 import fields
+import cpy_price
 import strat_f as _f
 from copytrade import classify, TX_OPTS
 
@@ -119,6 +120,7 @@ class CopyQ:
         self.ws_ok = set()            # DECISION 173: hosts with a live logsSubscribe
         self.last_ws = 0.0
         self.last_poll = 0.0
+        self.specs: dict = {}              # DECISION 175: mint -> pool spec read from his buy tx (fresh re-read in pre_submit)
         self.counts = {"seen": 0, "buys": 0, "bought": 0, "skipped": 0, "sold": 0}
         try:
             st = ctx.db.meta("cpy_state") or {}
@@ -334,6 +336,7 @@ class CopyQ:
                 return
             ev.update(detect=detect, read=time.time(), via=via, slot=t.get("slot") or slot)
             if ev["side"] == "buy":
+                ev["_tx"] = t                                   # DECISION 175: the pool + his execution price come from this tx
                 await self.on_buy(ev)
             else:
                 await self.on_sell(ev)
@@ -387,22 +390,35 @@ class CopyQ:
             return await skip("he already sold it")
         from agents.scanner import pick_pair, market_cap
         sol_task = asyncio.ensure_future(g.sol_usd())
-        pair_task = asyncio.ensure_future(self._dex_pair(mint))
         sol = await sol_task
         if not sol:
-            pair_task.cancel()
             return await skip("no SOL price")
         his_usd = ev["sol"] / LAM * sol
         his_px = ev["his_px"] = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if ev.get("tok") else None
         ticket = clamp_usd(c.s, his_usd)
-        pair = await pair_task
-        if not pair:
-            return await skip("no DexScreener pair (cannot check price / liquidity): skipped", ticket=ticket)
-        name = (fields.get(pair, "baseToken.symbol") or fields.get(pair, "baseToken.name") or name)
-        dex_px, dex_liq, mc = num(fields.get(pair, "priceUsd")), num(fields.get(pair, "liquidity.usd")), market_cap(pair)
+        # DECISION 175 (owner t982u): price from the chain, not DexScreener. The pool is named in his own buy tx; its current price,
+        # liquidity and market cap come from its on-chain accounts (free RPC), and HIS price from the pool's balance change in that tx.
+        # DexScreener is only the fallback when the chain read finds no supported pool.
+        cp = await self.chain_price(ev, sol)
+        ev.pop("_tx", None)
+        pair, px_src = None, "chain"
+        if cp is None:
+            pair = await self._dex_pair(mint)
+            px_src = "dex"
+        if cp:
+            if cp.get("his_px"):
+                his_px = ev["his_px"] = cp["his_px"]
+            dex_px, dex_liq, mc = cp["px"], cp["liq"], cp["mc"]
+            self.specs[mint] = cp["spec"]
+        elif pair:
+            name = (fields.get(pair, "baseToken.symbol") or fields.get(pair, "baseToken.name") or name)
+            dex_px, dex_liq, mc = num(fields.get(pair, "priceUsd")), num(fields.get(pair, "liquidity.usd")), market_cap(pair)
+        else:
+            return await skip("no price from the on-chain pool or DexScreener (cannot check the price guard): skipped", ticket=ticket)
         if dex_liq is not None and dex_liq <= 0:
-            return await skip("DexScreener liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
-        info = {"src": "copy_a7nq", "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px, "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
+            return await skip("pool liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
+        info = {"src": "copy_a7nq", "sigPx": dex_px, "sigTs": ev.get("ts"), "dexPx": dex_px if px_src == "dex" else None, "pxSrc": px_src,
+                "poolKind": (cp or {}).get("kind"), "pool": (cp or {}).get("pool"), "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
                 "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
                 "t": {"detect": ev["detect"], "read": ev["read"], "act": time.time()}}
@@ -411,6 +427,7 @@ class CopyQ:
             res = await g.f_buy(mint, name, name, dex_px, dex_liq, mc, info, inst="cpy", pair=pair)
         finally:
             self.inflight.discard(mint)
+            self.specs.pop(mint, None)
         st, oid = (res or {}).get("status"), (res or {}).get("order_id")
         submit = (info.get("t") or {}).get("swap_call")
         if st in ("open", "pending"):
@@ -425,6 +442,13 @@ class CopyQ:
             return
         why = str((res or {}).get("reason") or st or "no result")[:200]
         await skip(why, oid, dex_px, mc, dex_liq, info, name, ticket)
+
+    async def chain_price(self, ev, sol):
+        """DECISION 175: {px, his_px, liq, mc, kind, pool, spec} from the chain, or None (no tx kept / no supported pool / RPC trouble)."""
+        t = ev.get("_tx")
+        if not t:
+            return None
+        return await cpy_price.read(self.c.net, t, ev["mint"], ev.get("dec") or 0, self.wallet(), sol)
 
     async def _dex_pair(self, mint):
         from agents.scanner import pick_pair
@@ -453,7 +477,13 @@ class CopyQ:
             if bal is not None and bal < float(info["hisPostTok"]) * (1 - max(0.001, float(c.s["cpy.mirror_min_frac"]))):
                 return f"target exited (its balance fell {100 * (1 - bal / float(info['hisPostTok'])):.0f}% since its buy)"
         lim = float(c.s["cpy.max_above_his_pct"] or 0)
-        his, mine = num(info.get("hisPx")), num(info.get("preBuyPx")) or num(info.get("dexPx"))
+        spec = self.specs.get(mint)
+        if spec:                                                  # DECISION 175: a fresh on-chain read of the same pool, no DexScreener
+            sol = (getattr(getattr(c, "gmgn", None), "_sol", None) or (0, None))[1]
+            fresh = await cpy_price.fresh(c.net, spec, sol)
+            if fresh:
+                info["preBuyPx"], info["pxSrc"] = fresh, "chain-fresh"
+        his, mine = num(info.get("hisPx")), num(info.get("preBuyPx")) or num(info.get("dexPx")) or num(info.get("sigPx"))
         if lim > 0 and his and mine:
             above = 100 * (mine / his - 1)
             info["aboveHisPct"] = round(above, 2)
