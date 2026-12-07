@@ -66,6 +66,16 @@ def wallet_label(slot, wallet) -> str:
     return LABEL if int(slot) == 1 else "Copy " + str(wallet or "")[:4]
 
 
+def wallet_list(s) -> list:
+    """DECISION 183: cpy.wallets, comma / space separated, de-duplicated, order kept. Empty = old slot 1 / slot 2 mode."""
+    raw = str(s["cpy.wallets"] or "").replace("[", " ").replace("]", " ").replace('"', " ").replace(",", " ")
+    out = []
+    for w in raw.split():
+        if 32 <= len(w) <= 44 and w not in out:
+            out.append(w)
+    return out
+
+
 def fmt_push(kind, name, detail, label=None):
     return f"{label or LABEL}: {kind} {name}\n{detail}"
 
@@ -121,12 +131,15 @@ class CopyQ:
     name = "copy_a7nq"
     watch = False
 
-    def __init__(self, ctx, log_files=True, slot=1):
+    def __init__(self, ctx, log_files=True, slot=1, wallet=None, n=1):
         self.c = ctx
-        self.slot = 2 if int(slot) == 2 else 1
-        self.name = "copy_a7nq" if self.slot == 1 else "copy_w2"
+        self.fixed = str(wallet or "").strip()          # DECISION 183: list mode, this instance follows one listed wallet
+        self.n = max(1, int(n))
+        self.hub = None                                 # list mode: slot 1 holds the list and runs the one shared websocket per RPC
+        self.slot = int(slot) if self.fixed else (2 if int(slot) == 2 else 1)
+        self.name = "copy_a7nq" if self.slot == 1 else f"copy_w{self.slot}"
         self.wkey = "cpy.wallet" if self.slot == 1 else "cpy.wallet2"
-        self.state_key = "cpy_state" if self.slot == 1 else "cpy_state2"
+        self.state_key = ("cpy_state_" + self.fixed[:8]) if self.fixed else ("cpy_state" if self.slot == 1 else "cpy_state2")
         self.log = make_logger(self.name, log_files)
         ctx.db.c.executescript(I.schema())
         ctx.db.c.executescript(SCHEMA)
@@ -160,14 +173,18 @@ class CopyQ:
         return bool(s["f.enabled"]) and s["f.mode"] == "LIVE"
 
     def wallet(self):
+        if self.fixed:
+            return self.fixed
         return str(self.c.s[self.wkey] or "").strip()
 
     def label(self) -> str:
+        if self.fixed:
+            return "Copy " + self.fixed[:4]
         return wallet_label(self.slot, self.wallet())
 
     def active(self) -> bool:
         """Slot 1 follows cpy.enabled / LIVE; slot 2 additionally needs cpy.wallet2_on (shipped OFF)."""
-        return self.live() and (self.slot == 1 or bool(self.c.s["cpy.wallet2_on"]))
+        return self.live() and (self.slot == 1 or bool(self.fixed) or bool(self.c.s["cpy.wallet2_on"]))
 
     def save_state(self):
         self.c.db.set_meta(self.state_key, {"firsts": list(self.firsts)[-1500:]})
@@ -299,12 +316,74 @@ class CopyQ:
             await asyncio.sleep(backoff)
             backoff = min(30.0, backoff * 2)
 
+    async def hub_ws_loop(self):
+        """DECISION 183: ONE websocket per RPC carrying one logsSubscribe per listed wallet (same connection count as one wallet)."""
+        insts = list(self.hub or [self])
+        urls = self.rpc_urls() or [str(self.c.s["desk.rpc_url"])]
+        tasks = [asyncio.ensure_future(self._hub_one(u, insts)) for u in urls]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+
+    async def _hub_one(self, url, insts):
+        import websockets
+        host = url.split("/")[2] if "://" in url else url
+        backoff = 1.0
+        ws_url = url.replace("https://", "wss://").replace("http://", "ws://")
+        while True:
+            subs = {}
+            try:
+                async with websockets.connect(ws_url, open_timeout=10, ping_interval=20, ping_timeout=20, max_size=2 ** 22) as ws:
+                    for k, q in enumerate(insts, 1):
+                        await ws.send(json.dumps({"jsonrpc": "2.0", "id": k, "method": "logsSubscribe",
+                                                  "params": [{"mentions": [q.wallet()]}, {"commitment": "processed"}]}))
+                    backoff = 1.0
+                    self._log("ws hub connected", len(insts), "wallets", host)
+                    async for raw in ws:
+                        m = json.loads(raw)
+                        if "id" in m and m.get("id") and "result" in m and isinstance(m.get("result"), int):
+                            k = int(m["id"])
+                            if 1 <= k <= len(insts):
+                                q = insts[k - 1]
+                                subs[m["result"]] = q
+                                q.ws_ok.add(host)
+                                q.last_ws = time.time()
+                                q._ws_note()
+                                q._log("ws connected", q.wallet()[:8], host)
+                            continue
+                        p = m.get("params") or {}
+                        q = subs.get(p.get("subscription"))
+                        if not q:
+                            continue
+                        q.last_ws = time.time()
+                        v = p.get("result") or {}
+                        val = v.get("value") or {}
+                        if val.get("signature") and not val.get("err") and q.q is not None:
+                            await q.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self._log("ws hub error", host, type(e).__name__, str(e)[:100])
+                for q in insts:
+                    q.ws_state = f"error {type(e).__name__}"
+            finally:
+                for q in insts:
+                    q.ws_ok.discard(host)
+                    q._ws_note()
+            await asyncio.sleep(backoff)
+            backoff = min(30.0, backoff * 2)
+
     async def poll_loop(self):
         """DECISION 173: rotate warm free RPCs; on 429 cool that endpoint and try the next immediately."""
         base = None
-        i = 0
+        i = self.slot - 1
+        if self.fixed and self.n > 2:                     # DECISION 183: stagger the listed wallets' polls evenly
+            await asyncio.sleep((self.slot - 1) * max(1.0, float(self.c.s["cpy.poll_s"])) / 2.0)
         while True:
-            wait = max(1.0, float(self.c.s["cpy.poll_s"]))
+            wait = max(1.0, float(self.c.s["cpy.poll_s"])) * (max(1.0, self.n / 2.0) if self.fixed else 1.0)
             urls = list(self.c.net.rpc_warm()) if hasattr(self.c.net, "rpc_warm") else self.rpc_urls()
             url = urls[i % len(urls)] if urls else str(self.c.s["desk.rpc_url"])
             i += 1
@@ -331,7 +410,7 @@ class CopyQ:
                 self._log("poll error", type(e).__name__, str(e)[:100], url.split("/")[2] if "://" in url else "")
                 if type(e).__name__ == "RateLimited" and hasattr(self.c.net, "rpc_cool"):
                     self.c.net.rpc_cool(url)
-                    wait = 0.2
+                    wait = 0.2 * (max(1.0, self.n / 2.0) if self.fixed else 1.0)
             await asyncio.sleep(wait)
 
     async def worker(self):
@@ -442,7 +521,7 @@ class CopyQ:
             dex_px, dex_liq, mc, px_src = his_px, None, None, "jupiter"
         if dex_liq is not None and dex_liq <= 0:
             return await skip("pool liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
-        info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "sigPx": dex_px if px_src == "chain" else None, "sigTs": ev.get("ts"), "dexPx": None, "pxSrc": px_src,
+        info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "walletSrc": self.wallet(), "sigPx": dex_px if px_src == "chain" else None, "sigTs": ev.get("ts"), "dexPx": None, "pxSrc": px_src,
                 "poolKind": (cp or {}).get("kind"), "pool": (cp or {}).get("pool"), "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
                 "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
@@ -650,6 +729,9 @@ class CopyQ:
     # ------------------------------------------------------------- sell
     def open_row(self, mint):
         """This wallet's own open copy of the coin (DECISION 178: a wallet's sells only exit coins that wallet bought)."""
+        if self.fixed:                                    # DECISION 183: keyed to the wallet that bought it
+            return self.c.db.one("SELECT * FROM gmgn_orders WHERE mint=? AND a_kind='cpy' AND status IN ('submitting','pending','open','exiting') "
+                                 "AND COALESCE(f_info,'') LIKE ? ORDER BY id DESC LIMIT 1", (mint, '%"walletSrc": "' + self.fixed + '"%'))
         neg = "" if self.slot == 2 else "NOT "
         return self.c.db.one("SELECT * FROM gmgn_orders WHERE mint=? AND a_kind='cpy' AND status IN ('submitting','pending','open','exiting') "
                              f"AND {neg}COALESCE(f_info,'') LIKE '%\"walletSlot\": 2%' ORDER BY id DESC LIMIT 1", (mint,))
@@ -702,9 +784,14 @@ class CopyQ:
     async def loop(self):
         """Starts the detection tasks; then the daily-loss alert and heartbeat."""
         self.q = asyncio.Queue()
+        if self.fixed and self.slot != 1:
+            return await self.loop_listed()
         if self.slot == 2:
             return await self.loop2()
-        tasks = [asyncio.ensure_future(x()) for x in (self.ws_loop, self.poll_loop, self.worker, self.track_loop)]
+        ws = self.hub_ws_loop if self.fixed else self.ws_loop
+        if self.fixed:
+            self._log("list mode: watching", len(self.hub or [self]), "wallets:", " ".join(q.wallet() for q in (self.hub or [self])))
+        tasks = [asyncio.ensure_future(x()) for x in (ws, self.poll_loop, self.worker, self.track_loop)]
         try:
             while True:
                 try:
@@ -719,6 +806,25 @@ class CopyQ:
                     raise
                 except Exception as e:
                     self.c.error("copy_a7nq", "loop", str(e)[:160])
+                await asyncio.sleep(30)
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def loop_listed(self):
+        """DECISION 183: a listed wallet other than slot 1: poll + worker here, websocket via slot 1's hub; kill / caps / tracker run in slot 1."""
+        tasks = [asyncio.ensure_future(x()) for x in (self.poll_loop, self.worker)]
+        self._log("listed wallet detection started", self.slot, self.wallet()[:8])
+        try:
+            while True:
+                try:
+                    self.c.hb(self.name, f"{'LIVE' if self.live() else 'off'} {self.label()} ws={self.ws_state} poll={int(time.time() - self.last_poll)}s "
+                                         f"seen={self.counts['seen']} buys={self.counts['buys']} bought={self.counts['bought']} "
+                                         f"skipped={self.counts['skipped']} sold={self.counts['sold']}")
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.c.error(self.name, "loop", str(e)[:160])
                 await asyncio.sleep(30)
         finally:
             for t in tasks:
@@ -768,6 +874,9 @@ def ensure_cols(db):
 
 
 def wallets_info(c) -> list:
+    wl = wallet_list(c.s)
+    if wl:                                                # DECISION 183
+        return [{"slot": i + 1, "label": "Copy " + w[:4], "wallet": w, "on": True} for i, w in enumerate(wl)]
     out = []
     for slot, key in ((1, "cpy.wallet"), (2, "cpy.wallet2")):
         w = str(c.s[key] or "").strip()

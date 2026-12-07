@@ -2381,3 +2381,21 @@ cpy.wallet2_on is hot-loaded, but cpy.wallet2 is protected and not hot-loaded (t
 Deploy: backups `/root/desk_pre_d180_20261205_165057.db` and `/root/code_pre_d180_20261205_165057.tgz` (git archive of HEAD). Restarted 4:50:58 PM CT when idle (frozen bags #465/466/468/469/471/478 and #503–#506, open Young Coin #514, and open Wide Dip #522 Memestonk, left untouched; nothing pending/exiting/buying/selling; 3+ min after D179 at 2:29:02 PM CT).
 
 Verified: copy_w2 "wallet 2 detection started ENGkTtUa" at 4:51:00 PM CT and websockets connected to that wallet on api.mainnet-beta.solana.com and solana-rpc.publicnode.com; copy_a7nq "ws connected A7NPQHU5" on the same RPCs at 4:51:00–4:51:01 PM CT.
+
+## DECISION 181 — Copy all-time loss cap off, copy re-enabled (owner t1007s3877, 2026-12-07)
+
+The all-time copy cap ($100) tripped at 8:36 AM CT and turned copy off; the owner meant to keep only the daily cap. cpy.max_total_loss_usd 100 -> 0 (off) and cpy.enabled -> True, force=True, source "owner-chat t1007s3877". The $75 daily cap (cpy.max_loss_usd, resets 8 AM CT) is unchanged. Restarted 8:39 AM CT. Backup `/root/desk_pre_d181_20261207_083902.db`.
+
+## DECISION 182 — GMGN SOL fee reserve 0.005 -> 0.02 SOL (owner t1012u, 2026-12-07)
+
+#558 3hwCMy got stuck in exiting because the wallet had no SOL left for fees. gmgn.sol_reserve 0.005 -> 0.02 SOL, force=True, source "owner-chat t1012u", about 9:14 AM CT. Hot-loaded, so no restart.
+
+## DECISION 183 — Copy follows a list of 7 wallets via cpy.wallets (owner t1020u, 2026-12-07)
+
+The owner replaced A7NPQ (slot 1) and ENGkTt… (slot 2) with 7 wallets: AqD21n96vWj6AY3yJHzXnaohoi1FyyKkcWVYwBTSwndM, 4fZFcK8ms3bFMpo1ACzEUz8bH741fQW4zhAMGd5yZMHu, 7mZzd7cC4YEz4dsTMAmAsx5LuJ3giN4ywxytxN1b1t8o, BUNCsjq3mTPho1cnBqsz8F3tZNRewhJft5oD38m1rsEP, BNnN2MqfWLvgThYBsv6v8JQaYZXYKYahC5YCy27Ct1cX, Gmjvdkz2C5oMnYVEQFefnnFavEy9Ae7TrLyR5nq3LXyK, 6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ.
+
+New protected setting cpy.wallets (comma-separated, read once at startup, so changing it needs a restart). When it is non-empty it replaces cpy.wallet / cpy.wallet2 / cpy.wallet2_on, which are left as they were and are ignored. main.py builds one CopyQ per listed wallet: slots 1–7, jobs copy_a7nq (slot 1) and copy_w2…copy_w7, labels "Copy AqD2", "Copy 4fZF", "Copy 7mZz", "Copy BUNC", "Copy BNnN", "Copy Gmjv", "Copy 6WoM". Each buy records f_info walletSrc (the full address), and a wallet's mirror sell only exits rows with its own walletSrc. gmgn_trader routes pre_submit by walletSlot through ctx.copy_by_slot. All caps are unchanged and shared: $50 tickets, max_open 5, $75 daily cap, all-time cap off, 5% guard, min_usd / min_sol, stop / max hold / mirror.
+
+Pacing: there is ONE websocket per RPC (desk.rpc_url + publicnode), and slot 1 runs it as a hub carrying 7 logsSubscribe calls. That is the same number of connections as the old single wallet and fewer than the old two. Each wallet polls getSignaturesForAddress every cpy.poll_s × 7/2 = 10.5 s, with starts staggered 1.5 s apart, so the total stays at the old 2 polls per 3 s (about 0.67 RPC/s). GMGN is only called on a buy, through the existing rate gate, so its request pattern is unchanged.
+
+When this went in, no copy positions were open and no orders were in flight. Backups `/root/desk_pre_d183_20261207_163650.db` and `/root/code_pre_d183_20261207_163650.tgz` (excluding .secrets/.local). Restarted 4:37:26 PM CT. Verified: "ws hub connected 7 wallets" on both RPCs, "ws connected" per wallet, poll baselines for all 7, no tracebacks.

@@ -1504,7 +1504,7 @@ class GmgnTrader:
         # desk.min_roundtrip_pct of the buy-in, or if the quote is unknown (fail closed). Not the GMGN rate gate.
         rt_min = _bg.min_roundtrip_pct(self.s)
         # DECISION 173: Copy's target-exited / price-over-his check runs at the same time as the Jupiter sell-back quote.
-        pre_task = asyncio.ensure_future((getattr(c, "copy_w2", None) if (info or {}).get("walletSlot") == 2 else c.copy_a7nq).pre_submit(mint, info)) if I.key == "cpy" else None
+        pre_task = asyncio.ensure_future(((getattr(c, "copy_by_slot", None) or {}).get((info or {}).get("walletSlot")) or (getattr(c, "copy_w2", None) if (info or {}).get("walletSlot") == 2 else c.copy_a7nq)).pre_submit(mint, info)) if I.key == "cpy" else None
         if rt_min > 0:
             rt = await _bg.roundtrip(mint, lamports, rt_min, _bg.roundtrip_timeout_s(self.s))
             _bg.remember(mint, rt)

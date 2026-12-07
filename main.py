@@ -121,6 +121,17 @@ class Desk:
         self.ctx.copy_a7nq = self.copy_a7nq
         self.copy_w2 = CopyQ(self.ctx, log_files=log_files, slot=2)   # DECISION 178 (owner t993u): second copied wallet; shares a_kind 'cpy' caps
         self.ctx.copy_w2 = self.copy_w2
+        import copy_a7nq as _cq                                    # DECISION 183 (owner t1020u): cpy.wallets list replaces slots 1/2
+        _wl = _cq.wallet_list(self.ctx.s)
+        self.copy_list = []
+        if _wl:
+            self.copy_list = [CopyQ(self.ctx, log_files=log_files, slot=i + 1, wallet=w, n=len(_wl)) for i, w in enumerate(_wl)]
+            for q in self.copy_list[1:]:
+                q.hub = False
+            self.copy_list[0].hub = self.copy_list
+            self.copy_a7nq = self.ctx.copy_a7nq = self.copy_list[0]
+            self.copy_w2 = self.ctx.copy_w2 = self.copy_list[1] if len(self.copy_list) > 1 else self.copy_list[0]
+            self.ctx.copy_by_slot = {q.slot: q for q in self.copy_list}
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')
         self.quick_flip = QuickFlip(self.ctx, log_files=log_files)
         from overrides import Overrides
@@ -475,6 +486,10 @@ class Desk:
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
                 "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop,
                 "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop, "copy_a7nq": self.copy_a7nq.loop, "copy_w2": self.copy_w2.loop}
+        if self.copy_list:                                         # DECISION 183: one job per listed wallet (slot 1 keeps the job name copy_a7nq)
+            jobs.pop("copy_w2", None)
+            for q in self.copy_list:
+                jobs[q.name] = q.loop
         if self.ctx.gmgn:
             jobs["gmgn"] = self.gmgn.loop
             jobs["gmgn_surge"] = self.gmgn.surge_loop

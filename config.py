@@ -727,6 +727,8 @@ SPECS += [
     # Shipped OFF: cpy.wallet2_on false until the owner turns it on (picked up live, no restart).
     _s("cpy.wallet2", "6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ", kind="str", aliases=("cpy wallet2", "cpy wallet 2")),
     _s("cpy.wallet2_on", False, aliases=("cpy wallet2 on", "copy 6wom enabled", "cpy 6wom")),
+    # DECISION 183 (owner t1020u): follow a LIST of wallets (comma separated). Non-empty = replaces cpy.wallet / cpy.wallet2 (read at start: restart).
+    _s("cpy.wallets", "", kind="str", aliases=("cpy wallets", "copy wallets")),
     _s("cpy.pct", 1.0, 0.01, 100, aliases=("cpy pct",), fmt="{v:g}%"),
     _s("cpy.min_usd", 3.0, 1, 1000, aliases=("cpy min",), fmt="${v:,.2f}"),
     _s("cpy.max_usd", 8.0, 1, 1000, aliases=("cpy max",), fmt="${v:,.2f}"),
