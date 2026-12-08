@@ -2473,3 +2473,13 @@ Deploy: backups /root/desk_pre_d188_20261207_224603.db and /root/code_pre_d188_2
 - Open positions at the switch: no copy position was open or in flight (only frozen bags #465, 466, 468, 469, 471, 478, #503-#506, #514 open, untouched).
 - Unchanged: 5 live wallets AqD2, BNnN, 7mZz, 5Cvq, DDW7; min_usd 50, max_open 5, $75 total, $50 per wallet, 5% guard.
 - Test: tests/test_copy_d190.py. Backups: /root/desk_pre_d190_20261208_084220.db, /root/code_pre_d190_20261208_084220.tgz. Restarted 8:47:32 AM CT (previous restart 5:15:56 AM).
+
+## DECISION 191 - 57CL added to the copy list as a live wallet (owner t1056u, 2026-12-08)
+
+- Owner: "Put that new wallet live" (t1056u, 10:20 AM CT), referring to the provisional pick of the v5 longer-hold wallet search, 57CLUhRaKwFDma8u3h7NRyZXwTzqyTbJSgUPrDzwev1d (partial backtest: 24 copied of 37, win 62.5%, net +$24.9, ex-best +$15.0, median hold 120 min = our max-hold cap; found and tested in the same ~24 h window, so in-sample).
+- Change: protected setting cpy.wallets (force=True, source owner-chat t1056u) read first, then 57CLUhR appended. Now 7 watched: AqD2, BNnN, 7mZz, 5Evb, 5Cvq, DDW7, 57CL. cpy.paper_wallets untouched = 5Evb only, so 6 live + 5Evb on paper.
+- No code change. Label derived by the code: "Copy 57CL" (Copy + first 4 chars). Mirror sell: the new watcher is a list-mode instance (fixed = full address), and open_row only matches rows whose f_info walletSrc is that address. The $50 per-wallet pause (D186) keys on the same full source wallet, so 57CL gets its own pause.
+- Caps unchanged: cpy.min_usd 50, cpy.max_open 5 (shared), cpy.max_loss_usd 75, cpy.max_loss_per_wallet_usd 50, 5% guard.
+- Before the restart: copy #593 (DDW7) was bought 10:23 AM CT and its mirror sell was exiting until about 10:30 AM CT; waited for it to close. Then only the frozen bags #465/466/468/469/471/478, #503-#506 and #514 open, untouched.
+- Backups: /root/desk_pre_d191_20261208_102150.db, /root/code_pre_d191_20261208_102150.tgz (excluding .secrets/.local).
+- Restarted 10:31:11 AM CT (previous restart 8:47:32 AM). Verified: log "list mode: watching 7 wallets" and "ws hub connected 7 wallets" on both RPCs; copy_w7 "listed wallet detection started 7 57CLUhRa", heartbeat "LIVE Copy 57CL". wallets_info: 6 live (AqD2, BNnN, 7mZz, 5Cvq, DDW7, 57CL) + Copy 5Evb (paper). No errors or tracebacks since the restart.
