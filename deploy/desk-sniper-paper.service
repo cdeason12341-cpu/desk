@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk PAPER-ONLY pump.fun sniper (DECISION 196: no orders, no wallet, no GMGN, no push; PumpPortal create feed + batched public-RPC curve reads; writes sniper_paper.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/sniper_paper.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=20
+Nice=10
+CPUQuota=10%
+MemoryMax=100M
+StandardOutput=append:/opt/desk/logs/sniper_paper.log
+StandardError=append:/opt/desk/logs/sniper_paper.log
+
+[Install]
+WantedBy=multi-user.target
