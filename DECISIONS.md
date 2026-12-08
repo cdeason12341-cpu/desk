@@ -2445,3 +2445,12 @@ From the guard audit (/workspace/desk-audits/guard_skips/REPORT.md): his own buy
 Tests: tests/test_copy_d186.py (7 new: setting default and protection, per-wallet net loss counting, paused wallet skips quietly while another wallet buys, one alert per night with headline and details, curve post price from the TradeEvent, vault post price, guard with post-buy price / fallback / insane post price and both values logged). With test_copy_a7nq.py and test_copy_notifications.py: 51 passed; test_settings_sync and test_copy_trade 33 passed.
 
 Deploy: backups `/root/desk_pre_d186_20261207_203331.db` and `/root/code_pre_d186_20261207_203331.tgz` (excluding .secrets/.local). No copy order in flight; frozen bags #465/466/468/469/471/478, #503-#506 and #514 untouched. Restarted 8:35:06 PM CT (7+ min after the 8:27 PM restart).
+
+## DECISION 188 — D4HZ removed from the copy list; 6 wallets (owner t1046u, 2026-12-07)
+
+- Owner: "Yeah remove it and find me another wallet to replace it" (t1046u), after the 7-day v2 backtest showed D4HZgnoPHNfYyLEUz4UGkwkW7bfTo7C4qNf9TmKAwjUa at 17 copied trades, 0% wins, about -$292 (other copiers sell in the same slot and crash the price).
+- Change: protected setting cpy.wallets (force=True, source owner-chat t1046u) is now AqD2, BNnN, 7mZz, 5Evb, 5Cvq, DDW7 (6 wallets, full addresses in the setting). Nothing else changed: cpy.min_usd 50, cpy.max_open 5, cpy.max_loss_usd 75, cpy.max_loss_per_wallet_usd 50, 5% guard.
+- No code change. A D4HZ position, if one were open, would keep its stop / max-hold exits in strat_f; its mirror sell would be lost since the watcher is gone. There was none open: the only open copy position was #567 (5Evb), whose source is still listed.
+- Replacement: candidates are being screened read-only; nothing is added until the owner approves a pick.
+
+Deploy: backups /root/desk_pre_d188_20261207_224603.db and /root/code_pre_d188_20261207_224603.tgz (excluding .secrets/.local). No copy order in flight; frozen bags #465/466/468/469/471/478, #503-#506 and #514 untouched. Restarted 10:46:37 PM CT (2h+ after the 8:35 PM restart). Verified: 6 watchers, no D4HZ, no tracebacks.
