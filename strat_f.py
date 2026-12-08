@@ -529,6 +529,21 @@ def exits_text(s) -> str:
             f"max hold {float(s['f.max_hold_min']):g} min")
 
 
+CPY_RESET_SINCE, CPY_RESET_NIGHT = "cpy_kill_reset_since", "cpy_kill_reset_night"
+
+
+def cpy_reset_since(c) -> float:
+    """DECISION 189 (owner t1049u): a tonight-only reset of the copy daily loss counter. Meta cpy_kill_reset_since (unix ts) counts
+    only while cpy_kill_reset_night is the current 8 AM CT night; at the next 8 AM reset the normal daily kill starts fresh.
+    Trade rows and the cap cpy.max_loss_usd are not touched."""
+    try:
+        if c.db.meta(CPY_RESET_NIGHT) != c.night:
+            return 0.0
+        return float(c.db.meta(CPY_RESET_SINCE) or 0)
+    except Exception:
+        return 0.0
+
+
 # ---------------- daily kill (8 AM-8 AM CT, the desk night)
 def limit(s) -> float:
     try:
@@ -551,6 +566,8 @@ def counted(c, inst=None) -> dict:
     I = inst_of(inst)
     r = c.db.one("SELECT started_at FROM nights WHERE id=?", (c.night,))
     since = float((r or {}).get("started_at") or 0)
+    if I.key == "cpy":                                   # DECISION 189 (owner t1049u): tonight-only owner reset of the copy daily kill
+        since = max(since, cpy_reset_since(c))
     rows = c.db.rows(f"SELECT pnl_usd FROM gmgn_orders WHERE {I.kill_sql} AND night=? AND closed_at>=?", (c.night, since))
     return {"net": round(sum(float(x["pnl_usd"] or 0) for x in rows), 2), "closed": len(rows), "since": since}
 

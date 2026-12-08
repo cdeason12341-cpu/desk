@@ -2454,3 +2454,12 @@ Deploy: backups `/root/desk_pre_d186_20261207_203331.db` and `/root/code_pre_d18
 - Replacement: candidates are being screened read-only; nothing is added until the owner approves a pick.
 
 Deploy: backups /root/desk_pre_d188_20261207_224603.db and /root/code_pre_d188_20261207_224603.tgz (excluding .secrets/.local). No copy order in flight; frozen bags #465/466/468/469/471/478, #503-#506 and #514 untouched. Restarted 10:46:37 PM CT (2h+ after the 8:35 PM restart). Verified: 6 watchers, no D4HZ, no tracebacks.
+
+
+## DECISION 189 — Copy daily loss limit reset for tonight (owner t1049u, 2026-12-08)
+
+- Owner: "Reset the daily limit on copy" (t1049u, 5:04 AM CT). Authorizes clearing today's tripped copy daily loss limit so copy buys resume; cap values unchanged.
+- What tripped: the copy daily loss kill (cpy.max_loss_usd $75) tripped at 3:15:41 AM CT with realized net -$92.75 over 30 closed copy trades since 8 AM CT Dec 7. Copy buys were skipped with "Copy A7NPQ is off for the day ... (resets 8 AM CT)" (latest 5:01 AM CT). The per-wallet $50 pause (D186) did not trip (worst source wallet today: DDW7 -$30.81, 5Evb -$29.84). The all-time total cap is off (cpy.max_total_loss_usd 0).
+- Why a baseline is needed: the trip is stored in meta cpy_kill_tripped, but buy_block and kill_check also recompute the net from closed copy rows since the 8 AM CT night start, so clearing the flag alone would re-trip at once.
+- Change: strat_f.counted() for the copy instance only uses max(night start, meta cpy_kill_reset_since) when meta cpy_kill_reset_night equals the current night. The reset therefore expires by itself at the next 8 AM CT reset, and the normal $75 daily kill starts fresh. No trade rows edited; cpy.max_loss_usd stays $75; cpy.max_loss_per_wallet_usd stays $50.
+- Test: tests/test_copy_d189.py (reset unblocks, a later -$80 re-arms the $75 limit, reset ignored next night).
