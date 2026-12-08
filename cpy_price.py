@@ -28,6 +28,11 @@ CURVE_ACCT_FEE = 1.00775  # DECISION 179: fraction of trade SOL that stays on th
 def trade_sol_tok(t, mint, wallet=None):
     """(sol_lamports, tok_raw) from a pump.fun TradeEvent log for this mint, else None.
     Prefers the copied wallet's own buy when the tx has several events."""
+    pick = _pick_event(t, mint, wallet)
+    return (pick[0], pick[1]) if pick else None
+
+
+def _pick_event(t, mint, wallet=None):
     found = []
     for line in (t.get("meta") or {}).get("logMessages") or []:
         if not line.startswith("Program data: "):
@@ -43,7 +48,10 @@ def trade_sol_tok(t, mint, wallet=None):
         sol, tok = struct.unpack_from("<QQ", b, 40)
         is_buy = bool(b[56])
         user = b58encode(b[57:89]) if len(b) >= 89 else None
-        found.append((sol, tok, is_buy, user))
+        vs = vt = None
+        if len(b) >= 113:                                  # DECISION 187: TradeEvent also carries the curve's virtual reserves AFTER this trade
+            vs, vt = struct.unpack_from("<QQ", b, 97)
+        found.append((sol, tok, is_buy, user, vs, vt))
     if not found:
         return None
     if wallet:
@@ -51,8 +59,31 @@ def trade_sol_tok(t, mint, wallet=None):
         if own:
             found = own
     buys = [e for e in found if e[2] and e[0] > 0 and e[1] > 0]
-    pick = buys[-1] if buys else next((e for e in reversed(found) if e[0] > 0 and e[1] > 0), None)
-    return (pick[0], pick[1]) if pick else None
+    return buys[-1] if buys else next((e for e in reversed(found) if e[0] > 0 and e[1] > 0), None)
+
+
+def post_buy_quote_price(t, spec, datas, p_now, mint, dec, wallet=None):
+    """DECISION 187 (owner t1043u): quote-asset price of the pool right AFTER the copied wallet's own trade in tx t (SOL or USD per whole
+    token), i.e. without his own price impact. Curve: the TradeEvent's virtual reserves. Vault pools (PumpSwap / Raydium): the current price
+    scaled by (post-tx vault ratio / current vault ratio). None when it cannot be read: the caller keeps the average-fill guard."""
+    try:
+        if spec["kind"] == "pump_curve":
+            ev = _pick_event(t, mint, wallet)
+            if not ev or not ev[4] or not ev[5]:
+                return None
+            return (ev[4] / 1e9) / (ev[5] / 10 ** dec)
+        if spec["kind"] in pp.VAULT_KINDS:
+            keys, m = _keys(t), t["meta"]
+            post_t = m.get("postTokenBalances") or []
+            ra_p, rb_p = _bal(post_t, keys.index(spec["vault_a"])), _bal(post_t, keys.index(spec["vault_b"]))
+            ra_n, rb_n = pp.token_amount(datas[1]), pp.token_amount(datas[2])
+            if not (ra_p > 0 and rb_p > 0 and ra_n and rb_n and ra_n > 0 and rb_n > 0 and p_now and p_now > 0):
+                return None
+            f = (rb_p / ra_p) / (rb_n / ra_n)
+            return p_now * (f if spec["a_is_mint"] else 1.0 / f)
+    except Exception:
+        return None
+    return None
 
 
 
@@ -188,8 +219,9 @@ async def read(net, t, mint, dec, wallet, sol_usd):
             if not px:
                 continue
             ex = exec_price(t, spec, mint, dec, wallet)
+            post_q = post_buy_quote_price(t, spec, datas, p_q, mint, dec, wallet)
             liq, mc = _liq_mc(spec, datas, mint, px, sol_usd)
-            return {"px": px, "px_sol": p_q if spec["quote"] == WSOL else None, "his_px": _usd(spec, ex, sol_usd) if ex else None,
+            return {"px": px, "px_sol": p_q if spec["quote"] == WSOL else None, "his_px": _usd(spec, ex, sol_usd) if ex else None, "post_px": _usd(spec, post_q, sol_usd) if post_q else None,
                     "liq": liq, "mc": mc, "kind": spec["kind"], "pool": addr, "spec": spec}
     except Exception:
         return None

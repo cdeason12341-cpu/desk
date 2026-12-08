@@ -37,7 +37,7 @@ PUSH_KIND = "strat_cpy"
 LAM = 1e9
 PAIR_TRIES, PAIR_GAP_S = 3, 0.35   # DECISION 173: tighter Dex retries (was 1.0s)
 TX_TRIES, TX_GAP_S = 12, 0.20  # DECISION 173: tighter getTransaction retries (was 0.5s)
-QUIET = ("already open", "already held", "positions already open", "budget", "keeping $", "night ticket", "night spend",
+QUIET = ("paused: daily loss", "already open", "already held", "positions already open", "budget", "keeping $", "night ticket", "night spend",
          "blocked by desk list", "share has", "not LIVE", "daily loss limit", "off for the day", "already traded by")
 SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REAL, side TEXT, mint TEXT, name TEXT, sig TEXT, slot INTEGER,
   block_ts REAL, detect_ts REAL, read_ts REAL, submit_ts REAL, land_ts REAL, land_slot INTEGER, via TEXT, action TEXT, reason TEXT,
@@ -59,6 +59,15 @@ def num(v):
         return v if v == v else None
     except (TypeError, ValueError):
         return None
+
+
+def wallet_loss_today(c, wallet) -> float:
+    """DECISION 186: net realized PnL of this source wallet's copy rows (f_info walletSrc = the full address) closed in the current 8 AM CT night."""
+    r = c.db.one("SELECT started_at FROM nights WHERE id=?", (c.night,))
+    since = float((r or {}).get("started_at") or 0)
+    row = c.db.one("SELECT COALESCE(SUM(pnl_usd),0) p FROM gmgn_orders WHERE a_kind='cpy' AND mode='LIVE' AND status='closed' AND closed_at>=? "
+                   "AND COALESCE(f_info,'') LIKE ?", (since, '%"walletSrc": "' + str(wallet) + '"%'))
+    return round(float((row or {}).get("p") or 0), 2)
 
 
 def wallet_label(slot, wallet) -> str:
@@ -483,6 +492,9 @@ class CopyQ:
 
         if not self.active():
             return await skip(f"{self.label()} is off or not LIVE")
+        why = self.wallet_pause_why()                                 # DECISION 186: this wallet hit its daily loss limit
+        if why:
+            return await skip(why)
         if g is None:
             return await skip("no GMGN client")
         why = None
@@ -523,7 +535,7 @@ class CopyQ:
             return await skip("pool liquidity $0 (pool drained)", px=dex_px, mc=mc, liq=dex_liq, nm=name, ticket=ticket)
         info = {"src": "copy_a7nq", "walletSlot": self.slot, "walletLabel": self.label(), "walletSrc": self.wallet(), "sigPx": dex_px if px_src == "chain" else None, "sigTs": ev.get("ts"), "dexPx": None, "pxSrc": px_src,
                 "poolKind": (cp or {}).get("kind"), "pool": (cp or {}).get("pool"), "dexLiq": dex_liq, "mc": mc, "ticketUsd": ticket,
-                "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
+                "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostPx": (cp or {}).get("post_px"), "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
                 "t": {"detect": ev["detect"], "read": ev["read"], "act": time.time()}}
         self.inflight.add(mint)
@@ -645,10 +657,24 @@ class CopyQ:
                 return "no wallet buy price (cannot check the price guard): skipped"
             if not mine:
                 return "no price from the on-chain pool or Jupiter (cannot check the price guard): skipped"
-            above = 100 * (mine / his - 1)
+            # DECISION 187 (owner t1043u): measure against the pool price right AFTER his buy (no own price impact) when we have a sane one;
+            # otherwise his average fill, as before. The limit is unchanged. Both numbers are logged and stored on every decision.
+            post = num(info.get("hisPostPx"))
+            use_post = bool(post and 0.99 * his <= post <= 1.5 * his)
+            above_fill = 100 * (mine / his - 1)
+            above_post = 100 * (mine / post - 1) if use_post else None
+            above = above_post if use_post else above_fill
             info["aboveHisPct"] = round(above, 2)
-            if above > lim + 1e-9:
-                return f"price {above:.1f}% above the wallet's own buy price (limit {lim:g}%): skipped"
+            info["aboveFillPct"] = round(above_fill, 2)
+            info["abovePostPct"] = None if above_post is None else round(above_post, 2)
+            info["guardRef"] = "post-buy" if use_post else "fill"
+            skip_it = above > lim + 1e-9
+            self._log("guard", mint[:8], f"his_fill={his:.6g}", f"post_buy={'%.6g' % post if post else 'n/a'}", f"ours={mine:.6g}",
+                      f"above_fill={above_fill:+.2f}%", f"above_post={'n/a' if above_post is None else '%+.2f%%' % above_post}",
+                      f"ref={info['guardRef']}", f"limit={lim:g}%", "SKIP" if skip_it else "pass")
+            if skip_it:
+                tail = f" (vs the pool price right after his buy; vs his average fill {above_fill:+.1f}%)" if use_post else ""
+                return f"price {above:.1f}% above the wallet's own buy price (limit {lim:g}%): skipped{tail}"
         return None
 
     # ------------------------------------------------------------- missed-copy tracker (t945u)
@@ -713,6 +739,39 @@ class CopyQ:
             pass
         for r in rows:
             self.c.db.x("UPDATE cpy_missed SET exit_ts=?, exit_px=? WHERE id=?", (time.time(), v, r["id"]))
+
+    # ------------------------------------------------------------- per-wallet daily loss pause (DECISION 186, owner t1042u)
+    def wallet_loss_today(self, wallet=None) -> float:
+        """Net realized copy PnL (USD) of rows bought from this source wallet and closed since the current 8 AM CT night began."""
+        return wallet_loss_today(self.c, wallet or self.wallet())
+
+    def wallet_pause_why(self) -> str | None:
+        """None, or why this wallet's NEW buys are paused until 8 AM CT. Open rows are not affected (stop / max hold / mirror run elsewhere)."""
+        try:
+            lim = float(self.c.s["cpy.max_loss_per_wallet_usd"] or 0)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if lim <= 0 or not self.wallet():
+            return None
+        net = self.wallet_loss_today()
+        if net <= -lim + 1e-9:
+            return f"{self.label()} paused: daily loss limit hit (${net:+,.2f} today, limit -${lim:,.0f}, resumes 8 AM CT)"
+        return None
+
+    async def wallet_pause_check(self):
+        """Once per wallet per night, when the limit is first reached: one alert (push, Telegram backup)."""
+        why = self.wallet_pause_why()
+        if not why:
+            return
+        key = f"cpy_wpause_{self.c.night}_{self.wallet()[:8]}"
+        if self.c.db.meta(key):
+            return
+        self.c.db.set_meta(key, time.time())
+        net, lim = self.wallet_loss_today(), float(self.c.s["cpy.max_loss_per_wallet_usd"] or 0)
+        self._log("wallet daily loss pause", self.label(), f"net={net:+.2f}", f"limit=-{lim:g}")
+        await self.c.notifier.push(f"{self.label()} paused: daily loss limit hit\nLost ${-net:,.2f} today from this wallet's copies (limit ${lim:,.0f}).\n"
+                                   "No new buys from this wallet until 8 AM CT. Its open positions still exit through stop, max hold and mirror sell; "
+                                   "other wallets keep trading.", None, kind=PUSH_KIND)
 
     # ------------------------------------------------------------- total loss cap (t945u)
     async def total_cap_check(self):
@@ -797,6 +856,7 @@ class CopyQ:
                 try:
                     await _f.kill_check(self.c, push=lambda t: self.c.notifier.push(t, None, kind=PUSH_KIND), inst=I)
                     await self.total_cap_check()
+                    await self.wallet_pause_check()
                     ts = timing_stats(self.c.db)
                     self.c.hb(self.name, f"{'LIVE' if self.live() else 'off'} ws={self.ws_state} poll={int(time.time() - self.last_poll)}s "
                                          f"seen={self.counts['seen']} buys={self.counts['buys']} bought={self.counts['bought']} "
@@ -818,6 +878,7 @@ class CopyQ:
         try:
             while True:
                 try:
+                    await self.wallet_pause_check()
                     self.c.hb(self.name, f"{'LIVE' if self.live() else 'off'} {self.label()} ws={self.ws_state} poll={int(time.time() - self.last_poll)}s "
                                          f"seen={self.counts['seen']} buys={self.counts['buys']} bought={self.counts['bought']} "
                                          f"skipped={self.counts['skipped']} sold={self.counts['sold']}")

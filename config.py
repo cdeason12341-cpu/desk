@@ -737,6 +737,7 @@ SPECS += [
     _s("cpy.mirror_min_frac", 0.05, 0, 1, aliases=("cpy mirror min",), fmt="{v:g}"),
     _s("cpy.max_above_his_pct", 5.0, 0, 100, aliases=("cpy max above his", "cpy price guard"), fmt="{v:g}%"),   # t945u: skip if our fill would be > 5% over HIS buy price; 0 = off
     _s("cpy.max_total_loss_usd", 25.0, 0, 100000, aliases=("cpy total loss", "cpy max total loss"), fmt="${v:,.2f}"),   # t945u: all-time realized loss cap, auto-disables; 0 = off
+    _s("cpy.max_loss_per_wallet_usd", 50.0, 0, 100000, aliases=("cpy wallet loss", "cpy max loss per wallet"), fmt="${v:,.2f}"),   # DECISION 186 (owner t1042u): one source wallet's realized net loss since 8 AM CT pauses ITS new buys; 0 = off
     _s("cpy.exit_check", True, aliases=("cpy exit check", "cpy target exit check")),                         # t945u: skip a buy if the target already sold (fully or partly)
 ]
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170: every Copy A7NPQ setting is a money setting
