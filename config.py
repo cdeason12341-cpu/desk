@@ -729,6 +729,8 @@ SPECS += [
     _s("cpy.wallet2_on", False, aliases=("cpy wallet2 on", "copy 6wom enabled", "cpy 6wom")),
     # DECISION 183 (owner t1020u): follow a LIST of wallets (comma separated). Non-empty = replaces cpy.wallet / cpy.wallet2 (read at start: restart).
     _s("cpy.wallets", "", kind="str", aliases=("cpy wallets", "copy wallets")),
+    # DECISION 190 (owner t1054u): wallets on this list are still watched but their buys are SIMULATED (cpy_missed 'paper' rows), never ordered. Hot-loaded.
+    _s("cpy.paper_wallets", "", kind="str", aliases=("cpy paper wallets", "copy paper wallets")),
     _s("cpy.pct", 1.0, 0.01, 100, aliases=("cpy pct",), fmt="{v:g}%"),
     _s("cpy.min_usd", 3.0, 1, 1000, aliases=("cpy min",), fmt="${v:,.2f}"),
     _s("cpy.max_usd", 8.0, 1, 1000, aliases=("cpy max",), fmt="${v:,.2f}"),
@@ -741,7 +743,7 @@ SPECS += [
     _s("cpy.exit_check", True, aliases=("cpy exit check", "cpy target exit check")),                         # t945u: skip a buy if the target already sold (fully or partly)
 ]
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170: every Copy A7NPQ setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on"}              # DECISION 170: 'copy.enabled' off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on", "cpy.paper_wallets"}              # DECISION 170: 'copy.enabled' off switch picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings

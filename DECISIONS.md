@@ -2463,3 +2463,13 @@ Deploy: backups /root/desk_pre_d188_20261207_224603.db and /root/code_pre_d188_2
 - Why a baseline is needed: the trip is stored in meta cpy_kill_tripped, but buy_block and kill_check also recompute the net from closed copy rows since the 8 AM CT night start, so clearing the flag alone would re-trip at once.
 - Change: strat_f.counted() for the copy instance only uses max(night start, meta cpy_kill_reset_since) when meta cpy_kill_reset_night equals the current night. The reset therefore expires by itself at the next 8 AM CT reset, and the normal $75 daily kill starts fresh. No trade rows edited; cpy.max_loss_usd stays $75; cpy.max_loss_per_wallet_usd stays $50.
 - Test: tests/test_copy_d189.py (reset unblocks, a later -$80 re-arms the $75 limit, reset ignored next night).
+
+
+## DECISION 190 - 5Evb moved from live to paper (owner t1054u, t1055u, 2026-12-08)
+
+- Owner: "5evb is taking most of our losses pause it and put it on paper" (t1054u) and "All the others stay live" (t1055u). Authorizes stopping LIVE copy buys for 5Evb9RZ...kcXcz and simulating them instead.
+- Mechanism: new protected, hot-loaded setting cpy.paper_wallets (comma list; set to the 5Evb address with source owner-chat t1054u). The wallet stays in cpy.wallets, so it keeps its watcher, and mirror sell, stop and max-hold exits for any live position remain available. Its buys now run the same gates (target-exited check, 5% price guard vs the post-buy pool price) and sizing through pre_submit, then are recorded, never ordered, in cpy_missed rows whose reason starts "paper" (new column cpy_missed.wallet). Paper exits follow the live ones: his sell, -40% after 60 s, or 120 min max hold, using the same cost model as the missed tracker.
+- Isolation: no gmgn_orders row, no f_buy, no push (log + strat_cpy_signals action "paper" with label "Copy 5Evb (paper)"). Paper rows are not counted by the $75 daily kill, the $50 per-wallet pause (live rows only; a paper wallet is never paused or alerted), max_open, or live profit. missed_summary excludes paper rows; scorecard has a new "paper" block (paper_summary).
+- Open positions at the switch: no copy position was open or in flight (only frozen bags #465, 466, 468, 469, 471, 478, #503-#506, #514 open, untouched).
+- Unchanged: 5 live wallets AqD2, BNnN, 7mZz, 5Cvq, DDW7; min_usd 50, max_open 5, $75 total, $50 per wallet, 5% guard.
+- Test: tests/test_copy_d190.py. Backups: /root/desk_pre_d190_20261208_084220.db, /root/code_pre_d190_20261208_084220.tgz. Restarted 8:47:32 AM CT (previous restart 5:15:56 AM).

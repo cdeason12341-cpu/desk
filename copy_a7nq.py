@@ -45,8 +45,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REA
 CREATE INDEX IF NOT EXISTS cpy_timing_ts ON cpy_timing(ts);
 CREATE TABLE IF NOT EXISTS cpy_missed(id INTEGER PRIMARY KEY, ts REAL, mint TEXT, name TEXT, reason TEXT, his_px REAL, entry_ref REAL,
   ticket_usd REAL, status TEXT, last_ts REAL, max_px REAL, min_px REAL, last_px REAL, exit_ts REAL, exit_px REAL, mirror_pct REAL,
-  mirror_usd REAL, done_ts REAL);
+  mirror_usd REAL, done_ts REAL, wallet TEXT);
 CREATE INDEX IF NOT EXISTS cpy_missed_mint ON cpy_missed(mint, status);"""
+PAPER_MAX_HOLD_S = 7200.0            # DECISION 190: a paper copy exits like a live one: his sell, -40% after 60 s, or 120 min
 TRACK_S = 3600.0                     # t945u: each missed / skipped copy is followed for 60 min
 SAMPLE_S = 30.0
 FIXED_USD_SOL = 0.00203928 + 2 * 0.001205   # rent + two swaps' fixed fees (strict-backtest cost model)
@@ -85,6 +86,26 @@ def wallet_list(s) -> list:
     return out
 
 
+def paper_list(s) -> list:
+    """DECISION 190 (owner t1054u): cpy.paper_wallets, comma / space separated. A wallet on it is watched but its buys are only SIMULATED."""
+    raw = str(s["cpy.paper_wallets"] or "").replace("[", " ").replace("]", " ").replace('"', " ").replace(",", " ")
+    return [w for w in raw.split() if 32 <= len(w) <= 44]
+
+
+def paper_summary(db, wallet=None) -> dict:
+    """Paper copies (cpy_missed rows whose reason starts 'paper'): count, closed count, simulated net USD, wins. Never touches gmgn_orders."""
+    try:
+        q = "SELECT * FROM cpy_missed WHERE reason LIKE 'paper%'" + (" AND wallet=?" if wallet else "") + " ORDER BY id DESC LIMIT 500"
+        rows = db.rows(q, (wallet,) if wallet else ())
+    except Exception:
+        return {"count": 0, "open": 0, "closed": 0, "netUsd": None, "wins": 0, "recent": []}
+    done = [r for r in rows if r["status"] == "done" and r["mirror_usd"] is not None]
+    return {"count": len(rows), "open": sum(1 for r in rows if r["status"] == "tracking"), "closed": len(done),
+            "netUsd": round(sum(r["mirror_usd"] for r in done), 2) if done else None, "wins": sum(1 for r in done if r["mirror_usd"] > 0),
+            "recent": [{"ts": iso(r["ts"]), "name": r["name"], "status": r["status"], "pct": None if r["mirror_pct"] is None else round(r["mirror_pct"], 1),
+                        "usd": None if r["mirror_usd"] is None else round(r["mirror_usd"], 2)} for r in rows[:10]]}
+
+
 def fmt_push(kind, name, detail, label=None):
     return f"{label or LABEL}: {kind} {name}\n{detail}"
 
@@ -119,7 +140,7 @@ def timing_stats(db) -> dict:
 
 def missed_summary(db) -> dict:
     try:
-        rows = db.rows("SELECT * FROM cpy_missed ORDER BY id DESC LIMIT 500")
+        rows = db.rows("SELECT * FROM cpy_missed WHERE reason NOT LIKE 'paper%' ORDER BY id DESC LIMIT 500")
     except Exception:
         return {"count": 0, "recent": []}
     done = [r for r in rows if r["status"] == "done"]
@@ -190,6 +211,16 @@ class CopyQ:
         if self.fixed:
             return "Copy " + self.fixed[:4]
         return wallet_label(self.slot, self.wallet())
+
+    def is_paper(self) -> bool:
+        """DECISION 190 (owner t1054u): this wallet is on cpy.paper_wallets: watched, buys simulated, never an order."""
+        try:
+            return bool(self.wallet()) and self.wallet() in paper_list(self.c.s)
+        except Exception:
+            return False
+
+    def paper_label(self) -> str:
+        return self.label() + " (paper)"
 
     def active(self) -> bool:
         """Slot 1 follows cpy.enabled / LIVE; slot 2 additionally needs cpy.wallet2_on (shipped OFF)."""
@@ -482,23 +513,32 @@ class CopyQ:
             pass
         ev["his_px"] = his_px
 
+        paper = self.is_paper()
+
         async def skip(why, oid=None, px=None, mc=None, liq=None, info=None, nm=None, ticket=None):
             self.counts["skipped"] += 1
+            if paper:                                              # DECISION 190: a paper wallet never pushes, never counts as a live skip
+                why = f"{self.paper_label()}: {why}"
+                self.sig_row(ev, nm or name, "passed", why, px, mc, liq, oid, info)
+                self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
+                return
             self.sig_row(ev, nm or name, "passed", why, px, mc, liq, oid, info)
             self.timing(ev, "buy", nm or name, "skipped", why, oid, ticket=ticket)
             self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
             if not any(k in why for k in QUIET):
                 await self.push(fmt_push("skipped", nm or name, why + " · not copied", self.label()), mint)
 
-        if not self.active():
+        if not paper and not self.active():
             return await skip(f"{self.label()} is off or not LIVE")
-        why = self.wallet_pause_why()                                 # DECISION 186: this wallet hit its daily loss limit
+        why = None if paper else self.wallet_pause_why()              # DECISION 186: this wallet hit its daily loss limit (paper: never)
         if why:
             return await skip(why)
         if g is None:
             return await skip("no GMGN client")
         why = None
         try:
+            if paper:
+                raise RuntimeError("paper: no live-hold check")
             from agents.gmgn_trader import mint_held_live
             why = mint_held_live(c.db, mint)
             why = f"already held by {why}" if why else None
@@ -538,6 +578,8 @@ class CopyQ:
                 "hisSol": round(ev["sol"] / LAM, 4), "hisUsd": round(his_usd, 2), "hisPx": his_px, "hisPostPx": (cp or {}).get("post_px"), "hisPostTok": ev.get("post_tok"), "hisDec": ev.get("dec"), "hisSig": ev["sig"], "hisSlot": ev.get("slot"),
                 "hisBlockTs": ev.get("ts"), "via": ev.get("via"), "lagS": round(ev["detect"] - float(ev.get("ts") or ev["detect"]), 2),
                 "t": {"detect": ev["detect"], "read": ev["read"], "act": time.time()}}
+        if paper:                                                      # DECISION 190: same guard, ticket and price; recorded, never ordered
+            return await self.paper_buy(ev, name, mint, info, dex_px, mc, dex_liq, ticket, skip)
         self.inflight.add(mint)
         _tok = _f.CPY_WALLET_LABEL.set(self.label())                  # DECISION 178: the buy's pushes / refusals name this wallet
         try:
@@ -678,12 +720,29 @@ class CopyQ:
         return None
 
     # ------------------------------------------------------------- missed-copy tracker (t945u)
+    async def paper_buy(self, ev, name, mint, info, dex_px, mc, dex_liq, ticket, skip):
+        """DECISION 190: the live buy's gates (target-exited check, price guard) run unchanged through pre_submit; a pass becomes a PAPER entry
+        in cpy_missed (reason 'paper: ...'), priced at our expected fill. No order, no push, no live cap or live profit figure is touched."""
+        try:
+            why = await self.pre_submit(mint, info)
+        finally:
+            self.specs.pop(mint, None)
+        if why:
+            return await skip(why, None, dex_px, mc, dex_liq, info, name, ticket)
+        entry = num(info.get("preBuyPx")) or num(dex_px) or num(ev.get("his_px"))
+        if not entry:
+            return await skip("no entry price", None, dex_px, mc, dex_liq, info, name, ticket)
+        self.counts["bought"] += 1
+        self.sig_row(ev, name, "paper", f"{self.paper_label()}: simulated buy ${ticket:g} at {entry:.6g} (guard {info.get('aboveHisPct')}% above his price)",
+                     entry, mc, dex_liq, None, info)
+        self.track_missed(ev, name, f"paper: {self.paper_label()} simulated buy", entry, ticket)
+
     def track_missed(self, ev, name, why, entry_ref, ticket):
         try:
-            self.c.db.x("INSERT INTO cpy_missed(ts,mint,name,reason,his_px,entry_ref,ticket_usd,status,last_ts,max_px,min_px,last_px) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.c.db.x("INSERT INTO cpy_missed(ts,mint,name,reason,his_px,entry_ref,ticket_usd,status,last_ts,max_px,min_px,last_px,wallet) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (time.time(), ev["mint"], name, (why or "")[:200], ev.get("his_px"), entry_ref, ticket, "tracking", time.time(),
-                         entry_ref, entry_ref, entry_ref))
+                         entry_ref, entry_ref, entry_ref, self.wallet()))
         except Exception as e:
             self.c.error("copy_a7nq", "missed", repr(e)[:160])
 
@@ -706,7 +765,15 @@ class CopyQ:
                         px[m] = v
                 for r in rows:
                     v = px.get(r["mint"])
-                    done = now - r["ts"] >= TRACK_S
+                    paper_row = str(r["reason"] or "").startswith("paper")
+                    done = now - r["ts"] >= (PAPER_MAX_HOLD_S if paper_row else TRACK_S)
+                    if paper_row and not done:                           # DECISION 190: the live exits: his sell (mirror), -40% after 60 s, 120 min max hold
+                        r1 = self.c.db.one("SELECT entry_ref, exit_ts FROM cpy_missed WHERE id=?", (r["id"],))
+                        if r1 and r1["exit_ts"]:
+                            done = True
+                        elif v and r1 and r1["entry_ref"] and now - r["ts"] >= 60 and v <= 0.6 * r1["entry_ref"]:
+                            self.c.db.x("UPDATE cpy_missed SET exit_ts=?, exit_px=? WHERE id=?", (now, v, r["id"]))
+                            done = True
                     if v:
                         self.c.db.x("UPDATE cpy_missed SET last_ts=?, last_px=?, max_px=MAX(COALESCE(max_px,?),?), min_px=MIN(COALESCE(min_px,?),?) WHERE id=?",
                                     (now, v, v, v, v, v, r["id"]))
@@ -727,7 +794,7 @@ class CopyQ:
 
     async def missed_exit(self, ev):
         """His sell of a coin we missed: note the price at that moment (what mirroring his exit would have sold at)."""
-        rows = self.c.db.rows("SELECT id FROM cpy_missed WHERE mint=? AND status='tracking' AND exit_ts IS NULL", (ev["mint"],))
+        rows = self.c.db.rows("SELECT id FROM cpy_missed WHERE mint=? AND status='tracking' AND exit_ts IS NULL AND (wallet IS NULL OR wallet=?)", (ev["mint"], self.wallet()))
         if not rows:
             return
         v = None
@@ -760,7 +827,7 @@ class CopyQ:
 
     async def wallet_pause_check(self):
         """Once per wallet per night, when the limit is first reached: one alert (push, Telegram backup)."""
-        why = self.wallet_pause_why()
+        why = None if self.is_paper() else self.wallet_pause_why()
         if not why:
             return
         key = f"cpy_wpause_{self.c.night}_{self.wallet()[:8]}"
@@ -932,12 +999,19 @@ def ensure_cols(db):
             db.c.execute("ALTER TABLE cpy_timing ADD COLUMN wallet TEXT")
     except Exception:
         pass
+    try:                                                  # DECISION 190: cpy_missed.wallet (paper rows say which wallet)
+        cols = [r[1] for r in db.c.execute("PRAGMA table_info(cpy_missed)").fetchall()]
+        if "wallet" not in cols:
+            db.c.execute("ALTER TABLE cpy_missed ADD COLUMN wallet TEXT")
+    except Exception:
+        pass
 
 
 def wallets_info(c) -> list:
     wl = wallet_list(c.s)
     if wl:                                                # DECISION 183
-        return [{"slot": i + 1, "label": "Copy " + w[:4], "wallet": w, "on": True} for i, w in enumerate(wl)]
+        pw = paper_list(c.s)
+        return [{"slot": i + 1, "label": "Copy " + w[:4] + (" (paper)" if w in pw else ""), "wallet": w, "on": True, "paper": w in pw} for i, w in enumerate(wl)]
     out = []
     for slot, key in ((1, "cpy.wallet"), (2, "cpy.wallet2")):
         w = str(c.s[key] or "").strip()
@@ -984,7 +1058,7 @@ def scorecard(c, limit_n=30) -> dict:
                         f"backstops −{float(s['f.stop_pct']):g}% after {int(float(s['f.stop_confirm_s']))}s, GMGN −{float(s['f.backstop_pct']):g}% floor, "
                         f"{float(s['f.max_hold_min']):g} min max hold. Same safety checks as live Young Coin."),
               "skips": [{"ts": iso(r["ts"]), "mint": r["mint"], "name": r["name"], "action": r["action"], "reason": r["reason"]} for r in sk],
-              "timing": timing_stats(c.db), "missed": missed_summary(c.db),
+              "timing": timing_stats(c.db), "missed": missed_summary(c.db), "paper": paper_summary(c.db),
               "totalLoss": {"limitUsd": float(c.s["cpy.max_total_loss_usd"] or 0), "netUsd": _f.cpy_total(c),
                             "tripped": bool(_f.cpy_total_block(c))}, "maxAbovePct": float(c.s["cpy.max_above_his_pct"] or 0),
               "recentTiming": [{"ts": iso(r["ts"]), "side": r["side"], "name": r["name"], "action": r["action"], "via": r["via"],
