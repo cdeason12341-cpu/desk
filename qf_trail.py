@@ -13,7 +13,10 @@ def trail_cfg(s, o=None) -> tuple[float, float]:
     try:
         arm, tr = float(s["f.trail_arm_pct"]), float(s["f.trail_pct"])
     except (KeyError, TypeError, ValueError):
-        return 0.0, 0.0
+        try:                                   # DECISION 192: Copy reads cpy.tp_pct (arm) and cpy.tp_trail_pct (the 'f.tp_trail_pct' twin)
+            arm, tr = float(s["f.tp_pct"]), float(s["f.tp_trail_pct"])
+        except (KeyError, TypeError, ValueError):
+            return 0.0, 0.0
     if arm <= 0 or tr <= 0:
         return 0.0, 0.0
     if o is not None and "sell_frozen" in (o.get("repair") or ""):

@@ -105,7 +105,7 @@ YC = Inst("yc", "Young Coin", "strat_yc", "yc", "strat_yc", "yc", "young_coin_li
 YCA = Inst("yca", "YC Aggressive", "strat_yca", "yca", "strat_yca", "yca", "yc_aggressive_live", "strat_yca", "YCA",
            {"tp": "yca tp", "stop": "yca stop", "maxhold": "yca max hold"})    # DECISION 167: YC Aggressive LIVE (entries from yc_aggressive_live.py)
 CPY = Inst("cpy", "Copy A7NPQ", "strat_cpy", "cpy", "strat_cpy", "cpy", "copy_a7nq", "strat_cpy", "CPY",
-           {"tp": "cpy tp", "stop": "cpy stop", "maxhold": "cpy max hold"})   # DECISION 170: live copy of wallet A7NPQ (entries/sells from copy_a7nq.py)
+           {"tp": "cpy tp", "stop": "cpy stop", "maxhold": "cpy max hold", "trail": "cpy tp_trail"})   # DECISION 170 / 192: live copy of wallet A7NPQ (entries/sells from copy_a7nq.py)
 INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA, "cpy": CPY}
 A_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")         # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
@@ -113,7 +113,7 @@ EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max
                   "qf trail": "trailing take-profit",
                   "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
                   "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time",   # DECISION 167
-                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
+                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit"})   # DECISION 170
 
 
 CPY_WALLET_LABEL = contextvars.ContextVar("cpy_wallet_label", default=None)   # DECISION 178: 'Copy 6WoM' while that wallet's buy is being made
@@ -517,7 +517,7 @@ def conditions(s, lamports) -> list[dict]:
 
 
 def exits_text(s) -> str:
-    if no_tp(s):
+    if no_tp(s) and trail_cfg(s)[0] <= 0:
         return (f"sells when the copied wallet sells · stop -{float(s['f.stop_pct']):g}% after {int(float(s['f.stop_confirm_s']))}s below · "
                 f"GMGN backstop -{float(s['f.backstop_pct']):g}% · max hold {float(s['f.max_hold_min']):g} min")
     arm, tr = trail_cfg(s)

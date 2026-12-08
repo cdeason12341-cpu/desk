@@ -825,13 +825,13 @@ EXIT_LABEL.update({"f tp": "take profit (desk backup)", "f stop": "Wide Dip stop
 EXIT_LABEL.setdefault("server-side take profit", "take profit (GMGN)")
 F_EXIT_LABEL = {"server-side stop": "GMGN backstop", "server-side exit": "GMGN exit"}
 F_REASONS = ("f tp", "f stop", "f max hold", "hd tp", "hd stop", "hd max hold", "qf tp", "qf stop", "qf max hold", "qf drain", "qf trail",
-             "yc tp", "yc stop", "yc max hold", "yca tp", "yca stop", "yca max hold", "cpy tp", "cpy stop", "cpy max hold", "cpy mirror")
+             "yc tp", "yc stop", "yc max hold", "yca tp", "yca stop", "yca max hold", "cpy tp", "cpy stop", "cpy max hold", "cpy mirror", "cpy tp_trail")
 EXIT_LABEL.update({"hd tp": "take profit (desk backup)", "hd stop": "Hot Dip stop", "hd max hold": "max hold time"})   # DECISION 129
 EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip stop", "qf max hold": "time exit",
                    "qf drain": "pool draining", "qf trail": "trailing take-profit"})   # DECISION 138 / 139 / 152
 EXIT_LABEL.update({"yc tp": "take profit (desk backup)", "yc stop": "Young Coin stop", "yc max hold": "max hold time"})   # DECISION 156
 EXIT_LABEL.update({"yca tp": "take profit (desk backup)", "yca stop": "YC Aggressive stop", "yca max hold": "max hold time"})   # DECISION 167
-EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "copy stop", "cpy max hold": "max hold time", "cpy mirror": "he sold"})   # DECISION 170
+EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "copy stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit"})   # DECISION 170 / 192
 F_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")              # DECISION 129 / 156: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
 
@@ -870,7 +870,10 @@ def f_label(text, kind, inst=None, label=None):
     _lab = label or I.label
     if core.startswith(_lab + ": "):                      # DECISION 185: "Copy 5Evb: Copy 5Evb: sold ..." -> "Copy 5Evb: sold ..."
         core = core[len(_lab) + 2:]
-    first = f"{_lab}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
+    if core.startswith(_lab + " sold: "):                  # DECISION 192: 'Copy 57CL sold: trailing take profit' is already a full headline
+        first = core
+    else:
+        first = f"{_lab}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
     return first + ("\n" + rest if rest else ""), (kind if kind not in ("gmgn",) else I.kind)
 
 
@@ -3655,7 +3658,7 @@ class GmgnTrader:
                 import strat_f as _sf
                 st = self._f_state.setdefault(o["id"], {})
                 import qf_guard as _qg
-                t_arm, t_pct = _sf.trail_cfg(_sf.sv(s, o), o) if o.get("a_kind") == "qf" else (0.0, 0.0)
+                t_arm, t_pct = _sf.trail_cfg(_sf.sv(s, o), o) if o.get("a_kind") in ("qf", "cpy") else (0.0, 0.0)   # DECISION 192: Copy too
                 if t_arm > 0:
                     # DECISION 152: the trailing take-profit's peak comes from live pool / websocket prices only (never DexScreener / quote)
                     st["live"] = _qg.live_src(src)
@@ -3676,7 +3679,11 @@ class GmgnTrader:
                 was_armed = bool(st.get("armed"))
                 r = _sf.exit_check(_sf.sv(s, o), o, price, now, st)
                 if t_arm > 0 and st.get("armed") and not was_armed:
-                    await self._qf_trail_armed(o, price, t_arm, t_pct)
+                    if o.get("a_kind") == "qf":
+                        await self._qf_trail_armed(o, price, t_arm, t_pct)
+                    else:                                    # DECISION 192: Copy logs the arming, no push
+                        self._log("LIVE", o["mint"], "cpy tp trail armed", f"#{o['id']}", f"{100 * (price / o['entry_price'] - 1):+.1f}%",
+                                  f"arm=+{t_arm:g}% trail={t_pct:g}%")
                 if o.get("a_kind") == "qf":                  # DECISION 139 (owner t768s2681): rug protection
                     if r == "tp" and not _qg.tp_allowed(src):
                         st["tp_seen"] = None                 # a stale DexScreener / quote price is not a take-profit
@@ -4253,7 +4260,17 @@ class GmgnTrader:
                     self._log("LIVE", o["mint"], "qf close info", str(e)[:120])
             if o.get("a_kind") in F_KINDS:
                 held = ((r["sell_ts"] or now) - float(o.get("filled_at") or o["ts"])) / 60
-                await self.push(f"{f_row_label(o)}: sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
+                if o.get("a_kind") == "cpy" and reason == "cpy tp_trail":   # DECISION 192 (owner t1058u)
+                    try:
+                        _pk = (float(self.c.db.one("SELECT peak FROM gmgn_orders WHERE id=?", (o["id"],))["peak"] or 0) / float(o["entry_price"]) - 1) * 100
+                    except Exception:
+                        _pk = None
+                    _head = (f"{f_row_label(o)} sold: trailing take profit\n{o['name']} · peak {_pk:+.1f}% · exit {r['pct']:+.1f}% · "
+                             f"{sign}${abs(r['pnl_usd']):,.2f} · LIVE\n" if _pk is not None else
+                             f"{f_row_label(o)} sold: trailing take profit\n{o['name']} · exit {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n")
+                else:
+                    _head = f"{f_row_label(o)}: sold {o['name']} {r['pct']:+.1f}% · {sign}${abs(r['pnl_usd']):,.2f} · LIVE\n"
+                await self.push(_head +
                                 f"Exit: {F_EXIT_LABEL.get(reason) or EXIT_LABEL.get(reason, reason)} · held {held:.0f} min\n"
                                 f"On-chain: {r['sol_in']:.4f} SOL in → {r['sol_out']:.4f} SOL out, fees included", kind=f_inst(o).kind, mint=o["mint"])
                 self._log("LIVE", o["mint"], "closed", reason, r["sell_tx"], f"sol_in={r['sol_in']:.9f}", f"sol_out={r['sol_out']:.9f}")

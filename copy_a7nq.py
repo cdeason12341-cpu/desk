@@ -19,7 +19,7 @@ coin across strategies, 24h re-buy block, blocked pools/creators, GMGN rate gate
 at detection, Jupiter sell-back check, caps incl. cpy.max_open 5 and the cpy.dip_reserve_usd $100 reserve, daily loss kill cpy.max_loss_usd).
 Sell: his sell of >= cpy.mirror_min_frac (5%) of a coin we hold = full exit (a $3-$8 ticket can't be sold in proportional pieces
 economically: fixed fees per swap > the saving), via GmgnTrader.desk_sell(reason 'cpy mirror'). A sell that arrives while our buy is still
-in flight exits as soon as the buy fills. Backstops (strat_f.exit_check): -40% after 60 s, GMGN -60% floor, 120 min max hold; no take-profit.
+in flight exits as soon as the buy fills. Backstops (strat_f.exit_check): -40% after 60 s, GMGN -60% floor, 120 min max hold; trailing take-profit (D192: arms at cpy.tp_pct, sells cpy.tp_trail_pct under the peak; off when either is 0).
 Timing (owner t940u): every copied or skipped trade logs tx block time/slot -> detection -> tx read -> order submit -> our tx landing
 (cpy_timing table); median / p90 are in the app section. Never signs anything itself; never FOMO.
 """
@@ -84,6 +84,23 @@ def wallet_list(s) -> list:
         if 32 <= len(w) <= 44 and w not in out:
             out.append(w)
     return out
+
+
+def tp_trail_hit(s, entry, prev_peak, price) -> bool:
+    """DECISION 192 (owner t1058u): the copy trailing take-profit, for paper copies (live exits use strat_f.exit_check + qf_trail).
+    Armed once an EARLIER sample reached +cpy.tp_pct over the entry (the arming sample never sells). Then sell when price falls
+    cpy.tp_trail_pct under the running peak, never below the arm level. cpy.tp_pct or cpy.tp_trail_pct 0 = off."""
+    try:
+        arm, tr = float(s["cpy.tp_pct"] or 0), float(s["cpy.tp_trail_pct"] or 0)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if arm <= 0 or tr <= 0 or not entry or not price:
+        return False
+    arm_px = entry * (1 + arm / 100.0)
+    pk = max(prev_peak or 0.0, price)
+    if (prev_peak or 0.0) < arm_px * (1 - 1e-12):
+        return False
+    return price <= max(arm_px, pk * (1 - tr / 100.0))
 
 
 def paper_list(s) -> list:
@@ -768,10 +785,13 @@ class CopyQ:
                     paper_row = str(r["reason"] or "").startswith("paper")
                     done = now - r["ts"] >= (PAPER_MAX_HOLD_S if paper_row else TRACK_S)
                     if paper_row and not done:                           # DECISION 190: the live exits: his sell (mirror), -40% after 60 s, 120 min max hold
-                        r1 = self.c.db.one("SELECT entry_ref, exit_ts FROM cpy_missed WHERE id=?", (r["id"],))
+                        r1 = self.c.db.one("SELECT entry_ref, exit_ts, max_px FROM cpy_missed WHERE id=?", (r["id"],))
                         if r1 and r1["exit_ts"]:
                             done = True
                         elif v and r1 and r1["entry_ref"] and now - r["ts"] >= 60 and v <= 0.6 * r1["entry_ref"]:
+                            self.c.db.x("UPDATE cpy_missed SET exit_ts=?, exit_px=? WHERE id=?", (now, v, r["id"]))
+                            done = True
+                        elif v and r1 and r1["entry_ref"] and tp_trail_hit(self.c.s, r1["entry_ref"], r1.get("max_px"), v):   # DECISION 192
                             self.c.db.x("UPDATE cpy_missed SET exit_ts=?, exit_px=? WHERE id=?", (now, v, r["id"]))
                             done = True
                     if v:

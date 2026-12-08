@@ -722,6 +722,9 @@ for _fs in [x for x in SPECS if x.key.startswith("f.")]:
 SPECS += [
     _s("cpy.dip_reserve_usd", 100.0, 0, 100000, aliases=("cpy dip reserve",), fmt="${v:,.2f}"),   # free wallet kept for Hot / Wide Dip, same $100 as Young Coin
     _s("cpy.no_tp", True, aliases=("cpy no tp",)),
+    # DECISION 192 (owner t1057u / t1058u / t1059u): copy TRAILING take-profit. cpy.tp_pct = ARM level (+% over our entry cost basis),
+    # cpy.tp_trail_pct = sell when the live price falls this % under the running peak, never under the arm level. Either 0 = off.
+    _s("cpy.tp_trail_pct", 0.0, 0, 100, aliases=("cpy tp trail", "cpy trail", "copy trailing take profit"), fmt="{v:g}%"),
     _s("cpy.wallet", "A7NPQHU5fUhBmXjgr2worNKhnbnjekwhFFxzUVb9vANf", kind="str", aliases=("cpy wallet",)),
     # DECISION 178 (owner t993u): a second copied wallet, same f_buy path / a_kind 'cpy' (so max_open, daily and total loss caps are SHARED).
     # Shipped OFF: cpy.wallet2_on false until the owner turns it on (picked up live, no restart).
@@ -743,7 +746,7 @@ SPECS += [
     _s("cpy.exit_check", True, aliases=("cpy exit check", "cpy target exit check")),                         # t945u: skip a buy if the target already sold (fully or partly)
 ]
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170: every Copy A7NPQ setting is a money setting
-HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on", "cpy.paper_wallets"}              # DECISION 170: 'copy.enabled' off switch picked up live
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on", "cpy.paper_wallets", "cpy.tp_pct", "cpy.tp_trail_pct"}   # DECISION 192: copy trailing TP picked up live              # DECISION 170: 'copy.enabled' off switch picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
