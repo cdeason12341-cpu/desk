@@ -2399,3 +2399,17 @@ New protected setting cpy.wallets (comma-separated, read once at startup, so cha
 Pacing: there is ONE websocket per RPC (desk.rpc_url + publicnode), and slot 1 runs it as a hub carrying 7 logsSubscribe calls. That is the same number of connections as the old single wallet and fewer than the old two. Each wallet polls getSignaturesForAddress every cpy.poll_s × 7/2 = 10.5 s, with starts staggered 1.5 s apart, so the total stays at the old 2 polls per 3 s (about 0.67 RPC/s). GMGN is only called on a buy, through the existing rate gate, so its request pattern is unchanged.
 
 When this went in, no copy positions were open and no orders were in flight. Backups `/root/desk_pre_d183_20261207_163650.db` and `/root/code_pre_d183_20261207_163650.tgz` (excluding .secrets/.local). Restarted 4:37:26 PM CT. Verified: "ws hub connected 7 wallets" on both RPCs, "ws connected" per wallet, poll baselines for all 7, no tracebacks.
+
+## DECISION 184 — Copy list: BUNC and 4fZF removed, 5Cvq and 5Evb added (owners t1030u, t1032u, 2026-12-07)
+
+Owner t1030u: "Ok let's get rid of bunc then and also 4fzf". Before that change was made, the owner updated it (t1032u) to replace the two removed wallets with two new ones. So only ONE restart was done, with the final 7-wallet list. The 5-wallet list was never applied.
+
+cpy.wallets, set with force=True, source "owner-chat t1032u":
+- Removed: BUNCsjq3mTPho1cnBqsz8F3tZNRewhJft5oD38m1rsEP and 4fZFcK8ms3bFMpo1ACzEUz8bH741fQW4zhAMGd5yZMHu
+- Final list, in order: AqD21n96vWj6AY3yJHzXnaohoi1FyyKkcWVYwBTSwndM, 7mZzd7cC4YEz4dsTMAmAsx5LuJ3giN4ywxytxN1b1t8o, BNnN2MqfWLvgThYBsv6v8JQaYZXYKYahC5YCy27Ct1cX, Gmjvdkz2C5oMnYVEQFefnnFavEy9Ae7TrLyR5nq3LXyK, 6WoMtMsBNppeSo9xBz6k7XiETEmyyLoPMF5sZDr36ruJ, 5CvqNuxcMx1XRfqRzhCyavq1yxXCESy9xF6AaSuen5vw, 5Evb9RZjVL8gRHshFbAgLnXcpv8PWiZG7CoXzzKkcXcz
+
+No code change. All other settings are unchanged: $50 tickets, max_open 5, $75 daily cap, all-time cap off, 5% guard, stop / max hold / mirror. cpy.wallet / cpy.wallet2 are still ignored in list mode.
+
+Before the restart, no copy positions were open and no orders were in flight. The only open rows were the frozen bags #465/466/468/469/471/478, the YCA bags #503-#506 and YC #514, all left untouched. Mirror sells are keyed to each order's f_info walletSrc, so a removed wallet's sells no longer arrive. The stop and max-hold exits run in strat_f by a_kind "cpy", not per watched wallet, so any later position from a removed wallet would still be exited by its stop and max hold.
+
+Backups: `/root/desk_pre_d184_20261207_192549.db` and `/root/code_pre_d184_20261207_192549.tgz` (excluding .secrets/.local). Restarted 7:25:54 PM CT. Verified: "list mode: watching 7 wallets" lists exactly the final 7, and "ws hub connected 7 wallets" on both RPCs. Heartbeats copy_a7nq (Copy AqD2), copy_w2 Copy 7mZz, copy_w3 Copy BNnN, copy_w4 Copy Gmjv, copy_w5 Copy 6WoM, copy_w6 Copy 5Cvq and copy_w7 Copy 5Evb are all LIVE. Two websocket reconnects (handshake timeout, keepalive timeout) recovered within seconds, the same pattern as before the change. No tracebacks.
