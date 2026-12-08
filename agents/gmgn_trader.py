@@ -867,7 +867,10 @@ def f_label(text, kind, inst=None, label=None):
         if core.startswith(a):
             core = b + core[len(a):]
             break
-    first = f"{label or I.label}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
+    _lab = label or I.label
+    if core.startswith(_lab + ": "):                      # DECISION 185: "Copy 5Evb: Copy 5Evb: sold ..." -> "Copy 5Evb: sold ..."
+        core = core[len(_lab) + 2:]
+    first = f"{_lab}: {'ALERT ' if alert else ''}{core}" + ("" if core.endswith(" · LIVE") else " · LIVE")
     return first + ("\n" + rest if rest else ""), (kind if kind not in ("gmgn",) else I.kind)
 
 
@@ -4177,25 +4180,45 @@ class GmgnTrader:
                     return "manual"
         return None
 
+    def _cc_note(self, o, why):
+        """DECISION 185: log (at most every 5 min per order) why a LIVE row is not being closed from the chain. Log only."""
+        try:
+            seen = self.__dict__.setdefault("_cc_seen", {})
+            now = time.time()
+            if now - seen.get(o["id"], 0) >= 300:
+                seen[o["id"]] = now
+                self._log("LIVE", o["mint"], "close check", f"#{o['id']} {o['status']}", why)
+        except Exception:
+            pass
+
     async def check_closed(self, o, now) -> bool:
         """True when this tick handled the order as sold (closed, or 'sold, confirming result').
         Closed ONLY when the on-chain balance is ~0 AND the sell tx(s) are found in the wallet's signatures."""
         buy = await self.buy_delta(o)
         if not buy:
+            self._cc_note(o, "buy tx not readable")      # DECISION 185: say why an exiting row is not closing
             return False                                 # buy not visible on chain: never infer a close
         if o.get("entry_src") != "chain":
             e = chain.result(buy, [], o["sol_usd"])["entry_price"]
             self._upd(o["id"], entry_price=e, entry_src="chain")
             o = {**o, "entry_price": e, "entry_src": "chain"}
         bal = await chain.token_balance(self.c.net, MAIN_WALLET, o["mint"])
+        for _try in range(2):                            # DECISION 185: one RPC 429 / timeout must not leave a sold row stuck in exiting
+            if bal is not None:
+                break
+            await asyncio.sleep(1.5)
+            bal = await chain.token_balance(self.c.net, MAIN_WALLET, o["mint"])
         dust = max(1, buy["tok"] // DUST_DIV)
         if bal is None or bal > dust:
+            self._cc_note(o, f"token balance {bal} (dust {dust})")
             return False
         try:
             sells = await chain.wallet_sells(self.c.net, MAIN_WALLET, o["mint"], buy["ts"], skip=set(self._buy_sigs(o)), cache=self._txc)
         except Exception as e:
             self._log("LIVE", o["mint"], "wallet sigs", str(e)[:160]); sells = []
         sold = -sum(x["tok"] for x in sells)
+        if not (sells and sold >= (buy["tok"] - bal) * 0.99):
+            self._cc_note(o, f"balance empty but sell tx not matched: {len(sells)} sells, sold {sold} of {buy['tok']}")
         if sells and sold >= (buy["tok"] - bal) * 0.99:
             r = chain.result(buy, sells, o["sol_usd"])
             gfired = (not o["exit_reason"] and o.get("gstop_id") and not o.get("sell_order_id")
