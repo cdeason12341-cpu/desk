@@ -132,6 +132,13 @@ class Desk:
             self.copy_a7nq = self.ctx.copy_a7nq = self.copy_list[0]
             self.copy_w2 = self.ctx.copy_w2 = self.copy_list[1] if len(self.copy_list) > 1 else self.copy_list[0]
             self.ctx.copy_by_slot = {q.slot: q for q in self.copy_list}
+        self.momentum_live = None
+        try:                                                       # DECISION 198: Momentum A / B LIVE (f_buy path, a_kind 'mom'); signals from momentum_v1.db
+            from momentum_live import MomentumLive
+            self.momentum_live = MomentumLive(self.ctx, log_files=log_files)
+            self.ctx.momentum_live = self.momentum_live
+        except Exception as e:
+            self.ctx.error("main", "momentum_live", repr(e)[:200])
         from quick_flip import QuickFlip                           # Quick Flip, DECISION 138: LIVE through the f_buy path (a_kind 'qf')
         self.quick_flip = QuickFlip(self.ctx, log_files=log_files)
         from overrides import Overrides
@@ -486,6 +493,8 @@ class Desk:
                 "strat_a_s1": self.strat_a_s1.loop, "strat_f": self.strat_f.loop, "hot_dip": self.strat_hd.loop,
                 "ws_bars": self.wsbars.loop, "young_coin": self.young_coin.loop, "quick_flip": self.quick_flip.loop,
                 "yc_variants": self.yc_variants.loop, "yc_aggressive_live": self.yc_aggressive_live.loop, "copy_a7nq": self.copy_a7nq.loop, "copy_w2": self.copy_w2.loop}
+        if self.momentum_live is not None:                         # DECISION 198
+            jobs["momentum_live"] = self.momentum_live.loop
         if self.copy_list:                                         # DECISION 183: one job per listed wallet (slot 1 keeps the job name copy_a7nq)
             jobs.pop("copy_w2", None)
             for q in self.copy_list:

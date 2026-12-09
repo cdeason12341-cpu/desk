@@ -289,10 +289,11 @@
     hide("paper", y.liveBook);
     hide("yca", y.ycaBook);
     hide("cpy", y.cpyBook);
+    hide("mom", y.momBook);                      // DECISION 198
   }
-  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca" };
+  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca", momentum: "mom" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1, mom: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -420,6 +421,7 @@
       }); }   // DECISION 129: Hot Dip in Strat A's tab slot
     { const y = F("ypc.json") || {}, L = y.liveBook || {}; document.querySelectorAll(".tabs a[data-tab=paper] .tabbadge").forEach(el => { const t = L.live ? "LIVE" : L.enabled ? (L.mode || "PAPER") : (y.off ? "OFF" : "PAPER"); el.textContent = t; el.classList.toggle("off", !L.live && !!y.off); }); }   // DECISION 137 / 156: LIVE when the Young Coin live book is on
     { const B = (F("ypc.json") || {}).ycaBook || {}; document.querySelectorAll(".tabs a[data-tab=yca] .tabbadge").forEach(el => { el.textContent = B.live ? "LIVE" : B.enabled ? (B.mode || "PAPER") : "OFF"; el.classList.toggle("off", !B.live); }); const C = (F("ypc.json") || {}).cpyBook || {}; document.querySelectorAll(".tabs a[data-tab=cpy] .tabbadge").forEach(el => { el.textContent = C.live ? "LIVE" : C.enabled ? (C.mode || "PAPER") : "OFF"; el.classList.toggle("off", !C.live); }); }   // DECISION 167: YC Aggressive LIVE badge
+    { const M = (F("ypc.json") || {}).momBook || {}; document.querySelectorAll(".tabs a[data-tab=mom] .tabbadge").forEach(el => { el.textContent = M.status === "armed" ? "LIVE" : M.status === "paused (loss cap)" ? "PAUSED" : "OFF"; el.classList.toggle("off", M.status !== "armed"); }); }   // DECISION 198
     hideIdleTabs();   // DECISION 176
     { const a2 = F("strat_a2.json"); document.querySelectorAll(".tabs a[data-tab=stra2] .tabbadge").forEach(el => { const on2 = a2 && a2.enabled !== false; el.textContent = on2 ? (a2.mode || "PAPER") : "OFF"; el.classList.toggle("off", !on2); }); }
     const act = F("activity.json"); const seen = +(localStorage.getItem("desk.seen") || 0);
@@ -787,6 +789,7 @@
     if (bookLive(ypc.liveBook)) { scards.push(fCard(ypc.liveBook, "Young Coin", "#/paper")); scards.push(ypcCard(ypc)); }
     if (bookLive(ypc.ycaBook)) scards.push(fCard(ypc.ycaBook, "YC Aggressive", "#/yca"));
     if (bookLive(ypc.cpyBook)) scards.push(fCard(ypc.cpyBook, cpyTitle(ypc.cpyBook), "#/cpy"));
+    if (ypc.momBook) ["A", "B"].forEach(v => { const b = (ypc.momBook.books || {})[v]; if (b) scards.push(momCard(ypc.momBook, b)); });   // DECISION 198
     if (!HIDE_V2 && a2) scards.push(a2Card(a2, bg.A2));
     if (!HIDE_V2 && b2 && b2Shown()) scards.push(b2Card(b2));
     if (scards.length) {
@@ -804,6 +807,7 @@
     take(ypc.liveBook, "Young Coin", "#/paper");
     take(ypc.ycaBook, "YC Aggressive", "#/yca");
     take(ypc.cpyBook, cpyTitle(ypc.cpyBook), "#/cpy");
+    ["A", "B"].forEach(v => take(((ypc.momBook || {}).books || {})[v], "Momentum " + v, "#/mom"));   // DECISION 198: live only (C / D paper are on the Momentum tab)
     if (bags.length) {
       const row = b => {
         const o = b.o, pnl = o.pnlUsd ?? o.openPct;
@@ -820,6 +824,7 @@
     if (bookLive(ypc.liveBook)) names.push("Young Coin");
     if (bookLive(ypc.ycaBook)) names.push("YC Aggressive");
     if (bookLive(ypc.cpyBook)) names.push(cpyTitle(ypc.cpyBook));
+    if (bookLive(ypc.momBook)) names.push("Momentum A / B");   // DECISION 198
     const and = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names[names.length - 1] : (names[0] || "No live strategy");
     const shownHint = names.length
       ? and + " trade real money from this shared wallet, never holding the same coin twice."
@@ -1215,6 +1220,44 @@
     h += `<h1>Closed (real money)</h1>` + ((f.closed || []).length ? `<div class="card list">${f.closed.map(row).join("")}</div>` : emptyBox("No YC Aggressive trades yet", "Results show here with on-chain P&L."));
     if ((f.skips || []).length) h += `<h1>Recent skips</h1><div class="card list">${f.skips.map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h + `<div class="hint">The YC Aggressive paper book (Young Coin tab, variants) keeps running for comparison and is not real money. This app is read-only.</div>`;
+  }
+  // DECISION 198 (owner t1084u / t1086u / t1087u): Momentum A / B LIVE (real money) + Momentum C / D (paper)
+  function momStatus(m) { return (m && m.status) || "off"; }
+  function momCard(m, b) {
+    const st = b.live ? momStatus(m) : "paper", on = st === "armed", t = b.today || {}, all = b.all || {};
+    const lab = st === "armed" ? "LIVE" : st === "paused (loss cap)" ? "PAUSED" : st === "paper" ? "PAPER" : "OFF";
+    return `<a class="card tap scard${on ? "" : " paper"}" href="#/mom"><div class="rowx"><div class="t1">${esc(b.name)}</div><span class="badge${on ? " live" : ""}">${esc(lab)}</span></div>
+      <div class="sv ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+      <div class="sub">today · ${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(b.open || []).length} open</div>
+      <div class="sub" style="font-size:11px">all time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></a>`;
+  }
+  function momentum() {
+    const g = gate(); if (g) return g;
+    const m = (F("ypc.json") || {}).momBook;
+    if (!m) return `<h1>Momentum</h1>` + emptyBox("Not published yet", "Momentum shows here once the desk publishes it.");
+    const st = momStatus(m), k = m.kill || {}, books = m.books || {};
+    const stTxt = st === "armed" ? "armed" : st === "paused (loss cap)" ? "paused (loss cap hit, back at 8 AM CT)" : "off";
+    let h = `<h1>Momentum <span class="badge${st === "armed" ? " live" : ""}" style="margin-left:6px">${esc(st === "armed" ? "LIVE" : st === "paused (loss cap)" ? "PAUSED" : "OFF")}</span></h1>
+      <div class="card real" style="white-space:normal"><div class="sub"><b>Momentum A and B: ${esc(stTxt)}</b> · real money · ${money(m.tradeUsd || 0)} a buy · ${(((books.A || {}).open || []).length + ((books.B || {}).open || []).length)}/${m.maxOpen} open (A + B combined)</div>
+      <div class="sub">Daily loss limit ${k.limitUsd ? money(-k.limitUsd) : "off"}${k.tripped ? ' · <b class="red">hit, paused until 8 AM CT</b>' : ` · used ${money(k.netUsd || 0)}`}</div>
+      <div class="sub">${esc(m.exits || "")}</div></div>`;
+    const row = (o, live) => `<a class="row" href="#/coin/${encodeURIComponent(o.mint || "")}"><div class="grow"><div class="t">${esc(o.name || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge${live ? " live" : ""}">${live ? "LIVE" : "PAPER"}</span></div>
+      <div class="s">${o.closedAt ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)}${o.holdMin != null ? " · held " + o.holdMin + "m" : ""}</div></div>
+      <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : o.openPct != null ? pct(o.openPct) : "—"}</div><div class="s">${o.pct != null ? pct(o.pct) : (o.status || "")}</div></div></a>`;
+    ["A", "B", "C", "D"].forEach(v => {
+      const b = books[v]; if (!b) return;
+      const t = b.today || {}, all = b.all || {}, live = !!b.live;
+      const lab = live ? (st === "armed" ? "LIVE" : st === "paused (loss cap)" ? "PAUSED" : "OFF") : "PAPER";
+      h += `<h1>${esc(b.name)}${live ? " · real money" : ""}</h1>
+        <div class="card${live ? " real" : " paper"}"><div class="rowx"><div class="sub">Today (resets 8 AM CT)</div><span class="badge${live && st === "armed" ? " live" : ""}">${esc(lab)}</span></div>
+        <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
+        <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(b.open || []).length} open</div>
+        <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>`;
+      const rows = (b.open || []).concat(b.closed || []);
+      h += rows.length ? `<div class="card list">${rows.slice(0, 25).map(o => row(o, live)).join("")}</div>` : emptyBox(`No ${b.name} trades yet`, live ? "Buys and sells show here with on-chain P&L." : "Simulated trades show here (not real money).");
+    });
+    if ((m.signals || []).length) h += `<h1>Recent live signals</h1><div class="card list">${m.signals.slice(0, 12).map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
+    return h + `<div class="hint">${esc(m.note || "")} This app is read-only.</div>`;
   }
   function cpyTitle(b) { return (b && b.title) || "Copy A7NPQ"; }   // DECISION 178: "Copy A7NPQ" or "Copy A7NPQ + 6WoM" when the second wallet is on
   function copyA7() {   // DECISION 170 (owner t939u / t940u): Copy A7NPQ LIVE, real money, 1% of its buys clamped $3-$8, with end-to-end latency
@@ -1826,7 +1869,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
+      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "mom" ? momentum() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

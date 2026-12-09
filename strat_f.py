@@ -106,14 +106,17 @@ YCA = Inst("yca", "YC Aggressive", "strat_yca", "yca", "strat_yca", "yca", "yc_a
            {"tp": "yca tp", "stop": "yca stop", "maxhold": "yca max hold"})    # DECISION 167: YC Aggressive LIVE (entries from yc_aggressive_live.py)
 CPY = Inst("cpy", "Copy A7NPQ", "strat_cpy", "cpy", "strat_cpy", "cpy", "copy_a7nq", "strat_cpy", "CPY",
            {"tp": "cpy tp", "stop": "cpy stop", "maxhold": "cpy max hold", "trail": "cpy tp_trail"})   # DECISION 170 / 192: live copy of wallet A7NPQ (entries/sells from copy_a7nq.py)
-INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA, "cpy": CPY}
-A_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy")         # gmgn_orders rows run by this module's exits
+MOM = Inst("momentum", "Momentum", "strat_mom", "mom", "strat_mom", "mom", "momentum_live", "strat_mom", "MOM",
+           {"tp": "mom tp", "stop": "mom stop", "maxhold": "mom max hold", "trail": "mom trail"})   # DECISION 198: Momentum A / B LIVE (entries from momentum_live.py)
+INSTS = {"f": F, "hd": HD, "qf": QF, "yc": YC, "yca": YCA, "cpy": CPY, "mom": MOM, "momentum": MOM}
+A_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy", "mom")         # gmgn_orders rows run by this module's exits
 EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max hold time",
                   "qf tp": "take profit", "qf stop": "stop", "qf max hold": "max hold time", "qf drain": "pool drained",
                   "qf trail": "trailing take-profit",
                   "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
                   "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time",   # DECISION 167
-                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit"})   # DECISION 170
+                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit",
+                  "mom tp": "take profit", "mom stop": "stop", "mom max hold": "max hold time", "mom trail": "trailing take profit"})   # DECISION 170 / 198
 
 
 CPY_WALLET_LABEL = contextvars.ContextVar("cpy_wallet_label", default=None)   # DECISION 178: 'Copy 6WoM' while that wallet's buy is being made
@@ -122,7 +125,7 @@ CPY_WALLET_LABEL = contextvars.ContextVar("cpy_wallet_label", default=None)   # 
 def label_of(inst, info=None) -> str:
     """Headline label of an Inst; Copy rows/buys name the wallet they follow ('Copy A7NPQ' / 'Copy 6WoM')."""
     inst = inst_of(inst)
-    if inst.key == "cpy":
+    if inst.key in ("cpy", "momentum"):                # DECISION 198: Momentum rows say 'Momentum A' / 'Momentum B'
         lab = (info or {}).get("walletLabel") or CPY_WALLET_LABEL.get()
         if lab:
             return lab
@@ -132,7 +135,7 @@ def label_of(inst, info=None) -> str:
 def row_label(o) -> str:
     """Label for a gmgn_orders row (Copy rows carry walletLabel inside f_info)."""
     inst = inst_of(o)
-    if inst.key == "cpy" and isinstance(o, dict):
+    if inst.key in ("cpy", "momentum") and isinstance(o, dict):
         try:
             lab = json.loads(o.get("f_info") or "{}").get("walletLabel")
             if lab:
@@ -142,9 +145,9 @@ def row_label(o) -> str:
     return inst.label
 
 
-def cpy_mint_label(db, mint) -> str | None:
+def cpy_mint_label(db, mint, a_kind="cpy") -> str | None:
     try:
-        r = db.one("SELECT f_info FROM gmgn_orders WHERE mint=? AND a_kind='cpy' ORDER BY id DESC LIMIT 1", (mint,))
+        r = db.one("SELECT f_info FROM gmgn_orders WHERE mint=? AND a_kind=? ORDER BY id DESC LIMIT 1", (mint, a_kind))
         return json.loads((r or {}).get("f_info") or "{}").get("walletLabel")
     except Exception:
         return None
@@ -206,7 +209,11 @@ class View:
     def __init__(self, s, sp):
         self._s, self._sp = s, sp
 
+    MOM_OWN = {"f.enabled": "momentum.live", "f.trade_usd": "momentum.usd", "f.max_loss_usd": "momentum.daily_loss"}   # DECISION 198
+
     def _k(self, k):
+        if self._sp == "momentum." and k in self.MOM_OWN:
+            return self.MOM_OWN[k]
         return self._sp + k[2:] if isinstance(k, str) and k.startswith("f.") else k
 
     def __getitem__(self, k):
@@ -641,8 +648,9 @@ async def kill_check(c, push=None, inst=None) -> str | None:
     c.db.set_meta(I.tripped, {"night": c.night, "net": k["net"], "at": iso(c.clock()), "closed": k["closed"]})
     others = ("Hot Dip, A2.0 and B2.0" if I.key == "f" else "Wide Dip and Hot Dip" if I.key == "yc"
               else "Young Coin, Wide Dip and Hot Dip" if I.key in ("yca", "cpy")
+              else "Strat A/B, Copy and every other strategy" if I.key == "momentum"
               else "Wide Dip, A2.0 and B2.0")   # (Quick Flip has its own loss stop)
-    head = f"{I.label}: daily loss limit hit" if I.key in ("yca", "cpy") else f"Desk: {I.label} kill hit"   # DECISION 167: headline starts with the strategy
+    head = f"{I.label}: daily loss limit hit" if I.key in ("yca", "cpy", "momentum") else f"Desk: {I.label} kill hit"   # DECISION 167: headline starts with the strategy
     text = (f"{head}\n"
             f"{I.label} lost ${-k['net']:,.2f} today (limit ${lim:,.0f}, realized on-chain over {k['closed']} trade(s)). "
             f"No new {I.label} buys until the 8 AM CT reset. Open positions keep their take-profit, stop, GMGN backstop "

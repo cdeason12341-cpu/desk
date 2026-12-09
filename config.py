@@ -749,6 +749,43 @@ PROTECTED |= {x.key for x in SPECS if x.key.startswith("cpy.")}   # DECISION 170
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"cpy.enabled", "cpy.wallet2_on", "cpy.paper_wallets", "cpy.tp_pct", "cpy.tp_trail_pct"}   # DECISION 192: copy trailing TP picked up live              # DECISION 170: 'copy.enabled' off switch picked up live
 PROTECTED |= {x.key for x in SPECS if x.key.startswith("yca.")}   # DECISION 167: every YC Aggressive LIVE setting is a money setting
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"yca.enabled"}                 # DECISION 167: off switch picked up live
+# DECISION 198 (owner t1082u / t1084u "Start em both with lower buy ins and add a trailing take"): MOMENTUM_V1 LIVE books
+# Momentum A and Momentum B, one shared live leg (a_kind 'mom', same f_buy path as Copy / YC Aggressive). Signals come from the
+# desk-momentum paper service (momentum_v1.db live_signals, D197); momentum_live.py hands them to GmgnTrader.f_buy(inst='mom').
+# Owner keys: momentum.live (hot-loaded kill switch, ships False; turned on by owner command), momentum.usd ($25 ticket, shrinks to
+# free SOL down to $3), momentum.max_open (5 combined), momentum.daily_loss ($50 realized, 8 AM CT). Exit = desk trailing take:
+# arm +momentum.tp_pct (10%), sell momentum.tp_trail_pct (5%) under the peak (never under the arm level), -8% stop at market
+# (no confirm delay), 60 min max hold, GMGN -25% server-side backstop.
+MOM_DEFAULTS = {**CPY_DEFAULTS, "mode": "LIVE", "ticket_tiers": "3", "min_trade_usd": 3.0, "max_trade_usd": 25.0, "liq_pct_size": 0.0,
+                "max_open": 5, "max_tickets_night": 200, "live_wallet_share_pct": 100.0, "min_liq_usd": 15000.0, "min_mc_usd": 50000.0,
+                "tp_pct": 10.0, "stop_pct": 8.0, "stop_confirm_s": 0, "backstop_pct": 25.0, "max_hold_min": 60.0,
+                "max_detect_lag_s": 30, "max_entry_slip_pct": 4.0, "cooldown_s": 1800}
+MOM_OWN_KEYS = {"enabled": "momentum.live", "trade_usd": "momentum.usd", "max_loss_usd": "momentum.daily_loss"}   # strat_f.View maps f.<k> here
+
+
+def _mom_alias(a: str) -> str:
+    return "momentum" if a == "strat f" else ("momentum " + a[2:]) if a.startswith("f ") else "momentum " + a
+
+
+for _fs in [x for x in SPECS if x.key.startswith("f.")]:
+    _k = _fs.key[2:]
+    if _k in MOM_OWN_KEYS:
+        continue
+    _hi = 100 if _k == "stop_pct" else (1e12 if _k == "max_mc_usd" else _fs.hi)
+    _lo = 0 if _k in ("min_mc_usd", "min_liq_usd", "stop_confirm_s") else _fs.lo
+    SPECS.append(Spec("momentum." + _k, MOM_DEFAULTS.get(_k, _fs.default), _lo, _hi, _fs.kind, _fs.choices,
+                      tuple(_mom_alias(a) for a in _fs.aliases), _fs.fmt, _fs.neg))
+SPECS += [
+    _s("momentum.live", False, aliases=("momentum on", "momentum enabled")),
+    _s("momentum.usd", 25.0, 1, 1000, aliases=("momentum ticket", "momentum size"), fmt="${v:,.2f}"),
+    _s("momentum.daily_loss", 50.0, 0, 10000, aliases=("momentum loss limit", "momentum daily loss limit"), fmt="${v:,.2f}"),
+    _s("momentum.tp_trail_pct", 5.0, 0, 100, aliases=("momentum trail", "momentum trailing take profit"), fmt="{v:g}%"),
+    _s("momentum.signal_max_age_s", 20.0, 1, 600, aliases=("momentum signal age",), fmt="{v:g}s"),
+    _s("momentum.variants", "A,B", kind="str", aliases=("momentum variants",)),
+]
+PROTECTED |= {x.key for x in SPECS if x.key.startswith("momentum.")}   # DECISION 198: every Momentum LIVE setting is a money setting
+HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"momentum.live", "momentum.usd", "momentum.max_open", "momentum.daily_loss",
+                                         "momentum.tp_pct", "momentum.tp_trail_pct", "momentum.variants"}   # DECISION 198: picked up live
 PROTECTED |= {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}   # DECISION 155: buy guards are money-safety settings
 HOTLOAD_PROTECTED = HOTLOAD_PROTECTED | {"desk.blocked_pools", "desk.blocked_creators", "desk.min_roundtrip_pct", "desk.roundtrip_timeout_s"}
 PROTECTED |= {"desk.near_ath_skip_pct"}   # DECISION 157: a buy gate on real-money strategies
@@ -758,8 +795,8 @@ BY_KEY = {s.key: s for s in SPECS}
 ALIASES: dict[str, str] = {}
 for _sp in SPECS:
     ALIASES[_sp.key] = _sp.key
-    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.", "yca.", "cpy.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
-        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc ", "yca.": "yca ", "cpy.": "cpy "}[_sp.key.split(".", 1)[0] + "."]
+    if _sp.key.startswith(("strat_b.", "strat_b2.", "copy.", "group.", "a2.", "f.", "hd.", "qf.", "yc.", "yca.", "cpy.", "momentum.")):   # Strategy B / copy (DECISION 92) / group (t511u) / A2.0 (DECISION 105) never take a bare name ("stop pct" stays risk.stop_pct)
+        _pre = {"strat_b.": "strat b ", "strat_b2.": "b2 ", "copy.": "copy ", "group.": "group ", "a2.": "a2 ", "f.": "f ", "hd.": "hd ", "qf.": "qf ", "yc.": "yc ", "yca.": "yca ", "cpy.": "cpy ", "momentum.": "momentum "}[_sp.key.split(".", 1)[0] + "."]
         ALIASES.setdefault(_pre + _sp.key.split(".", 1)[1].replace("_", " "), _sp.key)
         for a in _sp.aliases:
             ALIASES.setdefault(a, _sp.key)

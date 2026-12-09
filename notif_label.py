@@ -9,8 +9,9 @@ from __future__ import annotations
 import re
 
 _COPY_W = re.compile(r"^(Copy [A-Za-z0-9]{4,6})[: ]")
+_MOM_W = re.compile(r"^(Momentum [A-D](?: \(paper\))?|Momentum)[: ]")   # DECISION 198
 MONEY = r"([+-])\$([\d,]+(?:\.\d+)?) \(([+-]?[\d.]+)%\)"
-LABELS = ("Copy A7NPQ", "YC Aggressive", "Young Coin (paper)", "Young Coin", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Quick Flip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
+LABELS = ("Momentum A", "Momentum B", "Momentum C (paper)", "Momentum D (paper)", "Momentum", "Copy A7NPQ", "YC Aggressive", "Young Coin (paper)", "Young Coin", "Strat A2.0", "Strat A", "Strat B", "Strat B2.0", "Wide Dip", "Hot Dip", "Quick Flip", "Desk")   # Hot Dip: DECISION 129   # Wide Dip: DECISION 125   # Strat A2.0: tuned A, PAPER (DECISION 105)   # Strat B2.0: 4H swing, DECISION 100
 
 
 def who(kind: str, text: str) -> str:
@@ -18,6 +19,9 @@ def who(kind: str, text: str) -> str:
     first = (text or "").split("\n", 1)[0]
     if kind == "young_paper" or first.startswith("Young Coin (paper) "):   # DECISION 135: paper books, never Strat A
         return "Young Coin"                                                 # DECISION 156: headline is "Young Coin" now that it is LIVE
+    if kind == "strat_mom" or _MOM_W.match(first):       # DECISION 198: Momentum A / B LIVE (C / D paper), never muted
+        m = _MOM_W.match(first)
+        return m.group(1) if m else "Momentum"
     if kind == "strat_cpy" or first.startswith(("Copy A7NPQ:", "Copy A7NPQ ")) or _COPY_W.match(first):   # DECISION 170: Copy A7NPQ LIVE, never muted
         m = _COPY_W.match(first)                                                  # DECISION 178: 'Copy 6WoM: ...' names the wallet
         return m.group(1) if m else "Copy A7NPQ"
