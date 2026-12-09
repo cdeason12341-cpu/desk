@@ -295,6 +295,13 @@ def scorecard(c, limit_n=30) -> dict:
     for v in ("C", "D"):
         if v in paper:
             books[v] = dict(paper[v], live=False, status="paper")
+    try:                                         # DECISION 200: Dip (paper) rides in the same book list (dip_v1.db, stdlib only)
+        import dip_v1
+        dp = dip_v1.scorecard_paper(night_start)
+        if dp.get("headline"):
+            books["DIP"] = dp
+    except Exception:
+        pass
     sig = c.db.rows(f"SELECT ts, mint, name, action, reason, px, mc FROM {I.tbl}_signals ORDER BY id DESC LIMIT 20")
     t = _f.tripped(c, I) if _f.limit(s) > 0 else None
     return {"name": "Momentum", "key": "mom", "status": status, "live": status != "off",

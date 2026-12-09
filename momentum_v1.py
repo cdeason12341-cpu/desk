@@ -427,6 +427,7 @@ class Momentum:
         self.lg_last = {}
         self.seed_pool, self.seed_ts, self.seed_i = [], 0.0, 0
         self.stats = {"evals": 0, "pretrig": 0, "entries": 0, "closed": 0, "gt_skipped": 0}
+        self.dip = None           # DECISION 200: DIP_V1 paper hooks (dip_v1.py); every call is isolated in try/except
 
     # ---- helpers
     def meta(self, k, v):
@@ -479,6 +480,8 @@ class Momentum:
                         mints.add(bid[7:])
         mints |= self.desk_seeds()
         mints |= set(self.universe)
+        if self.dip:
+            mints |= set(self.dip.keep_mints())             # DECISION 200: re-fetch the dip universe with the same batches
         mints.discard(None)
         mints = [m for m in mints if m not in SKIP_BASE]
         rows = {}
@@ -495,6 +498,11 @@ class Momentum:
                     continue
                 if r["mint"] not in rows or (r["liq"] or 0) > (rows[r["mint"]]["liq"] or 0):
                     rows[r["mint"]] = r
+        if self.dip:
+            try:
+                self.dip.on_rows(rows, self.token_age, now)  # DECISION 200: before momentum's own age <= 30 d cut
+            except Exception:
+                log.exception("dip on_rows")
         keep = {}
         for m, r in rows.items():
             created = self.token_age.get(m) or r["created"]
@@ -587,6 +595,15 @@ class Momentum:
                 r["age_min"] = (now - r["created"]) / 60 if r["created"] else None
             self.sample(r, now)
             await self.on_tick(r, now)
+        if self.dip:
+            await self.dip_call(self.dip.scan(rows, now))
+
+    async def dip_call(self, coro):
+        """DECISION 200: DIP_V1 hooks can never break the momentum loop or its live_signals feed."""
+        try:
+            await asyncio.wait_for(coro, 20)
+        except Exception:
+            log.exception("dip hook")
 
     async def on_tick(self, r, now):
         pa = r["pair"]
@@ -1027,6 +1044,14 @@ class Momentum:
         if n:
             log.info("marked %d open positions abandoned after restart", n)
         await self.sol_price()
+        try:                                                  # DECISION 200: DIP_V1 (paper), own DB dip_v1.db
+            import dip_v1
+            if dip_v1.ENABLED:
+                self.dip = dip_v1.Dip(self)
+                log.info("DIP_V1 paper enabled (db %s)", dip_v1.DB_PATH)
+        except Exception:
+            log.exception("dip init failed: momentum continues without it")
+            self.dip = None
         await self.refresh_universe()
         t_uni = t_scan = t_mon = t_track = t_stats = time.time()
         while True:
@@ -1038,10 +1063,17 @@ class Momentum:
                     t_scan = now; await self.scan()
                 if now - t_mon >= MONITOR_S:
                     t_mon = now; await self.monitor()
+                if self.dip:
+                    await self.dip_call(self.dip.monitor())
                 if now - t_track >= TRACK_EVERY_S:
                     t_track = now; await self.track()
                 if now - t_stats >= 300:
                     t_stats = now; self.write_stats()
+                    if self.dip:
+                        try:
+                            self.dip.write_stats()
+                        except Exception:
+                            log.exception("dip stats")
                     self.con.execute("DELETE FROM track WHERE ts<?", (now - 30 * 86400,))
             except Exception:
                 log.exception("loop")

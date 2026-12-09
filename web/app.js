@@ -1244,7 +1244,7 @@
     const row = (o, live) => `<a class="row" href="#/coin/${encodeURIComponent(o.mint || "")}"><div class="grow"><div class="t">${esc(o.name || short(o.mint))} · ${money(o.sizeUsd)} <span class="badge${live ? " live" : ""}">${live ? "LIVE" : "PAPER"}</span></div>
       <div class="s">${o.closedAt ? esc(o.exit || "closed") + " · " + tmCT(o.closedAt) : "opened " + tmCT(o.openedAt)}${o.holdMin != null ? " · held " + o.holdMin + "m" : ""}</div></div>
       <div class="r"><div class="${((o.pnlUsd ?? o.openPct) || 0) >= 0 ? "green" : "red"}">${o.pnlUsd != null ? money(o.pnlUsd) : o.openPct != null ? pct(o.openPct) : "—"}</div><div class="s">${o.pct != null ? pct(o.pct) : (o.status || "")}</div></div></a>`;
-    ["A", "B", "C", "D"].forEach(v => {
+    ["A", "B", "C", "D", "DIP"].forEach(v => {   // DECISION 200: DIP = Dip (paper)
       const b = books[v]; if (!b) return;
       const t = b.today || {}, all = b.all || {}, live = !!b.live;
       const lab = live ? (st === "armed" ? "LIVE" : st === "paused (loss cap)" ? "PAUSED" : "OFF") : "PAPER";
@@ -1252,7 +1252,7 @@
         <div class="card${live ? " real" : " paper"}"><div class="rowx"><div class="sub">Today (resets 8 AM CT)</div><span class="badge${live && st === "armed" ? " live" : ""}">${esc(lab)}</span></div>
         <div class="big ${(t.netUsd || 0) >= 0 ? "green" : "red"}">${money(t.netUsd || 0)}</div>
         <div class="sub">${t.trades || 0} closed${t.winRatePct != null ? " · " + t.winRatePct + "% wins" : ""} · ${(b.open || []).length} open</div>
-        <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div></div>`;
+        <div class="sub" style="font-size:11px">All time ${money(all.netUsd || 0)} · ${all.trades || 0} trades${all.winRatePct != null ? " · " + all.winRatePct + "% wins" : ""}</div>${b.profiles ? `<div class="sub" style="font-size:11px">Exit styles, all time (3 s entry, 2.5% costs): ${Object.keys(b.profiles).map(k => esc(k) + " " + money(((b.profiles[k] || {}).all || {}).netUsd || 0) + " (" + ((b.profiles[k] || {}).all || {}).trades + ")").join(" · ")} · headline ${esc(b.headline || "")}</div>` : ""}${b.heartbeat ? `<div class="sub" style="font-size:11px">Watching ${b.heartbeat.universe || 0} established coins · ${(b.candidates || {}).today || 0} dips seen today · ${(b.candidates || {}).signals || 0} entries</div>` : ""}</div>`;
       const rows = (b.open || []).concat(b.closed || []);
       h += rows.length ? `<div class="card list">${rows.slice(0, 25).map(o => row(o, live)).join("")}</div>` : emptyBox(`No ${b.name} trades yet`, live ? "Buys and sells show here with on-chain P&L." : "Simulated trades show here (not real money).");
     });
