@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk MOMENTUM_V1 PAPER research service (DECISION 197: no orders, no wallet, no GMGN, no push; DexScreener + GeckoTerminal + Jupiter quotes + public RPC; writes momentum_v1.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/momentum_v1.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=20
+Nice=10
+CPUQuota=15%
+MemoryMax=200M
+StandardOutput=append:/opt/desk/logs/momentum_v1.log
+StandardError=append:/opt/desk/logs/momentum_v1.log
+
+[Install]
+WantedBy=multi-user.target
