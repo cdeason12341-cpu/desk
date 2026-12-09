@@ -36,7 +36,19 @@ LABEL = I.label                       # "Copy A7NPQ": every push headline starts
 PUSH_KIND = "strat_cpy"
 LAM = 1e9
 PAIR_TRIES, PAIR_GAP_S = 3, 0.35   # DECISION 173: tighter Dex retries (was 1.0s)
-TX_TRIES, TX_GAP_S = 12, 0.20  # DECISION 173: tighter getTransaction retries (was 0.5s)
+TX_TRIES, TX_GAP_S = 4, 0.20  # DECISION 173: tighter getTransaction retries (was 0.5s); DECISION 202: 12 -> 4 tries
+TX_CONC = 6                   # DECISION 202 (owner approval card t1096s4238): at most 6 getTransaction reads in flight, desk-wide
+_TX_SEMS: dict = {}
+
+
+def _tx_sem():
+    """One asyncio.Semaphore(TX_CONC) per running event loop, shared by every wallet's CopyQ."""
+    loop = asyncio.get_running_loop()
+    sem = _TX_SEMS.get(loop)
+    if sem is None:
+        _TX_SEMS.clear()
+        sem = _TX_SEMS[loop] = asyncio.Semaphore(TX_CONC)
+    return sem
 QUIET = ("paused: daily loss", "already open", "already held", "positions already open", "budget", "keeping $", "night ticket", "night spend",
          "blocked by desk list", "share has", "not LIVE", "daily loss limit", "off for the day", "already traded by")
 SCHEMA = """CREATE TABLE IF NOT EXISTS cpy_timing(id INTEGER PRIMARY KEY, ts REAL, side TEXT, mint TEXT, name TEXT, sig TEXT, slot INTEGER,
@@ -487,7 +499,8 @@ class CopyQ:
             t = None
             for i in range(TX_TRIES):
                 try:
-                    t = await self._get_tx(sig)
+                    async with _tx_sem():                      # DECISION 202: only the RPC read is capped; buy / sell logic below never waits on it
+                        t = await self._get_tx(sig)
                 except Exception as e:
                     self._log("tx read", type(e).__name__)
                 if t:
