@@ -24,6 +24,7 @@ Timing (owner t940u): every copied or skipped trade logs tx block time/slot -> d
 (cpy_timing table); median / p90 are in the app section. Never signs anything itself; never FOMO.
 """
 from __future__ import annotations
+import logging
 import asyncio, json, time, statistics
 from ctx import iso, make_logger
 import fields
@@ -39,6 +40,17 @@ PAIR_TRIES, PAIR_GAP_S = 3, 0.35   # DECISION 173: tighter Dex retries (was 1.0s
 TX_TRIES, TX_GAP_S = 4, 0.20  # DECISION 173: tighter getTransaction retries (was 0.5s); DECISION 202: 12 -> 4 tries
 TX_CONC = 6                   # DECISION 202 (owner approval card t1096s4238): at most 6 getTransaction reads in flight, desk-wide
 _TX_SEMS: dict = {}
+
+
+logging.getLogger("httpx").setLevel(logging.WARNING)       # DECISION 204: httpx INFO lines print the full request URL (the Helius key)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
+def _helius_url():
+    """DECISION 204: Helius RPC URL for getTransaction only; None (public RPC only) when no key is installed."""
+    import secrets_store
+    k = secrets_store.get("HELIUS_API_KEY")
+    return f"https://mainnet.helius-rpc.com/?api-key={k}" if k else None
 
 
 def _tx_sem():
@@ -488,6 +500,14 @@ class CopyQ:
             asyncio.ensure_future(self.handle(sig, slot, detect, via))
 
     async def _get_tx(self, sig):
+        # DECISION 204 (owner t1103u): getTransaction goes to Helius first (key in .secrets/HELIUS_API_KEY, never logged);
+        # any Helius error falls through to the public RPC race below. A null answer is "not visible yet": retry, no fallback.
+        url = _helius_url()
+        if url:
+            try:
+                return await self.c.net._rpc_post(url, "getTransaction", [sig, TX_OPTS], 8)
+            except Exception as e:
+                self._log("helius tx", type(e).__name__)           # type name only: the message could carry the URL
         fn = getattr(self.c.net, "rpc_fast", self.c.net.rpc)
         try:
             return await fn("getTransaction", [sig, TX_OPTS], timeout=8, skip_none=True)
