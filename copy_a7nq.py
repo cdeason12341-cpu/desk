@@ -53,6 +53,165 @@ def _helius_url():
     return f"https://mainnet.helius-rpc.com/?api-key={k}" if k else None
 
 
+# ------------------------------------------------------------- DECISION 205 (owner card t1103s4287): Helius pacing
+# Helius free tier: 10 RPC requests/s and 1M credits a month (1 credit per getTransaction / getSignaturesForAddress per the
+# Helius billing page; the API reference lists 10, so the usage log reports calls and the projection assumes 1/call).
+HELIUS_RPS, HELIUS_BURST = 8.0, 8           # client-side token bucket, under the 10 req/s limit
+HELIUS_MONTH_CREDITS = 1_000_000
+HELIUS_CREDITS_PER_CALL = 1
+HELIUS_ALERT_FRAC = 0.80                    # Desk alert when the projected month reaches 80% of the free credits
+HELIUS_ALERT_EVERY_S = 12 * 3600
+HELIUS_POLL_S = 25.0                        # each copied wallet's getSignaturesForAddress poll via Helius (5 wallets = 720 calls/h)
+P_BUY, P_UNKNOWN, P_POLL, P_SELL = 0, 1, 1, 2   # lower = served first; buy-looking signals first, sells / other after
+HELIUS_WAIT_S = {P_BUY: 3.0, P_UNKNOWN: 2.0, P_SELL: 1.5}   # longest wait for a Helius slot before using the public RPC
+WALLET_RATE, WALLET_BURST = 0.05, 10        # per-wallet lookups that do not look like a buy: 3/min, burst 10 (BNnN cannot starve others or the credits)
+STALE_S = 60.0                              # a non-buy lookup still waiting for its wallet's share after this long is dropped (counted)
+TOKEN_PROGS = ("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb")
+HINT_PRIO = {"buy": P_BUY, "sell": P_SELL, "unknown": P_UNKNOWN}
+_GATES: dict = {}
+LOOKUP = {"noise": {}, "stale": {}}         # per-wallet (first 6 chars) counts since start
+POLL_LAG: list = []                         # seconds from block time to poll detection, last 200 new poll finds
+
+
+def log_hint(logs) -> str:
+    """DECISION 205: what a logsSubscribe notification says about a tx before we pay to read it.
+    noise = the logs are complete and no SPL Token program ran, so the wallet's token balance cannot have changed
+    (cannot be a buy or a sell); buy / sell = pump.fun / PumpSwap instruction names; anything else is unknown."""
+    if not logs:
+        return "unknown"
+    logs = [str(x) for x in logs]
+    if any("Log truncated" in x for x in logs):
+        return "unknown"
+    if not any(p in x for x in logs for p in TOKEN_PROGS):
+        return "noise"
+    buy = any("Instruction: Buy" in x for x in logs)
+    sell = any("Instruction: Sell" in x for x in logs)
+    if buy and not sell:
+        return "buy"
+    if sell and not buy:
+        return "sell"
+    return "unknown"
+
+
+class HeliusGate:
+    """Token bucket shared by every Helius call of the copy engine; waiters are served lowest priority number first."""
+
+    def __init__(self, rate=HELIUS_RPS, burst=HELIUS_BURST, clock=time.monotonic):
+        self.rate, self.burst, self.clock = float(rate), float(burst), clock
+        self.tokens, self.t = float(burst), clock()
+        self.heap: list = []
+        self.seq = 0
+        self.task = None
+
+    def _refill(self):
+        now = self.clock()
+        self.tokens = min(self.burst, self.tokens + (now - self.t) * self.rate)
+        self.t = now
+
+    def penalize(self, s=0.5):
+        """After a Helius 429: pause the whole bucket for about s seconds."""
+        self._refill()
+        self.tokens = max(-self.rate, min(self.tokens, 0.0) - s * self.rate)
+
+    async def acquire(self, prio, wait_s) -> bool:
+        import heapq
+        self._refill()
+        if not self.heap and self.tokens >= 1:
+            self.tokens -= 1
+            return True
+        fut = asyncio.get_running_loop().create_future()
+        heapq.heappush(self.heap, (prio, self.seq, fut))
+        self.seq += 1
+        if self.task is None or self.task.done():
+            self.task = asyncio.ensure_future(self._run())
+        try:
+            return await asyncio.wait_for(fut, wait_s)
+        except asyncio.TimeoutError:
+            return False
+
+    async def _run(self):
+        import heapq
+        while self.heap:
+            while self.heap and self.heap[0][2].done():
+                heapq.heappop(self.heap)
+            if not self.heap:
+                break
+            self._refill()
+            if self.tokens >= 1:
+                self.tokens -= 1
+                heapq.heappop(self.heap)[2].set_result(True)
+                continue
+            await asyncio.sleep(max(0.005, (1 - self.tokens) / self.rate))
+
+
+def _gate() -> HeliusGate:
+    loop = asyncio.get_running_loop()
+    g = _GATES.get(loop)
+    if g is None:
+        _GATES.clear()
+        g = _GATES[loop] = HeliusGate()
+    return g
+
+
+class HeliusUsage:
+    """DECISION 205: Helius calls per CT hour / day (counts only: never the key or the URL)."""
+    KEYS = ("getTransaction", "getSignaturesForAddress", "429", "err", "fallback", "busy")
+
+    def __init__(self):
+        self.hours: dict = {}
+        self.days: dict = {}
+        self.since = time.time()
+        self.last_alert = 0.0
+
+    @staticmethod
+    def hkey(ts=None):
+        return time.strftime("%Y-%m-%dT%H", time.localtime(ts or time.time()))
+
+    def note(self, what, ts=None):
+        h = self.hours.setdefault(self.hkey(ts), {})
+        h[what] = h.get(what, 0) + 1
+        if what in ("getTransaction", "getSignaturesForAddress"):
+            d = self.hkey(ts)[:10]
+            self.days[d] = self.days.get(d, 0) + 1
+
+    def calls(self, hk) -> int:
+        h = self.hours.get(hk) or {}
+        return int(h.get("getTransaction", 0)) + int(h.get("getSignaturesForAddress", 0))
+
+    def last24(self, now=None) -> int:
+        now = now or time.time()
+        return sum(self.calls(self.hkey(now - 3600 * i)) for i in range(24))
+
+    def month(self, now=None) -> int:
+        m = self.hkey(now)[:7]
+        return sum(v for d, v in self.days.items() if d.startswith(m))
+
+    def projected_month_credits(self, now=None) -> float:
+        now = now or time.time()
+        hours = min(24.0, max(0.25, (now - self.since) / 3600.0))      # at least 15 min of data, so the first hour is not under-read
+        return self.last24(now) / hours * 24 * 30 * HELIUS_CREDITS_PER_CALL
+
+    def to_meta(self):
+        keep = sorted(self.hours)[-48:]
+        return {"hours": {k: self.hours[k] for k in keep}, "days": dict(sorted(self.days.items())[-62:]),
+                "since": self.since, "last_alert": self.last_alert}
+
+    def load(self, m):
+        if not isinstance(m, dict):
+            return
+        for k, v in (m.get("hours") or {}).items():
+            h = self.hours.setdefault(k, {})
+            for kk, vv in (v or {}).items():
+                h[kk] = h.get(kk, 0) + int(vv)
+        for k, v in (m.get("days") or {}).items():
+            self.days[k] = self.days.get(k, 0) + int(v)
+        self.since = min(self.since, float(m.get("since") or self.since))
+        self.last_alert = float(m.get("last_alert") or 0.0)
+
+
+USAGE = HeliusUsage()
+
+
 def _tx_sem():
     """One asyncio.Semaphore(TX_CONC) per running event loop, shared by every wallet's CopyQ."""
     loop = asyncio.get_running_loop()
@@ -226,6 +385,7 @@ class CopyQ:
         self.last_poll = 0.0
         self.specs: dict = {}              # DECISION 175: mint -> pool spec read from his buy tx (fresh re-read in pre_submit)
         self.counts = {"seen": 0, "buys": 0, "bought": 0, "skipped": 0, "sold": 0}
+        self._wb = [float(WALLET_BURST), time.monotonic()]   # DECISION 205: this wallet's share of non-buy lookups
         try:
             st = ctx.db.meta(self.state_key) or {}
             self.firsts = set(st.get("firsts") or []) if isinstance(st, dict) else set()
@@ -320,15 +480,20 @@ class CopyQ:
         return None, None
 
     # ------------------------------------------------------------- detection
-    async def enqueue(self, sig, slot, via):
+    async def enqueue(self, sig, slot, via, hint=None):
         if sig in self.seen:
-            return
+            return False
         self.seen[sig] = time.time()
         if len(self.seen) > 6000:
             for k in sorted(self.seen, key=self.seen.get)[:2000]:
                 self.seen.pop(k, None)
+        if hint == "noise":                      # DECISION 205: no SPL Token program ran: cannot be his buy or sell; counted, not read
+            w = self.wallet()[:6]
+            LOOKUP["noise"][w] = LOOKUP["noise"].get(w, 0) + 1
+            return False
         self.counts["seen"] += 1
-        await self.q.put((sig, slot, time.time(), via))
+        await self.q.put((sig, slot, time.time(), via) if hint is None else (sig, slot, time.time(), via, hint))
+        return True
 
     def rpc_urls(self):
         fn = getattr(self.c.net, "rpc_pool", None)
@@ -385,7 +550,7 @@ class CopyQ:
                         v = ((m.get("params") or {}).get("result") or {})
                         val = v.get("value") or {}
                         if val.get("signature") and not val.get("err"):
-                            await self.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws")
+                            await self.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws", log_hint(val.get("logs")))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -443,7 +608,7 @@ class CopyQ:
                         v = p.get("result") or {}
                         val = v.get("value") or {}
                         if val.get("signature") and not val.get("err") and q.q is not None:
-                            await q.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws")
+                            await q.enqueue(val["signature"], (v.get("context") or {}).get("slot"), "ws", log_hint(val.get("logs")))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -470,7 +635,11 @@ class CopyQ:
             i += 1
             try:
                 post = getattr(self.c.net, "_rpc_post", None)
-                if post:
+                sigs = await self._helius_poll() if post else None       # DECISION 205: Helius first (paced); public below on any failure
+                if sigs is not None:
+                    url = "https://helius"
+                    wait = max(wait, HELIUS_POLL_S)
+                elif post:
                     sigs = await post(url, "getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}], 10)
                 else:
                     sigs = await self.c.net.rpc("getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}])
@@ -482,9 +651,12 @@ class CopyQ:
                     base = True
                     self._log("poll baseline", len(sigs), "signatures (history, not copied)", url.split("/")[2] if "://" in url else "")
                 else:
+                    now = time.time()
                     for x in reversed(sigs):
                         if not x.get("err"):
-                            await self.enqueue(x["signature"], x.get("slot"), "poll")
+                            if await self.enqueue(x["signature"], x.get("slot"), "poll", "unknown") and x.get("blockTime"):
+                                POLL_LAG.append(round(now - float(x["blockTime"]), 1))
+                                del POLL_LAG[:-200]
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -496,31 +668,80 @@ class CopyQ:
 
     async def worker(self):
         while True:
-            sig, slot, detect, via = await self.q.get()
-            asyncio.ensure_future(self.handle(sig, slot, detect, via))
+            item = await self.q.get()
+            asyncio.ensure_future(self.handle(*item))
 
-    async def _get_tx(self, sig):
+    async def _helius_call(self, method, params, prio, timeout):
+        """DECISION 205: one paced Helius call. Returns (True, result) or (False, None) when Helius is busy / failed."""
+        url = _helius_url()
+        if not url:
+            return False, None
+        if not await _gate().acquire(prio, HELIUS_WAIT_S.get(prio, 1.0)):
+            USAGE.note("busy")
+            return False, None
+        USAGE.note(method)
+        try:
+            return True, await self.c.net._rpc_post(url, method, params, timeout)
+        except Exception as e:
+            if type(e).__name__ == "RateLimited":
+                USAGE.note("429")
+                _gate().penalize()
+            else:
+                USAGE.note("err")
+            self._log("helius " + ("tx" if method == "getTransaction" else "poll"), type(e).__name__)   # type name only: never the URL
+            return False, None
+
+    async def _helius_poll(self):
+        ok, sigs = await self._helius_call("getSignaturesForAddress", [self.wallet(), {"limit": 25, "commitment": "confirmed"}], P_POLL, 10)
+        if not ok:
+            if _helius_url():
+                USAGE.note("fallback")
+            return None
+        return sigs or []
+
+    async def _wallet_share(self, detect) -> bool:
+        """DECISION 205: wait for this wallet's share (WALLET_RATE/s, burst WALLET_BURST); False = stale, drop it (counted)."""
+        wb = getattr(self, "_wb", None)
+        if wb is None:
+            return True
+        while True:
+            now = time.monotonic()
+            wb[0] = min(float(WALLET_BURST), wb[0] + (now - wb[1]) * WALLET_RATE)
+            wb[1] = now
+            if wb[0] >= 1:
+                wb[0] -= 1
+                return True
+            if time.time() - detect > STALE_S:
+                w = self.wallet()[:6]
+                LOOKUP["stale"][w] = LOOKUP["stale"].get(w, 0) + 1
+                return False
+            await asyncio.sleep(max(0.01, min((1 - wb[0]) / WALLET_RATE, STALE_S - (time.time() - detect) + 0.01)))
+
+    async def _get_tx(self, sig, prio=P_UNKNOWN):
         # DECISION 204 (owner t1103u): getTransaction goes to Helius first (key in .secrets/HELIUS_API_KEY, never logged);
         # any Helius error falls through to the public RPC race below. A null answer is "not visible yet": retry, no fallback.
-        url = _helius_url()
-        if url:
-            try:
-                return await self.c.net._rpc_post(url, "getTransaction", [sig, TX_OPTS], 8)
-            except Exception as e:
-                self._log("helius tx", type(e).__name__)           # type name only: the message could carry the URL
+        # DECISION 205: Helius calls are paced (token bucket, priority) and counted; busy / 429 / error -> public RPC.
+        ok, t = await self._helius_call("getTransaction", [sig, TX_OPTS], prio, 8)
+        if ok:
+            return t
+        if _helius_url():
+            USAGE.note("fallback")
         fn = getattr(self.c.net, "rpc_fast", self.c.net.rpc)
         try:
             return await fn("getTransaction", [sig, TX_OPTS], timeout=8, skip_none=True)
         except TypeError:
             return await self.c.net.rpc("getTransaction", [sig, TX_OPTS])
 
-    async def handle(self, sig, slot, detect, via):
+    async def handle(self, sig, slot, detect, via, hint=None):
         try:
             t = None
+            prio = HINT_PRIO.get(hint, P_UNKNOWN)
+            if hint is not None and hint != "buy" and not await self._wallet_share(detect):
+                return                                         # DECISION 205: over this wallet's share for STALE_S: dropped, counted
             for i in range(TX_TRIES):
                 try:
                     async with _tx_sem():                      # DECISION 202: only the RPC read is capped; buy / sell logic below never waits on it
-                        t = await self._get_tx(sig)
+                        t = await self._get_tx(sig, prio)
                 except Exception as e:
                     self._log("tx read", type(e).__name__)
                 if t:
@@ -970,7 +1191,7 @@ class CopyQ:
         ws = self.hub_ws_loop if self.fixed else self.ws_loop
         if self.fixed:
             self._log("list mode: watching", len(self.hub or [self]), "wallets:", " ".join(q.wallet() for q in (self.hub or [self])))
-        tasks = [asyncio.ensure_future(x()) for x in (ws, self.poll_loop, self.worker, self.track_loop)]
+        tasks = [asyncio.ensure_future(x()) for x in (ws, self.poll_loop, self.worker, self.track_loop, self.helius_monitor)]
         try:
             while True:
                 try:
@@ -990,6 +1211,50 @@ class CopyQ:
         finally:
             for t in tasks:
                 t.cancel()
+
+    def helius_report(self, now=None) -> str:
+        now = now or time.time()
+        hk = USAGE.hkey(now)
+        h = USAGE.hours.get(hk) or {}
+        lag = sorted(POLL_LAG)
+        return "\t".join(str(x) for x in (
+            "helius usage", f"hour={hk} CT", f"calls_this_hour={USAGE.calls(hk)}", f"prev_hour={USAGE.calls(USAGE.hkey(now - 3600))}",
+            f"tx={h.get('getTransaction', 0)}", f"poll={h.get('getSignaturesForAddress', 0)}", f"429={h.get('429', 0)}",
+            f"err={h.get('err', 0)}", f"busy={h.get('busy', 0)}", f"fallback={h.get('fallback', 0)}",
+            f"today={USAGE.days.get(hk[:10], 0)}", f"month={USAGE.month(now)}", f"last24h={USAGE.last24(now)}",
+            f"proj_month_credits={int(USAGE.projected_month_credits(now))}/{HELIUS_MONTH_CREDITS}",
+            f"noise_skipped={json.dumps(LOOKUP['noise'], sort_keys=True)}", f"stale_dropped={json.dumps(LOOKUP['stale'], sort_keys=True)}",
+            f"poll_lag_med={statistics.median(lag) if lag else None}s(n={len(lag)})"))
+
+    async def helius_monitor(self):
+        """DECISION 205: every 60 s save Helius call counts to meta; log them every 10 min; Desk alert if the month nears the free credits."""
+        try:
+            USAGE.load(self.c.db.meta("helius_usage") or {})
+        except Exception:
+            pass
+        n = 0
+        while True:
+            await asyncio.sleep(60)
+            n += 1
+            try:
+                self.c.db.set_meta("helius_usage", USAGE.to_meta())
+                if n % 10 == 0:
+                    self._log(self.helius_report())
+                proj = USAGE.projected_month_credits()
+                if (time.time() - USAGE.since >= 3600 and proj >= HELIUS_ALERT_FRAC * HELIUS_MONTH_CREDITS
+                        and time.time() - USAGE.last_alert >= HELIUS_ALERT_EVERY_S):
+                    USAGE.last_alert = time.time()
+                    self.c.db.set_meta("helius_usage", USAGE.to_meta())
+                    rate = USAGE.last24() / min(24.0, max(0.25, (time.time() - USAGE.since) / 3600.0))
+                    await self.c.notifier.push(
+                        f"Desk · Helius credits: at {rate:.0f} calls/h the copy engine is on track for about {proj / 1000:.0f}k of the "
+                        f"{HELIUS_MONTH_CREDITS // 1000}k free monthly credits ({USAGE.month()} calls so far this month). "
+                        f"If Helius runs out, copy lookups fall back to the public RPC.", None, kind="info")
+                    self._log("helius alert sent", f"proj_month_credits={int(proj)}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                self.c.error("copy_a7nq", "helius_monitor", str(e)[:160])
 
     async def loop_listed(self):
         """DECISION 183: a listed wallet other than slot 1: poll + worker here, websocket via slot 1's hub; kill / caps / tracker run in slot 1."""

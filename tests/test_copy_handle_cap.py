@@ -9,7 +9,7 @@ class Fake:
         self.cur = self.peak = self.calls = 0
         self.errs = []
 
-    async def _get_tx(self, sig):
+    async def _get_tx(self, sig, prio=None):
         self.cur += 1
         self.peak = max(self.peak, self.cur)
         self.calls += 1

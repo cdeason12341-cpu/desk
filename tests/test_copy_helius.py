@@ -26,6 +26,8 @@ class Net:
 
 
 class Fake:
+    _helius_call = C.CopyQ._helius_call        # DECISION 205: _get_tx goes through the paced Helius call
+
     def __init__(self, net):
         self.c = type("Ctx", (), {"net": net})()
         self.logged = []
