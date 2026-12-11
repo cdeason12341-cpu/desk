@@ -844,6 +844,9 @@ EXIT_LABEL.update({"qf tp": "take profit (desk backup)", "qf stop": "Quick Flip 
 EXIT_LABEL.update({"yc tp": "take profit (desk backup)", "yc stop": "Young Coin stop", "yc max hold": "max hold time"})   # DECISION 156
 EXIT_LABEL.update({"yca tp": "take profit (desk backup)", "yca stop": "YC Aggressive stop", "yca max hold": "max hold time"})   # DECISION 167
 EXIT_LABEL.update({"cpy tp": "take profit", "cpy stop": "copy stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit"})   # DECISION 170 / 192
+EXIT_LABEL["cpy no price"] = "no price"   # DECISION 210
+NO_PRICE_REASON = "cpy no price"
+NP_RETRY_S = (60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0)   # DECISION 210: backoff between no-price sell attempts (cap 30 min)
 EXIT_LABEL.update({"mom tp": "take profit", "mom stop": "stop hit", "mom max hold": "60 min max hold", "mom trail": "trailing take profit"})   # DECISION 198
 F_KINDS = ("f", "hd", "qf", "yc", "yca", "cpy", "mom")              # DECISION 129 / 156: rows run by strat_f.py (Wide Dip 'f', Hot Dip 'hd')
 
@@ -2293,8 +2296,21 @@ class GmgnTrader:
             vals = (r or {}).get("value") if isinstance(r, dict) else None
             if vals is not None:
                 return sum(int(a["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"]) for a in vals)
-        except Exception:
-            pass
+        except Exception as e:
+            # DECISION 210: the exit lane only fails over on a 429; any other error (timeout, 5xx) used to end in "unknown".
+            # Log why (once per 5 min), then ask the free public RPCs the same read-only question before GMGN holdings.
+            now_ = time.time()
+            if now_ - self.__dict__.get("_tb_err_at", 0) > 300:
+                self._tb_err_at = now_
+                self._log("LIVE", mint, "token balance read failed", f"{type(e).__name__}: {str(e)[:120]}")
+            try:
+                fast = getattr(self.c.net, "rpc_fast", None)
+                r = await fast("getTokenAccountsByOwner", [MAIN_WALLET, {"mint": mint}, {"encoding": "jsonParsed"}], timeout=8) if fast else None
+                vals = (r or {}).get("value") if isinstance(r, dict) else None
+                if vals is not None:
+                    return sum(int(a["account"]["data"]["parsed"]["info"]["tokenAmount"]["amount"]) for a in vals)
+            except Exception:
+                pass
         try:
             d = await self.client.wallet_holdings()
             for h in (d or {}).get("list") or []:
@@ -2385,7 +2401,7 @@ class GmgnTrader:
 
     FAIL_ALERT_MAX = 2          # DECISION 209: one alert for a repeating failure, plus at most one follow-up when the state changes
 
-    async def alert_once(self, oid, event, text, mint):
+    async def alert_once(self, oid, event, text, mint, kind="gmgn_alert"):
         """DECISION 209 (owner t1117u): one alert per (position, event type), persisted so a restart does not repeat it.
         repair() runs again every minute while a position has no GMGN exit and the sell keeps failing: before this it paged
         53 times for one coin (HMfHa7, Dec 11). A 'sell_failed_*' event may alert at most FAIL_ALERT_MAX times per position
@@ -2395,7 +2411,7 @@ class GmgnTrader:
         try:
             if db.meta(key):
                 return False
-            if event.startswith("sell_failed"):
+            if event.startswith(("sell_failed", "np_failed")):
                 n = int(db.meta(f"alert_once:{oid}:fail_n") or 0)
                 if n >= self.FAIL_ALERT_MAX:
                     db.set_meta(key, time.time())
@@ -2404,7 +2420,7 @@ class GmgnTrader:
             db.set_meta(key, time.time())
         except Exception as e:
             self.c.error("gmgn", "alert_once", str(e)[:200])
-        return await self.push(text, kind="gmgn_alert", mint=mint)
+        return await self.push(text, kind=kind, mint=mint)
 
     def _sell_cap(self):
         """DECISION 145: live sell-retry limits (defaults 5 attempts / 180s / 40% final slip)."""
@@ -3603,6 +3619,73 @@ class GmgnTrader:
                     self._log("LIVE", o["mint"], "NO exit price", f"#{k}", f"for {now - seen[k]:.0f}s",
                               f"src={fast.note() if fast is not None else 'dex'}")
 
+    async def _no_price_exits(self, rows, px, now):
+        """DECISION 210 (owner t1118u / t1119u): an open Copy position (either wallet) with no usable exit price for
+        cpy.no_price_exit_min minutes is market-sold through the normal safe_sell path (never blind: an unreadable
+        balance is a failed attempt, retried with backoff). Only a_kind 'cpy': Quick Flip / YC Aggressive bags (incl. the
+        sell-frozen ones) are never touched. 0 = off."""
+        try:
+            mins = float(self.s["cpy.no_price_exit_min"])
+        except Exception:
+            return
+        retry = self.__dict__.setdefault("_np_retry", {})
+        fails = self.__dict__.setdefault("_np_fails", {})
+        if mins <= 0:
+            return
+        seen = self.__dict__.get("_px_seen", {})
+        live = {r["id"] for r in rows}
+        for k in list(retry):
+            if k not in live:
+                retry.pop(k, None); fails.pop(k, None)
+        for o in rows:
+            k = o["id"]
+            if k in px:
+                retry.pop(k, None); fails.pop(k, None)          # price is back: normal exits rule again
+                continue
+            if o.get("a_kind") != "cpy" or k in self._settling:
+                continue
+            if o.get("status") != "open" or o.get("exit_reason") or o.get("sell_order_id"):
+                continue
+            if k in self._sell_frozen or "sell_frozen" in (o.get("repair") or ""):
+                continue
+            gap = now - seen.get(k, now)
+            if gap < mins * 60 or now < retry.get(k, 0):
+                continue
+            await self._no_price_sell(o, gap, mins, now)
+
+    async def _no_price_sell(self, o, gap, mins, now):
+        oid = o["id"]
+        retry, fails = self._np_retry, self._np_fails
+        self._settling.add(oid)
+        try:
+            cur = self.c.db.one("SELECT * FROM gmgn_orders WHERE id=?", (oid,))
+            if not cur or cur["status"] != "open" or cur["sell_order_id"] or cur.get("exit_reason"):
+                return
+            res = await self.safe_sell(oid, NO_PRICE_REASON)
+            lab = f"no price for {mins:g} min"
+            if res == "sent":
+                retry.pop(oid, None); fails.pop(oid, None)
+                await self._cancel_mint_strategies(cur)
+                self._log("LIVE", cur["mint"], "cpy no price", f"#{oid}", f"no price for {gap:.0f}s", "market sell sent")
+                await self.alert_once(oid, "np_sent",
+                                      f"GMGN · selling {cur['name']} ({lab})\nNo usable price for {gap / 60:.0f} min, so the desk is "
+                                      f"market-selling the whole position now. Exit reason: no price.", cur["mint"], kind="gmgn")
+            elif res == "failed":
+                n = fails[oid] = fails.get(oid, 0) + 1
+                wait = NP_RETRY_S[min(n - 1, len(NP_RETRY_S) - 1)]
+                retry[oid] = now + max(wait, gmgn.GATE.remaining())
+                self._log("LIVE", cur["mint"], "cpy no price", f"#{oid}", f"sell failed (try {n})", f"retry in {wait:.0f}s")
+                await self.alert_once(oid, "np_failed",
+                                      f"GMGN · ALERT {cur['name']}: {lab} and the market sell failed (balance unreadable or no route). "
+                                      f"I never sell an unknown amount; I'll keep retrying with a growing wait. Check GMGN.", cur["mint"])
+            else:                                                # none_held / already / frozen: other paths own the story
+                retry[oid] = now + 300.0
+        except Exception as e:
+            self.c.error("gmgn", "no_price_exit", str(e)[:200])
+            self._np_retry[oid] = now + 120.0
+        finally:
+            self._settling.discard(oid)
+
     def _trail_rows(self):
         rows = self.c.db.rows("SELECT * FROM gmgn_orders WHERE status='open' AND mode='LIVE'")
         return [r for r in rows if r.get("entry_price") and not r.get("exit_reason") and r.get("a_kind") != "copy"]
@@ -3665,6 +3748,7 @@ class GmgnTrader:
         px = await self.exit_prices(rows, pairs)
         s, now = self.s, self.c.clock()
         self._price_gap(rows, px, now)                       # DECISION 108: no exit price for > 10 s is logged
+        await self._no_price_exits(rows, px, now)            # DECISION 210: copy positions with no price for cpy.no_price_exit_min are sold
         for o in rows:
             if o["id"] in self._settling:
                 continue

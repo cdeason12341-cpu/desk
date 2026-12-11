@@ -115,7 +115,7 @@ EXIT_TEXT.update({"hd tp": "take profit", "hd stop": "stop", "hd max hold": "max
                   "qf trail": "trailing take-profit",
                   "yc tp": "take profit", "yc stop": "stop", "yc max hold": "max hold time",       # DECISION 156
                   "yca tp": "take profit", "yca stop": "stop", "yca max hold": "max hold time",   # DECISION 167
-                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit",
+                  "cpy tp": "take profit", "cpy stop": "stop", "cpy max hold": "max hold time", "cpy mirror": "he sold", "cpy tp_trail": "trailing take profit", "cpy no price": "no price",
                   "mom tp": "take profit", "mom stop": "stop", "mom max hold": "max hold time", "mom trail": "trailing take profit"})   # DECISION 170 / 198
 
 
