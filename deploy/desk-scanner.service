@@ -1,0 +1,21 @@
+[Unit]
+Description=Desk early-coin scanner (DECISION 211: ALERTS ONLY + paper log; no orders, no wallet, no GMGN, no Helius; PumpPortal + public RPC + DexScreener + RugCheck; writes data/scanner.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/early_scanner.py
+Environment=TZ=America/Chicago
+Environment=SCN_MAX_PER_HOUR=6
+Restart=always
+RestartSec=30
+Nice=10
+CPUQuota=15%
+MemoryMax=120M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -2678,3 +2678,16 @@ Owner: add a rule for copy positions that have no price (max-wait sell). Ticket 
 - token_balance: when the exit-lane RPC errors (net._rpc_with_fallback only fails over on a 429, not on a timeout/5xx), the desk now logs why (once per 5 min) and asks the free public RPCs (rpc_fast) the same read-only question before the GMGN holdings fallback. Unknown stays unknown, never a guessed 0. The exact original error on HMfHa7 was not logged, so this cause is probable, not proven.
 - Restart 12:56:38 PM CT. Tests: tests/test_copy_d210.py (6). Suite: 10 failed / 1227 passed = the same 10 baseline failures.
 - Risk to know: a feed outage that hides prices for ALL copy positions would sell them after 5 min (that is what the rule says).
+
+
+## D211 (Dec 11 2026, owner t1122u): early-coin scanner, ALERTS ONLY
+Owner accepted a scanner that catches new Solana coins as early as free public data allows. No buys/sells, no live setting changes, no new strategy.
+- early_scanner.py, own unit desk-scanner (deploy/desk-scanner.service: Nice 10, CPUQuota 15%, MemoryMax 120M, journal output), own DB data/scanner.db, rotating log logs/scanner.log (5 MB x 3). The trading desk was not restarted or touched. Stop: systemctl disable --now desk-scanner.
+- Free sources only: PumpPortal data websocket (pump.fun creates + graduations), public Solana RPC websocket logsSubscribe on smart wallets + getTransaction (api.mainnet-beta / publicnode), DexScreener tokens API, RugCheck report, coin metadata JSON. No HELIUS_API_KEY, no desk paid RPC, no GMGN.
+- Smart wallets: 7mZz and H9VF (+ anything in cpy.wallets), udH4u5k3 (watch list), A7NPQ and DDW7 (v12 research: the only ones with a positive candle-exit cross-check).
+- Triggers: new (pump.fun coin 4-30 min old: mcap $15k-$400k, >= 40 buys in 5 min at >= 1.5x sells, >= $25k 1 h volume, a social link); smart (coin <= 6 h old, mcap $10k-$3M, liq >= $5k off the curve, 2+ smart wallets, or 1 wallet plus >= 20 buys/5 min at >= 1.2x sells and >= $10k 1 h volume); grad (just graduated: mcap $40k-$2M, liq >= $15k, >= $50k 1 h volume, buys >= 1.3x sells, a social link).
+- Safety (all triggers): mint + freeze authority revoked; no RugCheck danger on creator rug history / authorities / copycat / rugged; top holder <= 15% and top 10 <= 35% (pool/curve accounts excluded); dev holds <= 5%; dev < 3 launches seen in 24 h and < 5 earlier tokens on RugCheck; < 5 insider wallets (RugCheck graph).
+- Alerts: "Desk scanner: new coin NAME passed checks" / "smart wallets bought NAME" / "NAME graduated and passed checks", details underneath (age, mcap, liq, buys/sells, dev history, smart wallets, RugCheck, X link, FOMO r=savipww link, DexScreener link). Push first, Telegram backup, via the desk's own Telegram/WebPush classes (send only, never getUpdates). One alert per coin ever; at most 6 per rolling hour; coins over the cap are still paper-logged (sent=0).
+- Paper log: every passed coin with price/mcap at alert and at +5m/+15m/+1h/+4h (alerts table; -1 = pair gone). Near-miss evals kept 30 days.
+- Not possible free: X chatter (no free X search); dev history only from RugCheck plus our own feed since start; PumpPortal per-trade feed needs a paid key, so early buyers are only seen for the listed smart wallets.
+- Tests: tests/test_early_scanner.py (8). Suite: 10 failed = baseline.
