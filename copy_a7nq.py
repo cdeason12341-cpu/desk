@@ -310,8 +310,32 @@ def fmt_push(kind, name, detail, label=None):
     return f"{label or LABEL}: {kind} {name}\n{detail}"
 
 
-def clamp_usd(s, his_usd):
-    """t945u: 1% of HIS spend, clamped $3..$8. Depends on nothing else (no P&L, no balance): never compounds or scales up after wins."""
+def wallet_ticket_map(s) -> dict:
+    """DECISION 208: cpy.wallet_ticket_usd, JSON map wallet -> flat USD ticket. Missing / bad = {} (old behaviour)."""
+    try:
+        raw = s["cpy.wallet_ticket_usd"]
+    except Exception:
+        return {}
+    try:
+        d = json.loads(raw) if isinstance(raw, str) else raw
+        return {str(k): float(v) for k, v in (d or {}).items() if float(v) > 0} if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def wallet_ticket(s, wallet):
+    """DECISION 208: this wallet's flat ticket override, or None."""
+    if not wallet:
+        return None
+    return wallet_ticket_map(s).get(str(wallet).strip())
+
+
+def clamp_usd(s, his_usd, wallet=None):
+    """t945u: 1% of HIS spend, clamped $3..$8. Depends on nothing else (no P&L, no balance): never compounds or scales up after wins.
+    DECISION 208: a wallet listed in cpy.wallet_ticket_usd gets that flat ticket instead."""
+    o = wallet_ticket(s, wallet)
+    if o is not None:
+        return round(float(o), 2)
     raw = float(s["cpy.pct"]) / 100.0 * float(his_usd or 0)
     top = min(float(s["cpy.max_usd"]), float(s["cpy.trade_usd"]))
     return round(min(max(raw, float(s["cpy.min_usd"])), top), 2)
@@ -791,11 +815,11 @@ class CopyQ:
             if paper:                                              # DECISION 190: a paper wallet never pushes, never counts as a live skip
                 why = f"{self.paper_label()}: {why}"
                 self.sig_row(ev, nm or name, "passed", why, px, mc, liq, oid, info)
-                self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
+                self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd, self.wallet()))
                 return
             self.sig_row(ev, nm or name, "passed", why, px, mc, liq, oid, info)
             self.timing(ev, "buy", nm or name, "skipped", why, oid, ticket=ticket)
-            self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd))
+            self.track_missed(ev, nm or name, why, px or his_px, ticket or clamp_usd(c.s, his_usd, self.wallet()))
             if not any(k in why for k in QUIET):
                 await self.push(fmt_push("skipped", nm or name, why + " · not copied", self.label()), mint)
 
@@ -825,7 +849,7 @@ class CopyQ:
             return await skip("no SOL price")
         his_usd = ev["sol"] / LAM * sol
         his_px = ev["his_px"] = (his_usd / (ev["tok"] / 10 ** ev["dec"])) if ev.get("tok") else None
-        ticket = clamp_usd(c.s, his_usd)
+        ticket = clamp_usd(c.s, his_usd, self.wallet())
         # DECISION 175 / 179: price from the chain. The pool is named in his own buy tx; current price, liquidity and
         # market cap come from its on-chain accounts (free RPC); HIS price from the TradeEvent (or curve lamports / 1.00775).
         # If the chain read cannot price the pool, DexScreener is not used for the guard: his_px stays SOL-spent /

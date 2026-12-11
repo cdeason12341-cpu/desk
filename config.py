@@ -734,6 +734,8 @@ SPECS += [
     _s("cpy.wallets", "", kind="str", aliases=("cpy wallets", "copy wallets")),
     # DECISION 190 (owner t1054u): wallets on this list are still watched but their buys are SIMULATED (cpy_missed 'paper' rows), never ordered. Hot-loaded.
     _s("cpy.paper_wallets", "", kind="str", aliases=("cpy paper wallets", "copy paper wallets")),
+    # DECISION 208 (owner t1116u): per-wallet flat copy ticket, JSON map wallet -> USD, e.g. {"H9VF...": 50}. "{}" = every wallet uses clamp_usd as before.
+    _s("cpy.wallet_ticket_usd", "{}", kind="str", aliases=("cpy wallet ticket", "copy wallet ticket")),
     _s("cpy.pct", 1.0, 0.01, 100, aliases=("cpy pct",), fmt="{v:g}%"),
     _s("cpy.min_usd", 3.0, 1, 1000, aliases=("cpy min",), fmt="${v:,.2f}"),
     _s("cpy.max_usd", 8.0, 1, 1000, aliases=("cpy max",), fmt="${v:,.2f}"),
@@ -849,9 +851,41 @@ def display(spec: Spec, v) -> str:
         return str(v)
 
 
+def normalize_wallet_ticket(raw) -> str:
+    """DECISION 208: '{"<wallet>": <usd>, ...}' (dict or JSON text) -> canonical JSON text. '{}' / 'none' = no override."""
+    import json as _j
+    if isinstance(raw, dict):
+        d = raw
+    else:
+        t = str(raw or "").strip()
+        if t.lower() in ("", "none", "off", "{}"):
+            return "{}"
+        try:
+            d = _j.loads(t)
+        except ValueError:
+            raise SettingError("cpy.wallet_ticket_usd must be a JSON map like {\"<wallet>\": 50}")
+    if not isinstance(d, dict):
+        raise SettingError("cpy.wallet_ticket_usd must be a JSON map like {\"<wallet>\": 50}")
+    out = {}
+    for k, v in d.items():
+        k = str(k).strip()
+        if not (32 <= len(k) <= 44 and k.isalnum()):
+            raise SettingError("cpy.wallet_ticket_usd keys must be Solana wallet addresses")
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            raise SettingError("cpy.wallet_ticket_usd values must be dollar amounts")
+        if not (1.0 <= v <= 1000.0):
+            raise SettingError("cpy.wallet_ticket_usd values must be $1..$1000")
+        out[k] = round(v, 2)
+    return _j.dumps(out, sort_keys=True)
+
+
 def parse_value(spec: Spec, raw) -> object:
     if spec.key in OFF_ZERO and isinstance(raw, str) and raw.strip().lower() in ("off", "none", "no limit"):
         raw = "0"
+    if spec.key == "cpy.wallet_ticket_usd" and isinstance(raw, dict):                  # DECISION 208
+        return normalize_wallet_ticket(raw)
     if not isinstance(raw, str):
         val = raw
     else:
@@ -869,6 +903,8 @@ def parse_value(spec: Spec, raw) -> object:
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", r):
                 raise SettingError(f"{spec.key} must be HH:MM (00:00 to 23:59)")
             return r
+        if spec.kind == "str" and spec.key == "cpy.wallet_ticket_usd":                  # DECISION 208: JSON map, keep its commas
+            return normalize_wallet_ticket(raw)
         if spec.kind == "str":
             if not r:
                 raise SettingError(f"{spec.key} can't be empty")

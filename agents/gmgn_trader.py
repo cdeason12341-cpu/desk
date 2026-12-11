@@ -717,6 +717,12 @@ def check_caps(s, db, night, mode, size_usd, lamports, sol_usd, wallet_lamports,
     strategy='A'|'B' (DECISION 71): that strategy's own open slots / night tickets, and its share of the wallet."""
     cap = (a2_cap_usd(s) if strategy == "A2" else f_trade_cap(s, strategy) if strategy in ("F", "HD", "QF", "YC", "YCA", "CPY", "MOM")
            else float(s["gmgn.cap_trade_usd"]))   # DECISION 111 / 125 / 133: F and Hot Dip cap is max_trade_usd when pct sizing is on
+    if strategy == "CPY" and size_usd > cap:            # DECISION 208: a per-wallet ticket override (cpy.wallet_ticket_usd) may exceed cpy.trade_usd
+        try:
+            import copy_a7nq as _cq
+            cap = max([cap] + list(_cq.wallet_ticket_map(s).values()))
+        except Exception:
+            pass
     if strategy is None:
         mx, tickets = int(s["gmgn.max_open"]), int(s["gmgn.max_tickets_night"])
     else:
