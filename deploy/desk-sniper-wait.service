@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk Sniper (paper) (DECISION 212: PAPER ONLY, no safety checks; no orders, no wallet, no GMGN, no Helius, no push; PumpPortal create feed + public-RPC bonding-curve reads; writes data/sniper_wait.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/sniper_wait.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=30
+Nice=10
+CPUQuota=25%
+MemoryMax=200M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

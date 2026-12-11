@@ -2691,3 +2691,12 @@ Owner accepted a scanner that catches new Solana coins as early as free public d
 - Paper log: every passed coin with price/mcap at alert and at +5m/+15m/+1h/+4h (alerts table; -1 = pair gone). Near-miss evals kept 30 days.
 - Not possible free: X chatter (no free X search); dev history only from RugCheck plus our own feed since start; PumpPortal per-trade feed needs a paid key, so early buyers are only seen for the listed smart wallets.
 - Tests: tests/test_early_scanner.py (8). Suite: 10 failed = baseline.
+
+
+## D212 (Dec 11 2026, owner t1123u): "Sniper (paper)", no safety checks, PAPER ONLY
+Owner: paper bot with no safety checks that buys brand-new coins as soon as possible, holds 20 s, sells if up, otherwise waits until up.
+- sniper_wait.py, own unit desk-sniper-wait (deploy/desk-sniper-wait.service: Nice 10, CPUQuota 25%, MemoryMax 200M), own DB data/sniper_wait.db, rotating log logs/sniper_wait.log (5 MB x 3). No orders, no wallet, no GMGN, no Helius, no push, no desk settings; the trading desk was not restarted. Stop: systemctl disable --now desk-sniper-wait. Summary: .venv/bin/python sniper_wait.py --summary (also stored in meta 'summary' each minute for a PWA).
+- Every create on the free PumpPortal feed gets a paper buy, no filters. Only mechanical skips are logged: not a pump.fun SOL curve (other pools, curves quoted in another token), curve unreadable, an entry read more than 8 s late (free RPC could not keep up), the 2500-position cap. Prices come from bonding-curve account reads (getMultipleAccounts, two public RPCs in turn, a 403/429 rests an endpoint 30 s). PumpPortal subscribeTokenTrade needs a funded API key, so it is not used.
+- Fill assumptions (also in meta 'assumptions'): $25 ticket stored per trade; entry = first curve read at or after create + 1.5 s (actual lag recorded); 1% fee each side; constant-product slippage on the virtual reserves; $0.14 tx fee each side. "Up" = net positive after exit fee, impact and both tx fees. The sell is decided on one read and filled on the first read 1.5 s later (no hindsight).
+- Stuck: reserves unchanged 10 min, curve account gone 60 s, or 24 h old and still not up -> stuck at its last mark-to-market net value; kept in every statistic. Net value if cut at +20s/1m/5m/15m/1h/4h recorded per trade (v20s added at the first restart, so older rows lack it).
+- Tests: tests/test_sniper_wait.py (9). Suite: 10 failed / 1244 passed = baseline 10.
