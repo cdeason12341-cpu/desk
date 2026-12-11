@@ -2373,15 +2373,38 @@ class GmgnTrader:
             return {"status": "exiting", "repair": "none_held"}
         held = await self.token_balance(o["mint"])
         if held and held > 0:
-            await self.push(f"GMGN · ALERT {o['name']}: couldn't attach a stop and the market sell FAILED. "
-                            f"Your wallet still holds it. Open GMGN and sell it yourself now.", kind="gmgn_alert", mint=o["mint"])
+            await self.alert_once(oid, "sell_failed_held", f"GMGN · ALERT {o['name']}: couldn't attach a stop and the market sell FAILED. "
+                                  f"Your wallet still holds it. Open GMGN and sell it yourself now.", o["mint"])
         elif held == 0:
-            await self.push(f"GMGN · {o['name']}: sold, your wallet holds none of it.", kind="gmgn_alert", mint=o["mint"])
+            await self.alert_once(oid, "sold_none_held", f"GMGN · {o['name']}: sold, your wallet holds none of it.", o["mint"])
             return {"status": "exiting", "repair": "none_held"}
         else:
-            await self.push(f"GMGN · ALERT {o['name']}: couldn't attach a stop and the market sell failed; I can't read your "
-                            f"balance right now. Check GMGN.", kind="gmgn_alert", mint=o["mint"])
+            await self.alert_once(oid, "sell_failed_unknown", f"GMGN · ALERT {o['name']}: couldn't attach a stop and the market sell failed; I can't read your "
+                                  f"balance right now. Check GMGN.", o["mint"])
         return {"status": "open", "repair": "failed"}
+
+    FAIL_ALERT_MAX = 2          # DECISION 209: one alert for a repeating failure, plus at most one follow-up when the state changes
+
+    async def alert_once(self, oid, event, text, mint):
+        """DECISION 209 (owner t1117u): one alert per (position, event type), persisted so a restart does not repeat it.
+        repair() runs again every minute while a position has no GMGN exit and the sell keeps failing: before this it paged
+        53 times for one coin (HMfHa7, Dec 11). A 'sell_failed_*' event may alert at most FAIL_ALERT_MAX times per position
+        (the first failure, then one follow-up if the state changes, e.g. balance unknown -> wallet still holds it)."""
+        db = self.c.db
+        key = f"alert_once:{oid}:{event}"
+        try:
+            if db.meta(key):
+                return False
+            if event.startswith("sell_failed"):
+                n = int(db.meta(f"alert_once:{oid}:fail_n") or 0)
+                if n >= self.FAIL_ALERT_MAX:
+                    db.set_meta(key, time.time())
+                    return False
+                db.set_meta(f"alert_once:{oid}:fail_n", n + 1)
+            db.set_meta(key, time.time())
+        except Exception as e:
+            self.c.error("gmgn", "alert_once", str(e)[:200])
+        return await self.push(text, kind="gmgn_alert", mint=mint)
 
     def _sell_cap(self):
         """DECISION 145: live sell-retry limits (defaults 5 attempts / 180s / 40% final slip)."""

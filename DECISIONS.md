@@ -2659,3 +2659,12 @@ Approval: owner t1116u (Dec 11, 9:52 AM CT), "The wallet making all these buys l
 - Not changed: loss caps ($75 daily, $50 per wallet), max_open 5, stops, TP.
 - Tests: tests/test_copy_d208.py (4 tests). Full suite on tests/: 1218 passed, 10 failed (the baseline 10). (An earlier run over the whole repo showed 626 failures because it also collected the old copies under data/pre_timeout_20261120_1503; that is not a code problem.)
 - Pre-restart: no in-flight orders; two held H9VF copy positions (#644, #645, $25 each) left open; frozen bags #465, 466, 469, 471, 478, #503-#506 untouched. Backups /root/desk_pre_d208_20261211_102205.db (integrity ok) and /root/code_pre_d208_20261211_102205.tgz (taken after the code edit; the pre-edit files are /root/d208_stage/*.live).
+
+
+## D209 (Dec 11 2026, owner t1117u): copy loss caps raised, rug review, repeating alert fixed
+Owner: "Raise it to 100 but go check everything ... that coin rugged and it confused the desk and I kept getting that notification ... only sends once".
+- Caps: cpy.max_loss_per_wallet_usd 50 -> 100 and cpy.max_loss_usd 75 -> 150 (force, source owner-chat t1117u). Ticket NOT changed (H9VF stays $50, 7mZz $25). Restart 12:44:43 PM CT (caps are not hot-loaded).
+- Review of H9VF #645+: #648 (3PYxbc) -$46.56 and #649 (HMfHa7) -$44.92, both rugs, both realized and counted toward the caps (H9VF net since 8 AM about -$74). Desk pnl matches on-chain wallet SOL deltas for every checked trade, so accounting is right. #649 had no price feed for ~57 min (stop could not evaluate); the -60% server-side stop never attached (GMGN 4003006 rejects a stop above the current price); closed by the cpy stop when a price came back. Nothing was manually sold.
+- Repeating alert: repair() re-ran every ~60 s on #649 (no exit order, balance unreadable on the exit RPC lane, sell refused "not selling blind", no repair marker persisted) and pushed the same gmgn_alert 56 times (11:03-12:07 CT).
+- Fix (agents/gmgn_trader.py): alert_once(oid, event, text, mint) persists a marker per position + event type in meta (survives restart); failure alerts are capped at 2 per position (first failure + one follow-up if the state changes, e.g. balance unknown -> wallet still holds it). Labels/headlines unchanged. Tests: tests/test_copy_d209.py (3). Suite: 10 failed / 1221 passed = the 10 baseline failures.
+- Still open: why the exit-lane token balance read failed for a rugged mint; realized-only loss caps cannot see a stuck/unpriced losing position; no max-wait rule for positions with no price.
