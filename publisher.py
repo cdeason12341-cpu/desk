@@ -52,6 +52,9 @@ class Builder:
         ypc = self.young_coin()                      # DECISION 137: Young Coin (paper) tab
         if ypc is not None:
             files["ypc.json"] = ypc
+        tk = self.tiktok()                           # DECISION 214: TikTok strats (paper) tab
+        if tk is not None:
+            files["tiktok.json"] = tk
         files["strat_feed.json"] = self.strat_feed()
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
@@ -88,6 +91,15 @@ class Builder:
             return strat_f.scorecard(self.c)
         except Exception as e:
             self.c.error("publisher", "strat_f", str(e)[:200])
+            return None
+
+    def tiktok(self):
+        """DECISION 214: the five TikTok paper strategies, daily P&L since 8 AM CT + all-time (read-only sqlite, own DBs)."""
+        try:
+            import tiktok_paper
+            return tiktok_paper.scorecard()
+        except Exception as e:
+            self.c.error("publisher", "tiktok", str(e)[:200])
             return None
 
     def strat_hd(self):

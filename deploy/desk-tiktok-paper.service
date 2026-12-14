@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk TikTok strats (paper) (DECISION 214: PAPER ONLY; no orders, no wallet, no GMGN, no Helius, no push; free public RPC + DexScreener + CoinGecko + Google News RSS; writes data/tiktok_paper.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/tiktok_paper.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=30
+Nice=10
+CPUQuota=25%
+MemoryMax=150M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=Desk Dev trading (paper) (DECISION 213: PAPER ONLY; no orders, no wallet, no GMGN, no Helius, no push; PumpPortal feed + DexScreener + RugCheck + public RPC; writes data/sniper_dev.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/sniper_dev.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=30
+Nice=10
+CPUQuota=25%
+MemoryMax=150M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
