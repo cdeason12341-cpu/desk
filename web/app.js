@@ -1259,26 +1259,39 @@
     if ((m.signals || []).length) h += `<h1>Recent live signals</h1><div class="card list">${m.signals.slice(0, 12).map(x => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(x.name || short(x.mint))} · ${esc(x.action === "passed" ? "skipped" : x.action)}</div><div class="s" style="white-space:normal">${esc(x.reason || "")}</div></div><div class="r"><div class="s">${tmCT(x.ts)}</div></div></div>`).join("")}</div>`;
     return h + `<div class="hint">${esc(m.note || "")} This app is read-only.</div>`;
   }
-  function tiktokStrats() {   // DECISION 214: five TikTok strategies, PAPER only
+  function tiktokStrats() {   // DECISION 214: TikTok strategies, PAPER only. D215: On-chain only, gross and net (after realistic costs)
     const g = gate(); if (g) return g;
     const d = F("tiktok.json");
-    if (!d) return `<h1>TikTok strats</h1>` + emptyBox("Not published yet", "The five TikTok paper strategies show here once the desk publishes them.");
+    if (!d) return `<h1>TikTok strats</h1>` + emptyBox("Not published yet", "The On-chain paper strategy shows here once the desk publishes it.");
     const cls = v => (v || 0) >= 0 ? "green" : "red";
-    let h = `<h1>TikTok strats <span class="badge" style="margin-left:6px">PAPER</span></h1>
-      <div class="card paper"><div class="sub">All five today (resets 8 AM CT)</div><div class="big ${cls(d.today)}">${money(d.today || 0)}</div>
-      <div class="sub" style="font-size:11px">All time ${money(d.allTime || 0)} · ${money(d.ticketUsd || 25)} a buy · fees and slippage included</div></div>`;
-    (d.strats || []).forEach(s => {
+    const strats = d.strats || [];
+    if (!d.d215) {   // desk.service still publishing the D214 payload: show On-chain only, with the D214 cost figures
+      const s = strats.find(x => x.key === "onchain");
+      if (!s) return `<h1>TikTok strats</h1>` + emptyBox("No On-chain data", "");
       const t = s.today || {}, a = s.all || {};
-      h += `<h1>${esc(s.name)}</h1><div class="card paper"><div class="rowx"><div class="sub">Today (resets 8 AM CT)</div><span class="badge">PAPER</span></div>
+      return `<h1>TikTok strats <span class="badge" style="margin-left:6px">PAPER</span></h1><h1>${esc(s.name)}</h1>
+        <div class="card paper"><div class="sub">Today (resets 8 AM CT)</div><div class="big ${cls(t.netUsd)}">${money(t.netUsd || 0)}</div>
+        <div class="sub">${t.trades || 0} closed · ${s.open || 0} open (${money(s.openMtmUsd || 0)} marked)</div>
+        <div class="sub" style="font-size:11px">All time ${money(a.netUsd || 0)} · ${a.trades || 0} trades</div></div>
+        <div class="hint">Paper only. Gross vs net (realistic costs) appears once the desk publishes the new figures. This app is read-only.</div>`;
+    }
+    let h = `<h1>TikTok strats <span class="badge" style="margin-left:6px">PAPER</span></h1>`;
+    strats.forEach(s => {
+      const t = s.today || {}, a = s.all || {};
+      const wr = (w, n) => n ? Math.round(100 * (w || 0) / n) + "%" : "—";
+      h += `<h1>${esc(s.name)}</h1><div class="card paper"><div class="rowx"><div class="sub">Today net, after costs (resets 8 AM CT)</div><span class="badge">PAPER</span></div>
         <div class="big ${cls(t.netUsd)}">${money(t.netUsd || 0)}</div>
-        <div class="sub">${t.trades || 0} closed${t.trades ? " · " + Math.round(100 * (t.wins || 0) / t.trades) + "% wins" : ""} · ${s.open || 0} open (${money(s.openMtmUsd || 0)} marked)</div>
-        <div class="sub" style="font-size:11px">All time ${money(a.netUsd || 0)} · ${a.trades || 0} trades${a.stuck ? " · " + a.stuck + " stuck" : ""}</div></div>`;
+        <div class="sub">Today gross (no costs) <span class="${cls(t.grossUsd)}">${money(t.grossUsd || 0)}</span> · ${t.trades || 0} closed · wins net ${t.winsNet || 0} / gross ${t.winsGross || 0}${t.trades ? " (" + wr(t.winsNet, t.trades) + " net)" : ""}</div>
+        <div class="sub">${s.open || 0} open, marked: net <span class="${cls(s.openNetUsd)}">${money(s.openNetUsd || 0)}</span> · gross <span class="${cls(s.openGrossUsd)}">${money(s.openGrossUsd || 0)}</span></div>
+        <div class="sub" style="font-size:11px">All time net ${money(a.netUsd || 0)} · gross ${money(a.grossUsd || 0)} · ${a.trades || 0} trades · wins net ${a.winsNet || 0} / gross ${a.winsGross || 0}${a.trades ? " · costs " + money(-(a.costUsd || 0)) : ""}</div></div>`;
+      const wl = Object.entries(s.wallets || {});
+      if (wl.length) h += `<div class="card" style="white-space:normal;margin:8px 0 12px"><div class="sub"><b>By wallet</b> (closed)</div>${wl.map(([w, v]) => `<div class="sub">${esc(w)}: ${v.trades} trades · net <span class="${cls(v.netUsd)}">${money(v.netUsd || 0)}</span> · gross <span class="${cls(v.grossUsd)}">${money(v.grossUsd || 0)}</span></div>`).join("")}</div>`;
       const rec = s.recent || [];
-      if (rec.length) h += `<div class="card list">${rec.map(o => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(o.name || "?")}${o.variant && o.variant !== s.key ? " · " + esc(o.variant) : ""} <span class="badge">PAPER</span></div>
-        <div class="s">${o.status === "open" ? "open" : esc(o.exit || o.status || "")} · ${o.ts ? tmCT(o.ts * 1000) : ""}</div></div><div class="r"><div class="${cls(o.pnlUsd)}">${money(o.pnlUsd || 0)}</div></div></div>`).join("")}</div>`;
+      if (rec.length) h += `<div class="card list">${rec.map(o => `<div class="row" style="cursor:default"><div class="grow"><div class="t">${esc(o.name || "?")} <span class="badge">PAPER</span></div>
+        <div class="s">${o.status === "open" ? "open, marked" : esc(o.exit || o.status || "")} · ${o.ts ? tmCT(o.ts * 1000) : ""} · gross ${money(o.grossUsd || 0)}</div></div><div class="r"><div class="${cls(o.netUsd)}">${money(o.netUsd || 0)}</div><div class="s">net</div></div></div>`).join("")}</div>`;
       else h += emptyBox("No " + s.name + " trades yet", "Simulated trades show here (not real money).");
     });
-    return h + `<div class="hint">${esc(d.note || "")} This app is read-only.</div>`;
+    return h + `<div class="hint">${esc((d.costModel || {}).text || "")} Today resets at 8 AM CT. This app is read-only.</div>`;
   }
   function cpyTitle(b) { return (b && b.title) || "Copy A7NPQ"; }   // DECISION 178: "Copy A7NPQ" or "Copy A7NPQ + 6WoM" when the second wallet is on
   function copyA7() {   // DECISION 170 (owner t939u / t940u): Copy A7NPQ LIVE, real money, 1% of its buys clamped $3-$8, with end-to-end latency

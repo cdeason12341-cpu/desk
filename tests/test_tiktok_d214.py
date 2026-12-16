@@ -1,4 +1,5 @@
-"""DECISION 214: the other four TikTok strategies on paper (on-chain, news, scalping, utility) + the 8 AM CT scorecard for the PWA tab."""
+"""DECISION 214: the other four TikTok strategies on paper (on-chain, news, scalping, utility) + the 8 AM CT scorecard for the PWA tab.
+DECISION 215: only On-chain stays; News / Scalping / Utility signals are refused, and the scorecard shows On-chain gross + net."""
 import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -69,8 +70,12 @@ def test_dip_signal_needs_the_whole_pattern():
 
 def test_signal_entry_tp_and_dedupe(tmp_path):
     b, clock = make(tmp_path)
-    assert b.signal("scalp", M, "Foo", "dip", delay=3.0, variants=["scalp15", "scalp20", "scalp30"]) == 3
-    assert b.signal("scalp", M, "Foo", "dip", variants=["scalp15"]) == 0                       # same coin inside the hour
+    tt.ACTIVE = ("onchain", "scalp")                                                          # exercise the shared exit engine
+    try:
+        assert b.signal("scalp", M, "Foo", "dip", delay=3.0, variants=["scalp15", "scalp20", "scalp30"]) == 3
+        assert b.signal("scalp", M, "Foo", "dip", variants=["scalp15"]) == 0                   # same coin inside the hour
+    finally:
+        tt.ACTIVE = ("onchain",)
     clock["t"] = T0 + 5
     b.apply({M: q(1.0)}, clock["t"])
     assert len(b.open) == 3 and not b.pending                                                 # one entry, three exit books
@@ -86,14 +91,16 @@ def test_signal_entry_tp_and_dedupe(tmp_path):
 
 def test_pending_gives_up_and_dead_price_is_stuck(tmp_path):
     b, clock = make(tmp_path)
-    b.signal("news", M, "Foo", "kw", delay=20.0)
+    b.con.execute("INSERT INTO positions(strat,variant,mint,name,signal_ts,ready_ts,status) VALUES('onchain','onchain',?, 'Foo', ?, ?, 'pending')",
+                  (M, T0, T0 + 4.0))
+    b.pending[1] = {"id": 1, "strat": "onchain", "variant": "onchain", "mint": M, "ready": T0 + 4.0, "signal": T0}
     clock["t"] = T0 + 700
     b.apply({}, clock["t"])
     assert b.con.execute("SELECT status FROM positions").fetchone()[0] == "no_entry"
     b2, c2 = make(tmp_path)
     b2.con.execute("DELETE FROM positions")
     b2.pending.clear(); b2.open.clear()
-    b2.signal("utility", M, "Foo", "cto", delay=3.0)
+    b2.signal("onchain", M, "Foo", "udH4 bought", delay=3.0)
     c2["t"] = T0 + 5
     b2.apply({M: q(1.0)}, c2["t"])
     c2["t"] = T0 + 5 + tt.STUCK_NOPRICE_S + 1
@@ -104,7 +111,7 @@ def test_pending_gives_up_and_dead_price_is_stuck(tmp_path):
 
 def test_hourly_cap(tmp_path):
     b, clock = make(tmp_path)
-    assert [b.allow("news", 6) for _ in range(8)] == [True] * 6 + [False] * 2
+    assert [b.allow("onchain", 6) for _ in range(8)] == [True] * 6 + [False] * 2
     clock["t"] += 3601
     assert b.allow("news", 6)
 
@@ -115,23 +122,36 @@ def test_scorecard_daily_reset_at_8am_ct_and_all_time(tmp_path):
     path = str(tmp_path / "t.db")
     con = tt.open_db(path)
     old, new = datetime(2026, 12, 13, 20, 0, tzinfo=CT).timestamp(), datetime(2026, 12, 14, 9, 0, tzinfo=CT).timestamp()
-    for strat, ts, pnl, st in (("news", old, -5.0, "closed"), ("news", new, 3.0, "closed"), ("utility", new, -2.0, "stuck")):
-        con.execute("INSERT INTO positions(strat,variant,mint,name,status,entry_ts,exit_ts,pnl_usd,last_pnl) VALUES(?,?,?,?,?,?,?,?,?)", (strat, strat, "m", "N", st, ts - 60, ts, pnl, pnl))
-    con.execute("INSERT INTO positions(strat,variant,mint,name,status,entry_ts,last_pnl) VALUES('scalp','scalp15','m','N','open',?,?)", (new, -1.5))
-    dev = sqlite3.connect(str(tmp_path / "d.db"))
-    dev.execute("CREATE TABLE trades(mint TEXT, cohort TEXT, status TEXT, entry_ts REAL, exit_ts REAL, exit_reason TEXT, pnl_usd REAL, last_pnl REAL)")
-    dev.execute("INSERT INTO trades VALUES('devmint111','dev','closed',?,?,'trail',4.0,4.0)", (new - 100, new))
-    dev.execute("INSERT INTO trades VALUES('skipped11','skip_sample','closed',?,?,'stop',-9.0,-9.0)", (new - 100, new))
-    dev.commit(); dev.close()
-    d = tt.scorecard(datetime(2026, 12, 14, 15, 0, tzinfo=CT).timestamp(), path, str(tmp_path / "d.db"))
-    by = {s["key"]: s for s in d["strats"]}
-    assert [s["key"] for s in d["strats"]] == ["dev", "onchain", "news", "scalp", "utility"]
-    assert by["news"]["today"]["netUsd"] == 3.0 and by["news"]["all"]["netUsd"] == -2.0 and by["news"]["all"]["trades"] == 2
-    assert by["utility"]["today"]["stuck"] == 1 and by["scalp"]["open"] == 1 and by["scalp"]["openMtmUsd"] == -1.5
-    assert by["dev"]["all"]["netUsd"] == 4.0                                                   # skip_sample trades are not counted
-    assert d["allTime"] == 0.0 and "ALL-TIME" in tt.format_summary(d)
-    d2 = tt.scorecard(datetime(2026, 12, 15, 9, 0, tzinfo=CT).timestamp(), path, str(tmp_path / "d.db"))
+    ins = "INSERT INTO positions(strat,variant,mint,name,note,status,entry_ts,exit_ts,px0,exit_px,last_px,liq0,last_liq,ticket_usd) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    con.execute(ins, ("onchain", "onchain", "m1", "A", "udH4 bought", "closed", old - 60, old, 1.0, 0.8, 0.8, 20000, 20000, 25.0))      # yesterday
+    con.execute(ins, ("onchain", "onchain", "m2", "B", "udH4 bought", "closed", new - 60, new, 1.0, 1.3, 1.3, 20000, 20000, 25.0))      # today, +30%
+    con.execute(ins, ("onchain", "onchain", "m3", "C", "udH4 bought", "open", new - 60, None, 1.0, None, 1.02, 20000, 20000, 25.0))    # open, +2% gross
+    con.execute(ins, ("news", "news", "m4", "D", "kw", "closed", new - 60, new, 1.0, 2.0, 2.0, 20000, 20000, 25.0))                  # removed strategy
+    d = tt.scorecard(datetime(2026, 12, 14, 15, 0, tzinfo=CT).timestamp(), path)
+    assert [s["key"] for s in d["strats"]] == ["onchain"] and d["d215"] is True
+    s = d["strats"][0]
+    assert s["today"]["trades"] == 1 and s["today"]["grossUsd"] == 7.5 and 0 < s["today"]["netUsd"] < 7.5
+    assert s["all"]["trades"] == 2 and s["all"]["grossUsd"] == 2.5 and s["all"]["netUsd"] < s["all"]["grossUsd"]
+    assert s["open"] == 1 and s["openGrossUsd"] == 0.5 and s["openNetUsd"] < 0                  # +2% gross is a loss after costs
+    assert d["allTime"] == s["all"]["netUsd"] and "all-time net" in tt.format_summary(d)
+    d2 = tt.scorecard(datetime(2026, 12, 15, 9, 0, tzinfo=CT).timestamp(), path)
     assert d2["today"] == 0.0 and d2["allTime"] == d["allTime"]                                # a new 8 AM day starts at $0, the total stays
+
+
+def test_d215_removed_strategies_do_not_signal_and_costs_are_realistic(tmp_path):
+    b, clock = make(tmp_path)
+    for strat in ("news", "scalp", "utility"):
+        assert b.signal(strat, M, "Foo", "x") == 0
+    assert b.con.execute("SELECT count(*) FROM positions").fetchone()[0] == 0
+    assert b.signal("onchain", M, "Foo", "udH4 bought") == 1
+    g = tt.gross_pnl(25.0, 1.0, 1.1)
+    n = tt.realistic_net(25.0, 1.0, 20000.0, 1.1, 20000.0)
+    _, toks = tt.fill_entry(1.0, 25.0, 20000.0)
+    d214 = tt.net_pnl(toks, 1.1, 20000.0, 25.0)
+    assert abs(g - 2.5) < 1e-9 and n < d214 < g                                                # D215 net is stricter than the D214 model
+    assert 0.7 < d214 - n < 1.2                                                                # ~1.8% per side on ~$25
+    src = open(tt.__file__).read()
+    assert "news_loop(bk), utility_loop(bk), scalp_loop(bk)" not in src
 
 
 def test_module_is_paper_only_and_free():

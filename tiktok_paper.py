@@ -9,6 +9,13 @@ All four are priced from the free DexScreener tokens API (one batched call per <
            selling (m5 sells >= 60%), then >= 1% off the low with no new low for 2 min. Three books on the same entry: TP +15% / +20% / +30%,
            -10% stop, 60 min. Universe = DexScreener boosts (GeckoTerminal is rate limited from this droplet).
   utility  DexScreener community-takeover coins (stand-in for utility/community). Exit: trail +25% / 15% off peak, -30%, 24 h.
+DECISION 215 (owner t1132u): News, Scalping and Utility are removed (their loops no longer run; open paper rows marked 'removed'),
+and Dev trading (desk-sniper-dev) is stopped; all archived in /root/paper_archive_20261215/. Only On-chain keeps trading, on paper.
+D215 realistic cost model for On-chain (calibrated on the desk's own Strat B LIVE fills, see DECISIONS.md): the D214 costs (1% swap fee
+per side, price impact = ticket / (liq/2), $0.14 tx fee per side) plus an execution/delay haircut of 1.8% per side.
+  gross = ticket * (exit mid / entry mid - 1), no costs.  net = realistic-cost P&L (stored in pnl_net_usd, cost in cost_usd).
+  pnl_usd / last_pnl keep the D214 definition (history stays comparable).
+
 Fill model (all): $25, price impact = ticket / (liq/2) each side, 1% fee each side, $0.14 per transaction. Coarser than D212's curve
 reads: prices are DexScreener polls (10 s while young, 30 s later), so stops/targets fill at the polled price. Stuck (no price 10 min or
 24 h/max-hold passes without exit) is counted at the last mark-to-market net value.
@@ -23,6 +30,9 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = E("TT_DB", str(ROOT / "data" / "tiktok_paper.db"))
 LOG_PATH = E("TT_LOG", str(ROOT / "logs" / "tiktok_paper.log"))
 TICKET_USD, FEE, TX_FEE = E("TT_TICKET_USD", 25.0), 0.01, E("TT_TX_FEE_USD", 0.14)
+EXEC_HAIRCUT = E("TT_EXEC_HAIRCUT", 0.018)          # D215: extra execution/delay cost per side, on top of the D214 costs
+ACTIVE = ("onchain",)                               # D215: News / Scalping / Utility removed (owner t1132u)
+REMOVED = ("news", "scalp", "utility")
 DEX = "https://api.dexscreener.com"
 MIN_LIQ = 3000.0
 log = logging.getLogger("tiktok")
@@ -41,7 +51,8 @@ STUCK_NOPRICE_S = 600.0
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY AUTOINCREMENT, strat TEXT, variant TEXT, mint TEXT, name TEXT, note TEXT,
   signal_ts REAL, ready_ts REAL, status TEXT, why TEXT, entry_ts REAL, entry_lag REAL, px0 REAL, entry_px REAL, liq0 REAL, ticket_usd REAL, tokens REAL,
-  peak REAL, last_px REAL, last_liq REAL, last_px_ts REAL, last_pnl REAL, exit_ts REAL, exit_px REAL, exit_reason TEXT, pnl_usd REAL, hold_s REAL);
+  peak REAL, last_px REAL, last_liq REAL, last_px_ts REAL, last_pnl REAL, exit_ts REAL, exit_px REAL, exit_reason TEXT, pnl_usd REAL, hold_s REAL,
+  pnl_gross_usd REAL, pnl_net_usd REAL, cost_usd REAL, last_gross REAL, last_net REAL);
 CREATE INDEX IF NOT EXISTS pos_status ON positions(status);
 CREATE INDEX IF NOT EXISTS pos_sm ON positions(strat, mint);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
@@ -54,6 +65,10 @@ def open_db(path=DB_PATH):
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(positions)")}
+    for col in ("pnl_gross_usd", "pnl_net_usd", "cost_usd", "last_gross", "last_net"):     # D215 migration
+        if col not in have:
+            con.execute(f"ALTER TABLE positions ADD COLUMN {col} REAL")
     return con
 
 
@@ -96,6 +111,22 @@ def fill_entry(px, ticket, liq):
 
 def net_pnl(tokens, px, liq, ticket):
     return tokens * px * (1 - impact(ticket, liq)) * (1 - FEE) - ticket - 2 * TX_FEE
+
+
+def gross_pnl(ticket, px0, px):
+    """D215: mid-to-mid P&L with no costs at all."""
+    if not px0 or px is None:
+        return None
+    return ticket * (px / px0 - 1.0)
+
+
+def realistic_net(ticket, px0, liq0, px, liq):
+    """D215 realistic-cost P&L: D214 fill model (impact both sides, 1% fee both sides, $0.14 per tx) + 1.8% execution haircut per side."""
+    if not px0:
+        return None
+    eff = px0 * (1 + impact(ticket, liq0)) * (1 + EXEC_HAIRCUT)
+    toks = ticket * (1 - FEE) / eff
+    return toks * (px or 0.0) * (1 - impact(ticket, liq)) * (1 - EXEC_HAIRCUT) * (1 - FEE) - ticket - 2 * TX_FEE
 
 
 def exit_reason(prof, entry, peak, armed, px, age):
@@ -173,6 +204,8 @@ class Book:
         return r is not None
 
     def signal(self, strat, mint, name, note="", delay=4.0, variants=None):
+        if strat not in ACTIVE:                          # D215: removed strategies never open positions
+            return 0
         now = self.now()
         if self.seen_recently(strat, mint, 3600 if strat == "scalp" else 21600):
             return 0
@@ -254,12 +287,17 @@ class Book:
         if r:
             return self._close(pid, o, "closed", r, px, liq, now)
         pnl = net_pnl(o["tokens"], px, liq, o["ticket_usd"])
-        self.con.execute("UPDATE positions SET peak=?, last_px=?, last_liq=?, last_px_ts=?, last_pnl=? WHERE id=?", (o["peak"], px, liq, now, pnl, pid))
+        g, n = gross_pnl(o["ticket_usd"], o["px0"], px), realistic_net(o["ticket_usd"], o["px0"], o["liq0"], px, liq)
+        self.con.execute("UPDATE positions SET peak=?, last_px=?, last_liq=?, last_px_ts=?, last_pnl=?, last_gross=?, last_net=? WHERE id=?",
+                         (o["peak"], px, liq, now, pnl, g, n, pid))
 
     def _close(self, pid, o, status, reason, px, liq, now):
         pnl = net_pnl(o["tokens"], px or 0.0, liq or 0.0, o["ticket_usd"])
-        self.con.execute("UPDATE positions SET status=?, exit_ts=?, exit_px=?, exit_reason=?, pnl_usd=?, last_pnl=?, hold_s=? WHERE id=?",
-                         (status, now, px, reason, pnl, pnl, now - o["entry_ts"], pid))
+        g = gross_pnl(o["ticket_usd"], o["px0"], px or 0.0)
+        n = realistic_net(o["ticket_usd"], o["px0"], o["liq0"], px or 0.0, liq or 0.0)
+        self.con.execute("UPDATE positions SET status=?, exit_ts=?, exit_px=?, exit_reason=?, pnl_usd=?, last_pnl=?, hold_s=?, pnl_gross_usd=?, pnl_net_usd=?, "
+                         "cost_usd=?, last_gross=?, last_net=? WHERE id=?",
+                         (status, now, px, reason, pnl, pnl, now - o["entry_ts"], g, n, (g - n) if g is not None and n is not None else None, g, n, pid))
         self.open.pop(pid, None)
         self.cnt["closed" if status == "closed" else "stuck"] += 1
 
@@ -310,45 +348,69 @@ def _agg(rows, since):
             "open": len(opn), "openMtmUsd": round(sum((r.get("last_pnl") or 0.0) for r in opn), 2)}
 
 
+def _oc_gross(r, px):
+    g = gross_pnl(r.get("ticket_usd") or TICKET_USD, r.get("px0"), px)
+    return g if g is not None else 0.0
+
+
+def _oc_net(r, px, liq):
+    n = realistic_net(r.get("ticket_usd") or TICKET_USD, r.get("px0"), r.get("liq0"), px, liq)
+    return n if n is not None else 0.0
+
+
 def scorecard(now=None, tt_path=DB_PATH, dev_path=None):
-    """The PWA payload: one entry per TikTok strategy with Today (since 8 AM CT) and all-time totals + recent trades."""
+    """DECISION 215: the PWA payload for the On-chain paper strategy only: gross (no costs) and net (realistic costs),
+    Today since 8 AM CT + all-time, closed and open (marked to market). Computed from prices, so old rows are included."""
     now = time.time() if now is None else now
     since = day_start(now)
-    out = []
     try:
         con = sqlite3.connect(f"file:{tt_path}?mode=ro", uri=True); con.row_factory = sqlite3.Row
-        rows = [dict(r) for r in con.execute("SELECT * FROM positions WHERE status IN ('open','closed','stuck')")]
+        rows = [dict(r) for r in con.execute("SELECT * FROM positions WHERE strat='onchain' AND status IN ('open','closed','stuck') AND entry_ts IS NOT NULL")]
         con.close()
     except Exception:
         rows = []
-    for key in ("onchain", "news", "scalp", "utility"):
-        rs = [r for r in rows if r["strat"] == key]
-        d = _agg(rs, since)
-        d.update(key=key, name=NAMES[key], recent=[{"name": r["name"], "variant": r["variant"], "pnlUsd": round(r["pnl_usd"] if r["pnl_usd"] is not None else (r["last_pnl"] or 0), 2),
-                                                        "status": r["status"], "exit": r["exit_reason"], "ts": r["exit_ts"] or r["entry_ts"]}
-                                                       for r in sorted(rs, key=lambda r: -(r["exit_ts"] or r["entry_ts"] or 0))[:6]])
-        out.append(d)
-    try:
-        dc = sqlite3.connect(f"file:{dev_path or str(ROOT / 'data' / 'sniper_dev.db')}?mode=ro", uri=True); dc.row_factory = sqlite3.Row
-        rows = [dict(r) for r in dc.execute("SELECT * FROM trades WHERE cohort='dev' AND entry_ts IS NOT NULL")]
-        dc.close()
-    except Exception:
-        rows = []
-    d = _agg(rows, since)
-    d.update(key="dev", name=NAMES["dev"], recent=[{"name": r["mint"][:6], "variant": "dev", "pnlUsd": round(r["pnl_usd"] if r["pnl_usd"] is not None else (r["last_pnl"] or 0), 2),
-                                                       "status": r["status"], "exit": r["exit_reason"], "ts": r["exit_ts"] or r["entry_ts"]}
-                                                      for r in sorted(rows, key=lambda r: -(r["exit_ts"] or r["entry_ts"] or 0))[:6]])
-    out.insert(0, d)
-    return {"ts": now, "dayStart": since, "label": "TikTok strats (paper)", "ticketUsd": TICKET_USD, "strats": out,
-            "allTime": round(sum(s["all"]["netUsd"] for s in out), 2), "today": round(sum(s["today"]["netUsd"] for s in out), 2),
-            "note": "Paper only, $25 a buy, fees and slippage included. Today resets at 8 AM CT; open positions are marked to market and not in the totals."}
+    done = [r for r in rows if r["status"] in ("closed", "stuck")]
+    opn = [r for r in rows if r["status"] == "open"]
+    for r in done:
+        r["_g"], r["_n"] = _oc_gross(r, r["exit_px"] if r["exit_px"] is not None else (r["last_px"] or 0.0)), None
+        r["_n"] = _oc_net(r, r["exit_px"] if r["exit_px"] is not None else (r["last_px"] or 0.0), r["last_liq"])
+    for r in opn:
+        r["_g"], r["_n"] = _oc_gross(r, r["last_px"] or 0.0), _oc_net(r, r["last_px"] or 0.0, r["last_liq"])
+
+    def agg(xs):
+        f = lambda k: round(sum(r[k] for r in xs), 2)
+        return {"trades": len(xs), "grossUsd": f("_g"), "netUsd": f("_n"), "costUsd": round(sum(r["_g"] - r["_n"] for r in xs), 2),
+                "winsGross": sum(1 for r in xs if r["_g"] > 0), "winsNet": sum(1 for r in xs if r["_n"] > 0),
+                "wins": sum(1 for r in xs if r["_n"] > 0), "stuck": sum(1 for r in xs if r["status"] == "stuck")}
+    td = [r for r in done if (r["exit_ts"] or 0) >= since]
+    wallets = {}
+    for r in done:
+        w = (r.get("note") or "?").split(" ")[0]
+        d = wallets.setdefault(w, {"trades": 0, "grossUsd": 0.0, "netUsd": 0.0})
+        d["trades"] += 1; d["grossUsd"] = round(d["grossUsd"] + r["_g"], 2); d["netUsd"] = round(d["netUsd"] + r["_n"], 2)
+    s = {"key": "onchain", "name": NAMES["onchain"], "today": agg(td), "all": agg(done),
+         "open": len(opn), "openGrossUsd": round(sum(r["_g"] for r in opn), 2), "openNetUsd": round(sum(r["_n"] for r in opn), 2),
+         "wallets": wallets,
+         "recent": [{"name": r["name"], "variant": r["variant"], "grossUsd": round(r["_g"], 2), "netUsd": round(r["_n"], 2), "pnlUsd": round(r["_n"], 2),
+                     "status": r["status"], "exit": r["exit_reason"], "ts": r["exit_ts"] or r["entry_ts"]}
+                    for r in sorted(rows, key=lambda r: -(r["exit_ts"] or r["entry_ts"] or 0))[:8]]}
+    s["openMtmUsd"] = s["openNetUsd"]
+    return {"ts": now, "dayStart": since, "label": "TikTok strats (paper)", "ticketUsd": TICKET_USD, "strats": [s], "d215": True,
+            "today": s["today"]["netUsd"], "todayGross": s["today"]["grossUsd"], "allTime": s["all"]["netUsd"], "allTimeGross": s["all"]["grossUsd"],
+            "costModel": {"swapFeePctSide": FEE * 100, "impact": "ticket / (liquidity/2) per side", "txFeeUsdSide": TX_FEE,
+                          "execHaircutPctSide": EXEC_HAIRCUT * 100,
+                          "text": f"Net = after realistic costs: {FEE * 100:g}% swap fee + price impact (ticket / half the liquidity) + "
+                                  f"${TX_FEE:.2f} tx fee + {EXEC_HAIRCUT * 100:g}% execution/delay haircut, each side. "
+                                  "Calibrated on the desk's own Strat B live fills (~$20 tickets). Gross = price move only, no costs."}}
 
 
 def format_summary(d):
-    L = [f"{d['label']} · today since {time.strftime('%b %d %H:%M', time.localtime(d['dayStart']))} · ALL-TIME ${d['allTime']:+.2f}"]
+    L = [f"{d['label']} · today since {time.strftime('%b %d %H:%M', time.localtime(d['dayStart']))}"]
     for s in d["strats"]:
         a, t = s["all"], s["today"]
-        L.append(f"{s['name']}: today ${t['netUsd']:+.2f} ({t['trades']} closed) · all-time ${a['netUsd']:+.2f} ({a['trades']} closed, {a['wins']} wins, {a['stuck']} stuck) · open {s['open']} (${s['openMtmUsd']:+.2f})")
+        L.append(f"{s['name']}: today net ${t['netUsd']:+.2f} / gross ${t['grossUsd']:+.2f} ({t['trades']} closed) · "
+                 f"all-time net ${a['netUsd']:+.2f} / gross ${a['grossUsd']:+.2f} ({a['trades']} closed, wins net {a['winsNet']} / gross {a['winsGross']}) · "
+                 f"open {s['open']} (net ${s['openNetUsd']:+.2f} / gross ${s['openGrossUsd']:+.2f})")
     return "\n".join(L)
 
 
@@ -522,7 +584,8 @@ async def main():
         bk = Book(con, http)
         bk.reload()
         log.info(f"start paper only; reloaded open={len(bk.open)}")
-        await asyncio.gather(engine_loop(bk), onchain_loop(bk), news_loop(bk), utility_loop(bk), scalp_loop(bk))
+        log.info("D215: On-chain only; news / scalp / utility loops are off")
+        await asyncio.gather(engine_loop(bk), onchain_loop(bk))
 
 
 if __name__ == "__main__":
