@@ -2745,3 +2745,15 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - desk.service restarted 21:51:23 CT so the publisher loads the new scorecard (tiktok.json is built inside main.py). Pre-restart: no orders in the last 3 h, no in-flight orders; the only open gmgn_orders are the frozen bags #465, 466, 469, 471, 478 (untouched). Copy still off (cpy.enabled=false). Backups /root/desk_pre_d215_20261215_215042.db (integrity ok) and /root/code_pre_d215_20261215_215042.tgz (secrets excluded).
 - Not touched: live settings, modes, caps, every cpy.* key, Strat A, Momentum, Young Coin, D211 scanner, desk-research, desk-txpilot, desk-universe, desk-momentum. No Helius or GMGN calls.
 - Tests: tests/test_tiktok_d214.py updated for D215 (11 tests). pytest tests: 10 failed (baseline 10), 1264 passed.
+
+## D216 (Dec 18 2026, owner card t1136s4500): On-chain paper runner shut down
+
+- Owner decision, card t1136s4500, Fri Dec 18 2026 8:40 AM CT: "Shut it down" (question: "Should On-chain keep running on paper?").
+- desk-tiktok-paper stopped 08:40:54 CT and disabled. Afterwards: is-active=inactive, is-enabled=disabled.
+- Archive: /root/paper_archive_20261218/ (MANIFEST.txt, final_summary.txt): tiktok_paper.db via the sqlite backup API after the stop (integrity ok), units/desk-tiktok-paper.service, logs/tiktok_paper.log, logs/journal_desk-tiktok-paper.txt, tiktok_paper.py copy. Nothing deleted: /opt/desk/data/tiktok_paper.db and the earlier archives /root/paper_archive_20261214 and /root/paper_archive_20261215 are kept.
+- Final On-chain numbers (ticket 5; first signal Dec 14 15:49 CT, last close Dec 18 08:24 CT):
+  - Closed 521: zero-cost gross +04.21 (369 wins); net after D215 realistic costs -11.12 (190 wins); estimated costs ,015.33 (~.95/trade). D214 recorded model for reference: +63.33 (269 wins).
+  - Open at stop 2 (paper marks frozen, not sold): gross +.80, net -bash.03. No-entry signals 27.
+  - Wallets: all 521 closed trades came from udH4 (gross +04.19, net -11.08); A7NPQ and DDW7 had 0 trades.
+  - Result: profitable before costs, a loss after realistic trading costs.
+- Not touched: desk.service (still running since Dec 15 21:51:23 CT, not restarted), the PWA TikTok tab (left in place, shows the frozen final figures), live settings, modes, caps, every cpy.* key, Strat A, Momentum, Young Coin, D211 scanner, desk-research, desk-txpilot, desk-universe, desk-momentum, frozen bags. No Helius or GMGN calls.
