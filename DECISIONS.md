@@ -2757,3 +2757,12 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
   - Wallets: all 521 closed trades came from udH4 (gross +04.19, net -11.08); A7NPQ and DDW7 had 0 trades.
   - Result: profitable before costs, a loss after realistic trading costs.
 - Not touched: desk.service (still running since Dec 15 21:51:23 CT, not restarted), the PWA TikTok tab (left in place, shows the frozen final figures), live settings, modes, caps, every cpy.* key, Strat A, Momentum, Young Coin, D211 scanner, desk-research, desk-txpilot, desk-universe, desk-momentum, frozen bags. No Helius or GMGN calls.
+
+## D217 (Dec 20 2026, owner card t1136s4506): early-coin scanner shut down
+
+- Owner decision, card t1136s4506, Sun Dec 20 2026 5:38 PM CT: "Shut the scanner down" (question: "What should I do with the scanner?").
+- desk-scanner (D211, alerts only) stopped 17:39:49 CT and disabled. Afterwards: is-active=inactive, is-enabled=disabled.
+- Archive: /root/scanner_archive_20261220/ (MANIFEST.txt, final_summary.txt): data/scanner.db via the sqlite backup API after the stop (WAL included, integrity ok), units/desk-scanner.service, logs/scanner.log, logs/scanner.log.1, logs/scanner.log.2, logs/journal_desk-scanner.txt, early_scanner.py copy. Nothing deleted: /opt/desk/data/scanner.db and the earlier archives /root/paper_archive_20261214, /root/paper_archive_20261215, /root/paper_archive_20261218 are kept.
+- Final counts (Dec 11 15:24 CT to Dec 20 17:37 CT): 4926 evals (new 2667, smart 2109, grad 150). 256 alert rows, 253 sent: new 25 (24 sent), grad 88 (86 sent), smart 143 (143 sent, all H9VF). Outcome tracking unfinished on #256 (grad).
+- Outcomes (DexScreener price vs alert price, before costs): new and grad losing at every horizon (4h: new 8% up, mean -77.5%; grad 15% up, mean -50.7%). smart positive early (5m mean +18.6%, 15m mean +21.9%) but weak later (1h median -45.3%; 4h 13% up, median -73.4%).
+- Not touched: desk.service (still running since Dec 15 21:51:23 CT, not restarted), live settings, modes, caps, every cpy.* key, Strat A, Momentum, Young Coin, desk-research, desk-txpilot, desk-universe, desk-momentum, frozen bags. No Helius or GMGN calls.
