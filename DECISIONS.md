@@ -2774,3 +2774,15 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - Writes only its own DB /opt/desk/data/paper_3strats.db. $10 per trade, separate simulated books per strategy; tracks forward_bar_1m and forward_bar_2m delay models (net at 2.5% and 5% per-side cost) plus a forward_quote track on live Jupiter lite-api executable quotes at measured latency.
 - Free, keyless data only: PumpPortal migration websocket, read-only desk.db backfill, public Solana RPC (publicnode, mainnet-beta fallback) pool logs for 1m bars, Coinbase SOL-USD spot.
 - No live orders, no wallet, no signing, no GMGN, no Helius, no push. desk.service and live settings/modes/caps/cpy.* keys untouched.
+
+## D219 (Dec 20 2026, owner approval t1142u): Round 2 50/50 Blend two-way perp strategy on PAPER
+
+- Owner approval, chat t1142u, Sun Dec 20 2026 7:30 PM CT: "Yeah thats fine" (offer: put the 50/50 Blend on paper with live perp prices and funding rates first).
+- Standalone desk-perp-paper.service (started Dec 20 19:39 CT, enabled; PAPER ONLY): perp_paper.py (daemon) + perp_paper_core.py (rules), report perp_paper_report.py, tests/test_perp_paper.py (20 tests).
+- Books: donchian_1x ($500, 1D Two-Way Donchian 30/15 L+S, 42 OKX perp tokens, 6 slots, 1x, -15% 1H backstop) + panic_pump_2x ($500, 4H Two-Way Panic+Pump dd12/pu22, tp8/sl6/h10, -12% 1H backstop, 12 core tokens, 4 slots, 2x isolated) = blend_50_50 ($1,000); shadow donchian_2x ($1,000, 2x isolated). Rules, universes, tie-break (entry time, -strength, symbol), slot sizing (equity/slots at cost), 0.20% RT fee, funding window (entry < fundingTime <= exit) and isolated liquidation (-(1/lev - 2.5%)) copied from the Round 2 backtest code.
+- Fidelity note: the Round 2 data for the 30 non-core Donchian tokens began 2025-12-21 02:00 UTC and was resampled by index, so their daily bars run 02:00-02:00 UTC; reproduced. Candles come from the same OKX source as Round 2 (SPOT 1H, or SWAP 1H for FARTCOIN/POPCAT/SPX); fills use OKX SWAP bid/ask.
+- Paper execution: close-based entries/exits at the first poll after the boundary at live bid/ask (long buy ask / sell bid; short sell bid / buy ask) + 0.10%/side; latency logged. Backstops filled at the stop price from finalized 1H highs/lows. Realized OKX 8H funding settled on open positions. No historical trades replayed; first eligible checks are the next bar closes.
+- Data: free public OKX REST only (market/candles, market/history-candles, market/ticker, public/funding-rate-history). No Helius, no GMGN, no orders, no wallet, no push.
+- Warmup: 42/42 tokens, Donchian daily bars ready 42/42, Panic+Pump 4H bars ready 12/12. RAM ~13 MB (peak ~26 MB). DB /opt/desk/data/perp_paper.db (WAL), log logs/perp_paper.log.
+- Tests: tests/test_perp_paper.py 20 passed; pytest tests: 10 failed (baseline 10), 1305 passed.
+- Not touched: desk.service (running since Dec 15 21:51:23 CT, not restarted), desk-pullback-paper, live settings, modes, caps, every cpy.* key, frozen bags.
