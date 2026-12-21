@@ -297,3 +297,26 @@ def test_report_separates_modes(tmp_path):
     assert pb["forward_bar_1m"]["progress_to_200"] == "1/200"
     assert o["delay_sensitivity"]["pullback"] == {"bar_1m_net_025": 1.0, "bar_2m_net_025": -3.0, "quote_net": 0.0}
     assert "pullback" in REP.fmt(o)
+
+
+def test_log_quote_buy_and_sell(tmp_path):
+    import paper_3strats as P
+    db_path = tmp_path / "test_quotes.db"
+    eng = P.Engine.__new__(P.Engine)
+    eng.db = P.sqlite3.connect(str(db_path))
+    eng.db.executescript(P.SCHEMA)
+    ok_buy, eff_buy = eng.log_quote(
+        1, 1, "MintABC", "pullback", "buy", 1, 100.0, 100.2, 200,
+        {"inAmount": "100000000", "outAmount": "2000000000", "priceImpactPct": "0.01", "routePlan": [{"swapInfo": {"label": "PumpSwap"}}]},
+        100.0, 6
+    )
+    assert ok_buy is True and eff_buy is not None
+    ok_sell, eff_sell = eng.log_quote(
+        1, 1, "MintABC", "pullback", "sell", 1, 200.0, 200.2, 200,
+        {"inAmount": "2000000000", "outAmount": "110000000", "priceImpactPct": "0.01", "routePlan": [{"swapInfo": {"label": "PumpSwap"}}]},
+        100.0, 6
+    )
+    assert ok_sell is True and eff_sell is not None
+    rows = eng.db.execute("SELECT side, in_mint, out_mint, ok FROM quotes ORDER BY id").fetchall()
+    assert rows == [("buy", P.SOL, "MintABC", 1), ("sell", "MintABC", P.SOL, 1)]
+    eng.db.close()

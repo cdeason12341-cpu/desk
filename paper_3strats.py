@@ -441,6 +441,7 @@ class Engine:
                 return req, time.time(), 0, {"error": f"jupiter {type(e).__name__}"}
 
     def log_quote(self, trade_id, sid, mint, strat, side, attempt, req, resp, st, dd, sol_usd, dec):
+        in_mint, out_mint = (SOL, mint) if side == "buy" else (mint, SOL)
         ok = st == 200 and "outAmount" in dd and int(dd.get("outAmount") or 0) > 0
         route = "+".join(((p.get("swapInfo") or {}).get("label") or "?") for p in (dd.get("routePlan") or []))
         eff = None
