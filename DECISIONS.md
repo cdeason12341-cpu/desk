@@ -2766,3 +2766,11 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - Final counts (Dec 11 15:24 CT to Dec 20 17:37 CT): 4926 evals (new 2667, smart 2109, grad 150). 256 alert rows, 253 sent: new 25 (24 sent), grad 88 (86 sent), smart 143 (143 sent, all H9VF). Outcome tracking unfinished on #256 (grad).
 - Outcomes (DexScreener price vs alert price, before costs): new and grad losing at every horizon (4h: new 8% up, mean -77.5%; grad 15% up, mean -50.7%). smart positive early (5m mean +18.6%, 15m mean +21.9%) but weak later (1h median -45.3%; 4h 13% up, median -73.4%).
 - Not touched: desk.service (still running since Dec 15 21:51:23 CT, not restarted), live settings, modes, caps, every cpy.* key, Strat A, Momentum, Young Coin, desk-research, desk-txpilot, desk-universe, desk-momentum, frozen bags. No Helius or GMGN calls.
+
+## D218 (Dec 20 2026, owner spec t1138ua0): three Solana paper strategies (pullback / reclaim / breakout)
+
+- Owner spec t1138ua0, Sun Dec 20 2026: build the three strategies pullback (Momentum Pullback, priority), reclaim (Liquidity Sweep Reversal) and breakout (Volume Breakout) as a paper test.
+- Standalone desk-pullback-paper.service (started Dec 20 18:30 CT, PAPER ONLY): paper_3strats.py + paper_3strats_core.py (rules copied verbatim from the owner replay.py), report paper_3strats_report.py, tests/test_paper_3strats.py (21 tests).
+- Writes only its own DB /opt/desk/data/paper_3strats.db. $10 per trade, separate simulated books per strategy; tracks forward_bar_1m and forward_bar_2m delay models (net at 2.5% and 5% per-side cost) plus a forward_quote track on live Jupiter lite-api executable quotes at measured latency.
+- Free, keyless data only: PumpPortal migration websocket, read-only desk.db backfill, public Solana RPC (publicnode, mainnet-beta fallback) pool logs for 1m bars, Coinbase SOL-USD spot.
+- No live orders, no wallet, no signing, no GMGN, no Helius, no push. desk.service and live settings/modes/caps/cpy.* keys untouched.
