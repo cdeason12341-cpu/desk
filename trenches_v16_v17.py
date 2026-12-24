@@ -917,10 +917,10 @@ class TrenchesV16V17Daemon:
                         if ts < pos.buy_eligible_ts_ms:
                             continue
                         bquote: C.BuyQuote | None = None
-                        if migrated:
-                            bquote = await self.fetch_jupiter_buy_quote(pos.mint, cfg.ticket_usd, sol_usd)
-                        elif curve is not None and sol_usd > 0:
+                        if not migrated and curve is not None and sol_usd > 0:
                             bquote = C.quote_buy_pump_curve(curve, cfg.ticket_usd, sol_usd, ts)
+                        elif sol_usd > 0:
+                            bquote = await self.fetch_jupiter_buy_quote(pos.mint, cfg.ticket_usd, sol_usd)
                         if bquote is not None:
                             self._record_quote_buy(pos.strategy, pos.mint, bquote)
                             if not bquote.valid:
@@ -935,10 +935,10 @@ class TrenchesV16V17Daemon:
 
                     elif pos.status in ("open", "pending_exit"):
                         squote: C.SellQuote | None = None
-                        if migrated:
-                            squote = await self.fetch_jupiter_sell_quote(pos.mint, pos.tokens_held, sol_usd)
-                        elif curve is not None and sol_usd > 0:
+                        if not migrated and curve is not None and sol_usd > 0:
                             squote = C.quote_sell_pump_curve(curve, pos.tokens_held, sol_usd, ts)
+                        elif sol_usd > 0:
+                            squote = await self.fetch_jupiter_sell_quote(pos.mint, pos.tokens_held, sol_usd)
                         if squote is not None:
                             self._record_quote_sell(pos.strategy, pos.mint, squote)
                             if not squote.valid:
