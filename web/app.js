@@ -4,7 +4,7 @@
   "use strict";
   const POLL_S = 30, LIVE_POLL_S = 15, SALT = "grok-bot-desk/v1/salt", ITER = 200000;
   const AGENTS = ["scanner", "auditor", "analyst", "executor", "risk"];
-  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", ...AGENTS.map(a => `agents/${a}.json`)];
+  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = new TextEncoder();
@@ -171,7 +171,7 @@
   const L = { boot: null, seq: {}, heavyAt: 0, builtAtMs: 0, okAt: 0, failAt: 0, src: null, bearer: null, bearerFor: null };
   window.__deskLive = L;
   // small files every poll; the big, constantly changing ones only for the view on screen (+ all of them every 2 min)
-  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json"];
+  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json"];
   const HEAVY_ALL = ["feed.json", "scanner.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const VIEW_HEAVY = { alive: ["feed.json"], scores: ["feed.json"], scanner: ["scanner.json"], 
     agents: AGENTS.map(a => `agents/${a}.json`), coin: ["feed.json", "agents/analyst.json"], audit: ["feed.json", "agents/analyst.json"] };
@@ -291,9 +291,9 @@
     hide("cpy", y.cpyBook);
     hide("mom", y.momBook);                      // DECISION 198
   }
-  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca", momentum: "mom" };
+  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca", momentum: "mom", v16: "v16v17", v17: "v16v17", trenches: "v16v17" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1, mom: 1, tiktok: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1, mom: 1, tiktok: 1, v16v17: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -1293,6 +1293,37 @@
     });
     return h + `<div class="hint">${esc((d.costModel || {}).text || "")} Today resets at 8 AM CT. This app is read-only.</div>`;
   }
+  function v16v17() {   // Trenches V16 (min 5s) & V17 (min 7s) isolated $25 PAPER strategies side by side
+    const g = gate(); if (g) return g;
+    const d = F("v16_v17.json");
+    if (!d) return '<h1>Trenches V16 / V17 <span class="badge" style="margin-left:6px">PAPER</span></h1>' + emptyBox("Not published yet", "V16 and V17 live paper stats show here once the desk publishes them.");
+    const cls = v => (v || 0) >= 0 ? "green" : "red";
+    const strats = d.strats || [];
+    let h = '<h1>Trenches V16 / V17 <span class="badge" style="margin-left:6px">PAPER</span></h1>';
+    h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:10px">';
+    strats.forEach(s => {
+      const t = s.today || {}, a = s.all || {};
+      const wr = a.trades ? (a.winRatePct != null ? a.winRatePct : Math.round(100 * (a.wins || 0) / a.trades)) + "%" : "—";
+      h += '<div class="card paper" style="margin:0"><div class="rowx"><div style="font-weight:700">' + esc(s.name || s.key) + '</div><span class="badge">PAPER</span></div>';
+      h += '<div class="rowx" style="align-items:baseline;margin-top:4px"><div><div class="sub">Today (8 AM CT)</div><div class="big ' + cls(t.netUsd) + '">' + money(t.netUsd || 0) + '</div></div>';
+      h += '<div style="text-align:right"><div class="sub" style="font-size:10px">All time</div><div class="' + cls(a.netUsd) + '" style="font-size:13px;font-weight:600">' + money(a.netUsd || 0) + '</div></div></div>';
+      h += '<div class="sub">' + (a.trades || 0) + ' closed · ' + wr + ' WR · ' + (s.openPositions || 0) + ' open' + (s.pendingExitPositions ? ' · ' + s.pendingExitPositions + ' exit' : '') + (s.unsellablePositions ? ' · ' + s.unsellablePositions + ' unsellable' : '') + '</div>';
+      h += '<div class="sub" style="font-size:11px">Signals ' + (s.signals || 0) + ' · Fills ' + (s.fills || 0) + ' · Review ' + (s.completedTrades || 0) + '/' + (s.reviewTarget || 100) + '</div>';
+      h += '<div class="sub" style="font-size:11px">Fees ' + money(-(a.feesUsd || 0)) + ' · Max DD ' + money(-(a.maxDdUsd || 0)) + ' · Ex-best ' + money(a.pnlExBestUsd || 0) + '</div>';
+      if (s.unsellablePositions) h += '<div class="sub" style="font-size:11px">Unsellable @ $0: <span class="' + cls(a.unsellableAtZeroUsd) + '">' + money(a.unsellableAtZeroUsd || 0) + '</span></div>';
+      h += '</div>';
+    });
+    h += '</div>';
+    h += '<div class="card" style="margin-bottom:10px"><div class="sub">Scanned launches: <b>' + (d.scannedLaunches || 0) + '</b> · Shared mints: <b>' + (d.sharedMints || 0) + '</b> · V16-only: <b>' + (d.v16OnlyMints || 0) + '</b> · V17-only: <b>' + (d.v17OnlyMints || 0) + '</b></div>';
+    h += '<div class="sub" style="font-size:11px">$' + (d.ticketUsd || 25) + '/entry · Latency: ' + (d.latencyS || 1) + 's/side (' + esc(d.latencySource || "assumed_1s") + ') · No auto-promotion</div></div>';
+    strats.forEach(s => {
+      const rec = s.recent || [];
+      if (rec.length) {
+        h += '<h1>' + esc(s.name || s.key) + ' recent</h1><div class="card list">' + rec.map(o => '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(o.symbol || "?") + ' <span class="badge">' + esc(o.status || "") + '</span></div><div class="s">' + esc(o.exitReason || o.status || "") + ' · ' + (o.ts ? tmCT(o.ts * 1000) : "") + '</div></div><div class="r"><div class="' + cls(o.netUsd) + '">' + (o.netUsd != null ? money(o.netUsd) : "open") + '</div><div class="s">' + (o.netPct != null ? (o.netPct >= 0 ? "+" : "") + o.netPct.toFixed(1) + "%" : "") + '</div></div></div>').join("") + '</div>';
+      }
+    });
+    return h + '<div class="hint">Isolated paper test ($25/entry, no real orders). Today resets at 8 AM CT. All-time total shown off to the side. This app is read-only.</div>';
+  }
   function cpyTitle(b) { return (b && b.title) || "Copy A7NPQ"; }   // DECISION 178: "Copy A7NPQ" or "Copy A7NPQ + 6WoM" when the second wallet is on
   function copyA7() {   // DECISION 170 (owner t939u / t940u): Copy A7NPQ LIVE, real money, 1% of its buys clamped $3-$8, with end-to-end latency
     const g = gate(); if (g) return g;
@@ -1903,7 +1934,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "mom" ? momentum() : r.name === "tiktok" ? tiktokStrats() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
+      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "mom" ? momentum() : r.name === "tiktok" ? tiktokStrats() : r.name === "v16v17" ? v16v17() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();

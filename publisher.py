@@ -55,6 +55,9 @@ class Builder:
         tk = self.tiktok()                           # DECISION 214: TikTok strats (paper) tab
         if tk is not None:
             files["tiktok.json"] = tk
+        v16 = self.v16_v17()                         # Trenches V16 / V17 (paper) tab
+        if v16 is not None:
+            files["v16_v17.json"] = v16
         files["strat_feed.json"] = self.strat_feed()
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
@@ -100,6 +103,15 @@ class Builder:
             return tiktok_paper.scorecard()
         except Exception as e:
             self.c.error("publisher", "tiktok", str(e)[:200])
+            return None
+
+    def v16_v17(self):
+        """Trenches V16 & V17 isolated paper strategies (read-only sqlite, own DB)."""
+        try:
+            import trenches_v16_v17_report
+            return trenches_v16_v17_report.scorecard()
+        except Exception as e:
+            self.c.error("publisher", "v16_v17", str(e)[:200])
             return None
 
     def strat_hd(self):
