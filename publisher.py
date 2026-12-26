@@ -58,6 +58,9 @@ class Builder:
         v16 = self.v16_v17()                         # Trenches V16 / V17 (paper) tab
         if v16 is not None:
             files["v16_v17.json"] = v16
+        bw = self.bigwarz()                          # BIGWARZ copy-trader (paper) tab
+        if bw is not None:
+            files["bigwarz_paper.json"] = bw
         files["strat_feed.json"] = self.strat_feed()
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
@@ -112,6 +115,15 @@ class Builder:
             return trenches_v16_v17_report.scorecard()
         except Exception as e:
             self.c.error("publisher", "v16_v17", str(e)[:200])
+            return None
+
+    def bigwarz(self):
+        """BIGWARZ isolated paper copy-trader (read-only sqlite, own DB)."""
+        try:
+            import bigwarz_paper_core
+            return bigwarz_paper_core.build_scorecard()
+        except Exception as e:
+            self.c.error("publisher", "bigwarz", str(e)[:200])
             return None
 
     def strat_hd(self):

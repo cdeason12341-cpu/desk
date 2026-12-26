@@ -4,7 +4,7 @@
   "use strict";
   const POLL_S = 30, LIVE_POLL_S = 15, SALT = "grok-bot-desk/v1/salt", ITER = 200000;
   const AGENTS = ["scanner", "auditor", "analyst", "executor", "risk"];
-  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json", ...AGENTS.map(a => `agents/${a}.json`)];
+  const CORE = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "feed.json", "trades.json", "scanner.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json", "bigwarz_paper.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = new TextEncoder();
@@ -171,7 +171,7 @@
   const L = { boot: null, seq: {}, heavyAt: 0, builtAtMs: 0, okAt: 0, failAt: 0, src: null, bearer: null, bearerFor: null };
   window.__deskLive = L;
   // small files every poll; the big, constantly changing ones only for the view on screen (+ all of them every 2 min)
-  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json"];
+  const LIGHT = ["state.json", "chart.json", "activity.json", "account.json", "scores.json", "trades.json", "strat_a2.json", "strat_feed.json", "strat_b2.json", "strat_f.json", "strat_hd.json", "strat_qf.json", "ypc.json", "tiktok.json", "v16_v17.json", "bigwarz_paper.json"];
   const HEAVY_ALL = ["feed.json", "scanner.json", ...AGENTS.map(a => `agents/${a}.json`)];
   const VIEW_HEAVY = { alive: ["feed.json"], scores: ["feed.json"], scanner: ["scanner.json"], 
     agents: AGENTS.map(a => `agents/${a}.json`), coin: ["feed.json", "agents/analyst.json"], audit: ["feed.json", "agents/analyst.json"] };
@@ -291,9 +291,9 @@
     hide("cpy", y.cpyBook);
     hide("mom", y.momBook);                      // DECISION 198
   }
-  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca", momentum: "mom", v16: "v16v17", v17: "v16v17", trenches: "v16v17" };
+  const ALIAS = { quickflip: "strqf", qf: "strqf", home: "wallet", live: V2, stratblive: V2, apaper: "strhd", hotdip: "strhd", hd: "strhd", bpaper: V2, stratb: V2, bfeed: V2, bwatch: V2, a2: V2, stratf: "strf", f: "strf", ypc: "paper", young: "paper", youngcoin: "paper", aggressive: "yca", ycaggressive: "yca", ycagg: "yca", momentum: "mom", v16: "v16v17", v17: "v16v17", trenches: "v16v17", bw: "bigwarz", bigwarzeth: "bigwarz" };
   if (HIDE_V2) { ALIAS.stra2 = "strf"; ALIAS.stratb2 = "strf"; }   // old links to the hidden tabs open Wide Dip
-  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1, mom: 1, tiktok: 1, v16v17: 1 };   // 15s polls: wallet + budgets stay fresh
+  const LIVE_HASH = { scores: 1, scanner: 1, alive: 1, bfeed: 1, bwatch: 1, wallet: 1, strata: 1, stra2: 1, stratb2: 1, strf: 1, strhd: 1, strqf: 1, paper: 1, yca: 1, cpy: 1, mom: 1, tiktok: 1, v16v17: 1, bigwarz: 1 };   // 15s polls: wallet + budgets stay fresh
   function applyAlias() {
     const raw = location.hash.replace(/^#\/?/, "");
     const name = raw.split("/")[0] || "wallet";
@@ -1324,6 +1324,48 @@
     });
     return h + '<div class="hint">Isolated paper test ($25/entry, no real orders). Today resets at 8 AM CT. All-time total shown off to the side. This app is read-only.</div>';
   }
+  function bigwarz() {   // BIGWARZ isolated $25 PAPER copy-trader
+    const g = gate(); if (g) return g;
+    const d = F("bigwarz_paper.json");
+    if (!d) return '<h1>BIGWARZ Copy <span class="badge" style="margin-left:6px">PAPER</span></h1>' + emptyBox("Not published yet", "BIGWARZ paper copy-trading stats appear here once the desk publishes them.");
+    const cls = v => (v || 0) >= 0 ? "green" : "red";
+    const t = d.today || {}, a = d.all || {};
+    const wr = a.winRatePct != null ? a.winRatePct.toFixed(1) + "%" : "—";
+    const stBadge = d.status === "running" ? '<span class="badge green">LIVE</span>' : '<span class="badge">' + esc((d.status || "starting").toUpperCase()) + '</span>';
+    const hbTxt = d.heartbeatAt ? tmCT(d.heartbeatAt * 1000) : "—";
+    const slipTxt = a.avgSlippagePct != null ? (a.avgSlippagePct >= 0 ? "+" : "") + a.avgSlippagePct.toFixed(2) + "%" : "—";
+    const lagTxt = a.avgExecLagS != null ? a.avgExecLagS.toFixed(1) + "s" : "—";
+    let h = '<h1>BIGWARZ Copy <span class="badge" style="margin-left:6px">PAPER</span> ' + stBadge + '</h1>';
+    h += '<div class="card paper" style="margin-bottom:10px">';
+    h += '<div class="rowx"><div style="font-weight:700">Wallet ' + esc(d.walletShort || "FRT8...gzwK") + '</div><div class="sub">HB ' + esc(hbTxt) + '</div></div>';
+    h += '<div class="rowx" style="align-items:baseline;margin-top:6px"><div><div class="sub">Today (8 AM CT)</div><div class="big ' + cls(t.netUsd) + '">' + money(t.netUsd || 0) + '</div><div class="sub" style="font-size:11px">Realized ' + money(t.realizedUsd || 0) + ' · Unreal ' + money(t.unrealizedUsd || 0) + '</div></div>';
+    h += '<div style="text-align:right"><div class="sub" style="font-size:10px">All time</div><div class="' + cls(a.netUsd) + '" style="font-size:14px;font-weight:600">' + money(a.netUsd || 0) + '</div><div class="sub" style="font-size:10px">Real ' + money(a.realizedUsd || 0) + ' · Unrl ' + money(a.unrealizedUsd || 0) + '</div></div></div>';
+    h += '<div class="sub" style="margin-top:6px">' + (a.closedPositions || 0) + ' closed · ' + wr + ' WR · ' + (a.openPositions || 0) + ' open · ' + (a.totalTrades || 0) + ' fills (' + (a.buyTrades || 0) + 'B/' + (a.sellTrades || 0) + 'S)</div>';
+    h += '<div class="sub" style="font-size:11px">Avg lag: <b>' + esc(lagTxt) + '</b> · Avg slip vs BIGWARZ: <b>' + esc(slipTxt) + '</b> · Fees: ' + money(-(a.feesUsd || 0)) + '</div>';
+    h += '<div class="sub" style="font-size:11px">$' + (d.ticketUsd || 25) + '/buy · +' + (d.copyLagS || 3) + 's lag · Quotes: ' + (a.jupiterFills || 0) + ' Jup / ' + (a.dexscreenerFallbacks || 0) + ' DS · Polls: ' + (d.polls || 0) + ' · Swaps seen: ' + (d.swapsSeen || 0) + '</div>';
+    h += '</div>';
+    const openList = d.openList || [];
+    h += '<h1>Open Positions (' + openList.length + ')</h1>';
+    if (openList.length) {
+      h += '<div class="card list">' + openList.map(p => '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(p.symbol || p.mint.slice(0, 6)) + ' <span class="badge">' + (p.buysCount || 1) + 'B/' + (p.sellsCount || 0) + 'S</span></div><div class="s">Cost ' + money(p.costBasisUsd || 0) + ' · Mark ' + money(p.markValueUsd || 0) + ' · ' + (p.openedAt ? tmCT(p.openedAt * 1000) : "") + '</div></div><div class="r"><div class="' + cls(p.unrealizedUsd) + '">' + money(p.unrealizedUsd || 0) + '</div><div class="s">' + (p.unrealizedPct != null ? (p.unrealizedPct >= 0 ? "+" : "") + p.unrealizedPct.toFixed(1) + "%" : "") + '</div></div></div>').join("") + '</div>';
+    } else {
+      h += emptyBox("No open positions", "Watching FRT8...gzwK live. New buys will appear here after +3s lag.");
+    }
+    const rec = d.recent || [];
+    if (rec.length) {
+      h += '<h1>Recent Copied Trades</h1><div class="card list">' + rec.map(o => {
+        const isSell = o.side === "SELL";
+        const rightTop = o.status !== "filled" ? esc(o.status) : (isSell && o.realizedPnlUsd != null ? money(o.realizedPnlUsd) : money(o.grossUsd || 0));
+        const rightCls = o.status !== "filled" ? "sub" : (isSell && o.realizedPnlUsd != null ? cls(o.realizedPnlUsd) : "");
+        const slip = o.slippagePct != null ? "slip " + (o.slippagePct >= 0 ? "+" : "") + o.slippagePct.toFixed(1) + "%" : "";
+        const lag = o.execLagS != null ? "lag " + o.execLagS.toFixed(1) + "s" : "";
+        const frac = isSell && o.sellFrac != null ? o.sellFrac.toFixed(0) + "% " : "";
+        const meta = [frac + (o.quoteSource || ""), slip, lag, o.ts ? tmCT(o.ts * 1000) : ""].filter(Boolean).join(" · ");
+        return '<div class="row" style="cursor:default"><div class="grow"><div class="t"><span class="badge">' + esc(o.side) + '</span> ' + esc(o.symbol || "?") + '</div><div class="s">' + esc(meta) + '</div></div><div class="r"><div class="' + rightCls + '">' + rightTop + '</div><div class="s">' + (isSell && o.pnlPct != null ? (o.pnlPct >= 0 ? "+" : "") + o.pnlPct.toFixed(1) + "%" : esc(o.note || "")) + '</div></div></div>';
+      }).join("") + '</div>';
+    }
+    return h + '<div class="hint">Isolated paper copy-trader ($25/buy, +3s lag, proportional sells, no real orders). Today resets at 8 AM CT; All-time shown off to the side. This app is read-only.</div>';
+  }
   function cpyTitle(b) { return (b && b.title) || "Copy A7NPQ"; }   // DECISION 178: "Copy A7NPQ" or "Copy A7NPQ + 6WoM" when the second wallet is on
   function copyA7() {   // DECISION 170 (owner t939u / t940u): Copy A7NPQ LIVE, real money, 1% of its buys clamped $3-$8, with end-to-end latency
     const g = gate(); if (g) return g;
@@ -1934,7 +1976,7 @@
     const r = route();
     const html = r.name === "agents" ? agents() : r.name === "activity" ? activity() : r.name === "account" ? account()
       : r.name === "audit" ? audit(r.arg) : r.name === "coin" ? coin(r.arg)
-      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "mom" ? momentum() : r.name === "tiktok" ? tiktokStrats() : r.name === "v16v17" ? v16v17() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
+      : r.name === "paper" ? youngPaper() : r.name === "yca" ? ycAggressive() : r.name === "cpy" ? copyA7() : r.name === "mom" ? momentum() : r.name === "tiktok" ? tiktokStrats() : r.name === "v16v17" ? v16v17() : r.name === "bigwarz" ? bigwarz() : r.name === "stra2" ? (HIDE_V2 ? stratF() : stratA2()) : r.name === "strf" ? stratF() : r.name === "strhd" ? stratF("strat_hd.json", "Hot Dip") : r.name === "strqf" ? quickFlip() : r.name === "stratb2" ? (HIDE_V2 || !b2Shown() ? stratF() : stratB2())
       : (r.name === "scores" || r.name === "scanner" || r.name === "alive") ? scores()
       : r.name === "strata" ? stratA()
       : wallet();
