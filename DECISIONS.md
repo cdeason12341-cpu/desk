@@ -2806,3 +2806,15 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - Wallet now shows one real-money profit card (trades.json "desk"): today resets 8 AM CT, all-time total in small print. It sums closed LIVE rows in gmgn_orders and strat_b_orders.
 - publisher.py and live_api.py no longer build or publish strat_*.json, ypc.json, tiktok.json, v16_v17.json, bigwarz_paper.json. Generic core files are unchanged.
 - Backup /root/backup_reset_20261229_1500/. desk.service restarted once. No new notification types.
+
+## D224 (Dec 29 2026, owner approval t1167u): Round 3 Coinbase premium on BTC on PAPER
+
+- Owner approval, chat t1167u, Tue Dec 29 2026 3:21 PM CT: "Yeah do that ..." (offer: put the Coinbase premium idea on paper).
+- Standalone desk-cbprem-paper.service (started Dec 29 3:28 PM CT, enabled; PAPER ONLY): cbprem_paper.py (daemon, 5 min poll) + cbprem_paper_core.py (rules), report cbprem_paper_report.py, unit deploy/desk-cbprem-paper.service, tests/test_cbprem_paper.py. DB /opt/desk/data/cbprem_paper.db, log logs/cbprem_paper.log. RAM ~26 MB, MemoryMax 80M.
+- Rules copied from /workspace/desk-backtests/round3 (macro.py, final.py, lib.psim): hourly premium = Coinbase BTC-USD close / Binance BTCUSDT spot close - 1; daily premium = mean over the UTC day; m7 = 7-day mean; long 1x if m7 > its 90-day mean, else short 1x. Signal at 00:00 UTC, fill at the 01:00 UTC bar open. Resize to 1x equity on flips and weekly (Friday 00:00 UTC signal). Liquidation at 2.5% maintenance on hourly highs/lows. Signals matched the backtest on all 1,430 days checked.
+- Book: $1,000 start. 100 days of history loaded at startup (96 needed). First position opened at startup at the live price (LONG at 47,975); no backdated trades. If the service is down, missed hours are processed in order at their scheduled bar prices.
+- Data: Coinbase Exchange BTC-USD 1H candles; Binance BTCUSDT spot 1H klines from data-api.binance.vision, Binance's public market-data-only endpoint (api.binance.com and fapi.binance.com return 451 from the droplet). Sources are never mixed; if one is down the book waits.
+- Costs and funding: 0.10% per side as in the backtest. Fills and marks use the Coinbase US nano BTC perp (BIP-20DEC30-CDE) instead of the Binance perp. Funding is that contract's actual hourly rate from Coinbase's public product endpoint, charged on position value (positive = longs pay). That endpoint only shows the latest hour, so hours missed by more than 20 minutes reuse the last seen rate and are flagged estimated. Size is fractional; real contracts are 0.01 BTC.
+- No orders, no wallet, no keys, no GMGN, no Helius, no notifications, no app tab. Backup /root/backup_d224_20261229_152753.
+- Tests: tests/test_cbprem_paper.py 19 passed.
+- Not touched: desk.service (not restarted), live settings, the halt, modes, caps, every cpy.* key, frozen bags.

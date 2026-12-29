@@ -1,0 +1,21 @@
+[Unit]
+Description=Desk Round 3 Coinbase premium on BTC PAPER (7d vs 90d, 1x long/short) (DECISION 224: PAPER ONLY; no orders, no wallet, no GMGN, no Helius, no push; free public Coinbase and Binance market data; writes data/cbprem_paper.db)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/desk
+ExecStart=/opt/desk/.venv/bin/python -u /opt/desk/cbprem_paper.py
+Environment=TZ=America/Chicago
+Restart=always
+RestartSec=30
+Nice=10
+CPUQuota=15%
+MemoryMax=80M
+NoNewPrivileges=true
+StandardOutput=append:/opt/desk/logs/cbprem_paper.log
+StandardError=append:/opt/desk/logs/cbprem_paper.log
+
+[Install]
+WantedBy=multi-user.target
