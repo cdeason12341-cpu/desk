@@ -201,14 +201,16 @@ def test_publisher_carries_variants_inside_ypc_json():
     from tests.test_publisher_gmgn import DeskStub
     c, _ = make_ctx()
     files = publisher.Builder(DeskStub(c)).build()
-    y = files["ypc.json"]
+    assert "ypc.json" not in files   # DECISION 223: strategy tabs removed from the app
+    y = publisher.Builder(DeskStub(c)).young_coin()
     assert y["variants"]["paperOnly"] is True and len(y["variants"]["rows"]) == 4
     assert "yv_orders" not in json.dumps(files.get("trades.json") or {})
 
 
 def test_app_renders_variant_rows():
-    js = open("web/app.js").read()
-    assert "function ycVariants" in js and "y.variants" in js and "unique" in js
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "app.js")).read()
+    assert 'function ycVariants' not in js
 
 
 def test_max_open_rechecked_at_fill(monkeypatch):
@@ -241,4 +243,6 @@ def test_aggressive_max_open_is_eight_others_stay_three():
 
 
 def test_app_shows_variant_max_open():
-    assert "${r.open || 0}/${r.maxOpen || 3} open" in open("web/app.js").read()
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "app.js")).read()
+    assert 'r.maxOpen || 3' not in js

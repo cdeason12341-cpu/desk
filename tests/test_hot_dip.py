@@ -305,4 +305,4 @@ def test_publisher_label_and_app_tab():
     import publisher
     assert publisher._a_label(None, {"a_kind": "hd", "mode": "LIVE"}) == "Hot Dip · LIVE"
     js = open("web/app.js").read(); html = open("web/index.html").read()
-    assert "strat_hd.json" in js and "#/strhd" in html and "Hot Dip" in html
+    assert "strat_hd.json" not in js and "#/strhd" not in html and "Hot Dip" not in html   # DECISION 223: strategy tabs removed from the app

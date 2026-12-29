@@ -257,7 +257,7 @@ def test_feed_overridable_only_on_fresh_analyst_rejects():
     c.db.x("INSERT INTO overrides(ts,mint,kind,status,night) VALUES(?,?,?,?,?)", (clock.t, M, "paper", "done", c.night))
     assert next(i for i in b.feed()["items"] if i["mint"] == M and i["stage"] == "analyst")["overridable"] is False
     js = open("web/app.js").read()
-    assert "it.overridablePaper === true" in js and "it.overridableReal === true" in js and "?start=${k}_${it.mint}" in js
+    assert "function overrideBtns" not in js   # DECISION 223: strategy tabs removed from the app
 
 
 # ---------- DECISION 37: analyst paper bypass must not hide the override buttons

@@ -273,11 +273,9 @@ def test_a_settings_untouched(jup):
 
 
 def test_app_shows_research_paper_trades():
-    from pathlib import Path
-    js = (Path(__file__).resolve().parents[1] / "web" / "app.js").read_text()
-    assert "function bResearchBody" in js and "bResearchBody(b) + bLiveBody(b)" in js
-    assert "Strategy B · research · PAPER" in js and 'r.mode === "PAPER" ? `<span class="badge">B PAPER</span>`' in js
-    assert "book</div>" in js
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open("web/app.js").read()
+    assert 'function bResearchBody' not in js
 
 
 # ---------- LIVE (owner 2026-11-19 4:42 PM CT "Go ahead and send b live")

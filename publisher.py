@@ -33,35 +33,8 @@ class Builder:
         files = {"state.json": self.state(), "chart.json": self.chart(), "activity.json": self.activity(),
                  "account.json": self.account(), "scores.json": self.scores(), "feed.json": self.feed(),
                  "trades.json": self.trades(), "scanner.json": self.scanner_feed()}
-        # DECISION 105 (owner t587u): Strategy B is retired; its tab is now Strat A2.0 (strat_a2.json)
-        a2 = self.strat_a2()
-        if a2 is not None:
-            files["strat_a2.json"] = a2
-        b2 = self.strat_b2()
-        if b2 is not None:
-            files["strat_b2.json"] = b2
-        sf = self.strat_f()                          # DECISION 125: Wide Dip LIVE tab
-        if sf is not None:
-            files["strat_f.json"] = sf
-        hd = self.strat_hd()                         # DECISION 129: Hot Dip LIVE tab (Strat A's slot)
-        if hd is not None:
-            files["strat_hd.json"] = hd
-        qf = self.strat_qf()                         # DECISION 138: Quick Flip LIVE tab
-        if qf is not None:
-            files["strat_qf.json"] = qf
-        ypc = self.young_coin()                      # DECISION 137: Young Coin (paper) tab
-        if ypc is not None:
-            files["ypc.json"] = ypc
-        tk = self.tiktok()                           # DECISION 214: TikTok strats (paper) tab
-        if tk is not None:
-            files["tiktok.json"] = tk
-        v16 = self.v16_v17()                         # Trenches V16 / V17 (paper) tab
-        if v16 is not None:
-            files["v16_v17.json"] = v16
-        bw = self.bigwarz()                          # BIGWARZ copy-trader (paper) tab
-        if bw is not None:
-            files["bigwarz_paper.json"] = bw
-        files["strat_feed.json"] = self.strat_feed()
+        # DECISION 223 (owner t1162s4636): strategy tabs removed from the app, so their JSON is no longer built or published.
+        # The builder methods below stay for now; nothing calls them from build().
         for a in AGENTS:
             files[f"agents/{a}.json"] = self.agent(a)
         for m in self.coin_mints():
@@ -1119,7 +1092,25 @@ class Builder:
         paper["bypassCount"] = sum(1 for r in paper["open"] + paper["closed"] if r["tag"] == "BYPASS")
         paper["overrideCount"] = sum(1 for r in paper["open"] + paper["closed"] if r["tag"] == "OVERRIDE")
         real["overrideCount"] = sum(1 for r in real["open"] + real["closed"] if r["tag"] == "OVERRIDE")
-        return {"v": 1, "ts": iso(), "deskMode": c.mode(), "gmgnMode": c.s["gmgn.mode"], "real": real, "paper": paper}
+        return {"v": 1, "ts": iso(), "deskMode": c.mode(), "gmgnMode": c.s["gmgn.mode"], "real": real, "paper": paper,
+                "desk": self.desk_pnl()}
+
+    def desk_pnl(self):
+        """DECISION 223: one real-money profit figure for the Wallet tab, across every strategy the desk has run.
+        'today' is the current night (resets 8 AM CT); 'all' is every closed LIVE trade."""
+        c = self.c
+        rows = []
+        for tbl in ("gmgn_orders", "strat_b_orders"):
+            try:
+                rows += c.db.rows(f"SELECT night, pnl_usd FROM {tbl} WHERE mode='LIVE' AND status='closed' AND pnl_usd IS NOT NULL")
+            except Exception:                            # table not created yet
+                pass
+
+        def stats(rs):
+            p = [float(r["pnl_usd"] or 0) for r in rs]
+            w = sum(1 for v in p if v > 0)
+            return {"trades": len(p), "netUsd": round(sum(p), 2), "wins": w, "losses": len(p) - w}
+        return {"today": stats([r for r in rows if r["night"] == c.night]), "all": stats(rows)}
 
 def _copy_title(o, kind, default):
     """DECISION 95: A copy rows read 'Copied buy · X' / 'Copied sell · X' / 'Copy stop · X' / 'Copy skipped · X' in the feed."""

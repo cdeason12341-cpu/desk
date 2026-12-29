@@ -2795,3 +2795,14 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - desk-perp-paper restarted Dec 29 2:22 PM CT; warmup 42/42. DB /opt/desk/data/perp_paper.db, report perp_paper_report.py. Backup /root/backup_d222_20261229_140959. No notifications, no app tab, no orders, no GMGN, no Helius.
 - Tests: tests/test_perp_paper_short.py 13 passed; pytest tests: 10 failed (baseline 10), 1345 passed.
 - Not touched: desk.service, live settings, modes, caps, every cpy.* key, wallets, frozen bags.
+
+## D223 (Dec 29 2026, owner approval t1162s4636): clean slate. Live trading off, paper/research runners archived, strategy tabs removed
+
+- Owner approval, chat t1162s4636, Tue Dec 29 2026 2:55 PM CT, after "We need new ideas clear everything from the app and let's start over": remove the strategy tabs and stop and archive all paper and research runners; keep Wallet, Account and Activity; turn off all live trading.
+- Live trading: f.enabled true -> false (Wide Dip), hd.enabled true -> false (Hot Dip), and the global GMGN halt (meta gmgn_halted, same as /halt) unset -> true. All three block new buys only. Already off and left alone: gmgn.mode PAPER (a.retired true), desk.mode PAPER, strat_b.enabled, strat_b2.enabled, group.enabled, a2.enabled, qf.enabled, yc.enabled, yca.enabled, cpy.enabled, momentum.live (all false). Mode keys and every cpy.* key unchanged. To trade live again later: /unhalt plus the strategy's own switch.
+- No non-frozen live positions were open. Nothing was sold, closed or ordered. Frozen bags #465, 466, 469, 471 (still open, sell_frozen) and #478, #503-#506 (already closed) untouched.
+- Stopped and disabled: desk-bigwarz-paper, desk-momentum, desk-perp-paper, desk-pullback-paper, desk-research, desk-trench-paper, desk-v16-v17-paper; desk-txpilot (already dead) disabled. Unit files stay in /etc/systemd/system. Their DBs, state and logs moved to /root/archive_reset_20261229/ (MANIFEST.txt lists original paths). Runner code stays in the repo.
+- App: removed tabs agents (the five Strat A pipeline agents), bigwarz, cpy, mom, paper, stra2, stratb2, strf, strhd, strqf, tiktok, v16v17, yca and their panels, plus the strategy cards on Wallet and the agent/strategy settings lists on Account. Kept: wallet, activity, account (coin and audit detail pages stay). Old routes open Wallet. Shell desk-shell-v87 -> v88, app.js?v=78 -> v=79.
+- Wallet now shows one real-money profit card (trades.json "desk"): today resets 8 AM CT, all-time total in small print. It sums closed LIVE rows in gmgn_orders and strat_b_orders.
+- publisher.py and live_api.py no longer build or publish strat_*.json, ypc.json, tiktok.json, v16_v17.json, bigwarz_paper.json. Generic core files are unchanged.
+- Backup /root/backup_reset_20261229_1500/. desk.service restarted once. No new notification types.

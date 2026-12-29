@@ -258,13 +258,8 @@ class LiveApi:
     def parts(self, coins=()):
         b = self.builder
         out = [("state.json", b.state), ("chart.json", b.chart), ("activity.json", b.activity), ("account.json", b.account),
-               ("scores.json", b.scores), ("feed.json", b.feed), ("trades.json", b.trades), ("scanner.json", b.scanner_feed),
-               ("strat_b.json", b.strat_b), ("strat_b_live.json", b.strat_b_live), ("strat_feed.json", b.strat_feed),
-               ("strat_b2.json", b.strat_b2), ("strat_a2.json", b.strat_a2),   # t601u: A2.0 tab (was missing -> empty tab)
-               ("strat_f.json", b.strat_f),                                  # DECISION 125: Wide Dip tab
-               ("strat_hd.json", b.strat_hd),                                # DECISION 129: Hot Dip tab (Strat A's slot)
-               ("strat_qf.json", b.strat_qf),                                # DECISION 138: Quick Flip tab
-               ("ypc.json", b.young_coin)]                                   # DECISION 137: Young Coin (paper) tab
+               ("scores.json", b.scores), ("feed.json", b.feed), ("trades.json", b.trades), ("scanner.json", b.scanner_feed)]
+        # DECISION 223: strategy files are no longer built (their tabs were removed from the app)
         out += [(f"agents/{a}.json", (lambda a=a: b.agent(a))) for a in AGENTS]
         now = time.time()
         with self._lock:

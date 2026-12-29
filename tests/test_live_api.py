@@ -146,7 +146,7 @@ def test_versions_diff_sends_only_changes():
     try:
         _built(api)
         first = json.loads(_req(api, headers=_auth())[2])
-        assert first["full"] is True and len(first["files"]) == len(first["seqs"]) >= 15
+        assert first["full"] is True and len(first["files"]) == len(first["seqs"]) >= 13   # DECISION 223: 8 core + 5 agent files
         _built(api)                                              # nothing changed (only ts) -> nothing re-sent
         again = json.loads(_req(api, headers=_auth(), query=_w(first))[2])
         assert again["files"] == {} and again["full"] is False and again["builtAtMs"] >= first["builtAtMs"]
@@ -225,11 +225,13 @@ def test_clock_only_changes_are_throttled():
 
 
 def test_strat_a2_served_live():
-    """t601u: the app takes its light files from the droplet; strat_a2.json was missing there, so the A2.0 tab was empty."""
+    """DECISION 223: strat_a2.json is no longer served; the kept tabs' files are."""
     api, d, c = _api()
     try:
         _built(api)
-        assert "strat_a2.json" in [r for r, _ in api.parts()] and "strat_a2.json" in api.snap.files
+        parts = [r for r, _ in api.parts()]
+        assert "strat_a2.json" not in parts and "strat_a2.json" not in api.snap.files
+        assert "trades.json" in parts and "state.json" in api.snap.files
     finally:
         api.server.shutdown()
 
@@ -258,10 +260,12 @@ def test_parse_want_accepts_digit_names():
 
 
 def test_ypc_served_live():
-    """DECISION 137: the Paper tab reads ypc.json from the same live bundle (same auth) as the other light files."""
+    """DECISION 223: ypc.json is no longer served; the kept tabs' files are."""
     api, d, c = _api()
     try:
         _built(api)
-        assert "ypc.json" in [r for r, _ in api.parts()] and "ypc.json" in api.snap.files
+        parts = [r for r, _ in api.parts()]
+        assert "ypc.json" not in parts and "ypc.json" not in api.snap.files
+        assert "trades.json" in parts and "state.json" in api.snap.files
     finally:
         api.server.shutdown()

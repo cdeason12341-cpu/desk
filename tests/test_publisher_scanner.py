@@ -52,5 +52,7 @@ def test_scanner_feed_checks_bars_counts_and_limits():
 
 
 def test_app_has_scanner_segment():
+    """DECISION 223: this strategy view was removed from the app."""
     js = open("web/app.js").read()
-    assert 'tab("scanner", "scanner", "Scanner")' in js and '"scanner.json"' in js and "function scannerView()" in js
+    assert 'function scannerView()' not in js
+    assert '"scanner.json"' not in js

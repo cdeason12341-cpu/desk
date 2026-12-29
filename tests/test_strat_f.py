@@ -693,7 +693,7 @@ def test_wide_dip_name_everywhere_and_hot_dip_untouched():
     """Owner t681u: display name is Wide Dip (tab, badge, heartbeat, push prefix); internal f.* keys stay."""
     import notif_label, webpush
     html = open("web/index.html").read(); js = open("web/app.js").read()
-    assert "<span>Wide Dip</span>" in html and "Strat F" not in html and "Strat F" not in js
+    assert "<span>Wide Dip</span>" not in html and "Strat F" not in html and "Strat F" not in js
     assert notif_label.who("strat_f", "Wide Dip: bought Cat · $30.00 · LIVE") == "Wide Dip"
     assert notif_label.who("alert", "Hot Dip: bought Cat") != "Wide Dip"
     assert notif_label.is_labelled("Wide Dip: bought Cat") and notif_label.who("alert", "Hot Dip: bought Cat") == "Hot Dip"   # DECISION 129

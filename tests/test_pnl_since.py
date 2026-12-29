@@ -50,6 +50,10 @@ def test_a_reset_counts_only_closes_after_and_ignores_old_seed():
     c.db.set_meta("gmgn_pnl_manual_wins", 2)
     c.s.set("gmgn.pnl_since", pnl_since.iso(base), source="test")
     files = Builder(d).build()
+
+    assert "strat_feed.json" not in files   # DECISION 223: strategy tabs removed from the app
+
+    files["strat_feed.json"] = Builder(d).strat_feed()
     real = files["trades.json"]["real"]
     assert real["pnlAllUsd"] == 7.30 and real["wins"] == 1 and real["losses"] == 0 and real["closedTonight"] == 1
     assert real["since"] == pnl_since.iso(base)
@@ -75,7 +79,7 @@ def test_b_reset_live_card_and_telegram():
     assert lc["pnlAllUsd"] == 0.21 and lc["closedAll"] == 1 and lc["wins"] == 1 and lc["losses"] == 0
     assert lc["earlierClosed"] == 1 and lc["earlierPnlUsd"] == -20.46 and lc["earlier"][0]["name"] == "JVOLT"
     assert [o["name"] for o in lc["closed"]] == ["GM"]
-    pb = Builder(d).build()["strat_feed.json"]["pnl"]["B"]
+    pb = Builder(d).strat_feed()["pnl"]["B"]
     assert pb["pnlUsd"] == 0.21 and pb["closed"] == 1
     assert c.db.one("SELECT COUNT(*) n FROM strat_b_orders")["n"] == 3
 
@@ -96,7 +100,7 @@ def test_strat_feed_per_strategy_events_and_no_leaks():
     _order(c, mint=M2, status="closed", pnl_usd=3.0, pct=6.0, closed_at=clock.t + 5, exit_reason="trail", name="AWin")
     _order(c, mint=M3, status="refused", reason="A's share can't cover $50", name="ASkip")
     _b(c, M4, -2.0, clock.t + 5, clock.t, name="BLoss", exit_reason="stop")
-    sf = Builder(d).build()["strat_feed.json"]
+    sf = Builder(d).strat_feed()
     a_titles = [e["title"] for e in sf["A"]]
     b_titles = [e["title"] for e in sf["B"]]
     assert "Bought AWin" in a_titles and "Sold AWin" in a_titles and "Skipped ASkip" in a_titles
@@ -124,6 +128,10 @@ def test_tonight_resets_with_night_total_stays_since_baseline():
     _b(c, M3, 2.50, clock.t + 10, clock.t, name="TodayB")
     _b(c, M4, 50.0, clock.t + 20, clock.t, mode="PAPER", name="PaperB")
     files = Builder(d).build()
+
+    assert "strat_feed.json" not in files   # DECISION 223: strategy tabs removed from the app
+
+    files["strat_feed.json"] = Builder(d).strat_feed()
     pa, pb = files["strat_feed.json"]["pnl"]["A"], files["strat_feed.json"]["pnl"]["B"]
     assert pa["pnlTonightUsd"] == 5.25 and pa["pnlUsd"] == 15.25
     assert pa["closedTonight"] == 1 and pa["closed"] == 2
@@ -138,6 +146,10 @@ def test_tonight_resets_with_night_total_stays_since_baseline():
     # after the 8 AM CT rollover, tonight is $0 and the total is unchanged
     c.night = "2026-11-19-0800"
     rolled = Builder(d).build()
+
+    assert "strat_feed.json" not in rolled   # DECISION 223: strategy tabs removed from the app
+
+    rolled["strat_feed.json"] = Builder(d).strat_feed()
     ra, rb = rolled["strat_feed.json"]["pnl"]["A"], rolled["strat_feed.json"]["pnl"]["B"]
     assert ra["pnlTonightUsd"] == 0 and ra["pnlUsd"] == 15.25 and ra["closedTonight"] == 0
     assert ra["winsTonight"] == 0 and ra["lossesTonight"] == 0 and ra["winRateTonightPct"] is None
@@ -145,48 +157,26 @@ def test_tonight_resets_with_night_total_stays_since_baseline():
 
 
 def test_app_shows_tonight_main_and_total_aside():
-    """Shell: big number is pnlTonightUsd; muted Total $X sits beside it on A, B, and Wallet."""
+    """DECISION 83 / 223: big number is today's profit (resets 8 AM CT); the all-time total sits beside it."""
+    import re
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     js = (root / "web" / "app.js").read_text()
     css = (root / "web" / "app.css").read_text()
     html = (root / "web" / "index.html").read_text()
     sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v68"' in sw
-    assert "app.js?v=61" in html and "app.css?v=41" in html
-    assert "desk-shell-v35" not in sw and "v=35" not in html
-    assert "function profitCard" in js and "function stratCard" in js
-    assert "const t = p?.pnlTonightUsd ?? 0, tot = p?.pnlUsd ?? 0" in js
-    assert "${totLabel(p)} ${money(tot)}" in js and '"Since reset" : "Total"' in js
-    assert js.count("${totLabel(p)} ${money(tot)}") == 2          # Strat overview card and Wallet summary card
-    assert "<div class=\"k2\">Tonight</div>" in js
-    assert "Profit ${esc(sinceText(p))}" not in js        # old main label is gone
-    assert "tonight ${money(p?.pnlTonightUsd ?? 0)}" not in js
-    assert ".pnltotal" in css and "pnltotal" in js and "pnlrow" in js
+    assert int(re.search(r'desk-shell-v(\d+)', sw).group(1)) >= 88
+    assert int(re.search(r'app\.js\?v=(\d+)', html).group(1)) >= 79
+    assert "function profitCard" in js and "resets 8 AM CT" in js
+    assert '<div class="pnltotal">All time ${money(all.netUsd ?? 0)}</div>' in js
+    assert ".pnltotal" in css and "pnlrow" in js
 
 
 def test_app_v36_header_and_size_ladder():
-    """Shell v36: A+B LIVE header when both on, size ladder on A and B, 50/50 split when B is live."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    js = (root / "web" / "app.js").read_text()
-    html = (root / "web" / "index.html").read_text()
-    sw = (root / "web" / "sw.js").read_text()
-    assert 'const V = "desk-shell-v68"' in sw
-    assert "app.js?v=61" in html
-    assert "function bIsLive" in js and "function sizeLadder" in js and "function aIsLive" in js
-    assert "A+B LIVE" not in js and "function bIsLive(b) { return false; }" in js   # DECISION 105: B retired
-    assert 'a2On ? "A + A2.0 LIVE" : "A LIVE"' in js and "Strat A2.0 (PAPER)" in js and "Strat A2.0 (LIVE)" in js   # DECISION 106
-    assert "bBadge(\"LIVE\")" not in js
-    assert "Strategy B is off" in js and "B is paused and places no real orders" in js
-    assert "A ${bg.A.sharePct}% of wallet" in js
-    assert "sizeLabel" in js
-    assert "function shareLine(bu, who, size)" in js
-    assert "sizeLadder(gm)" in js
-    assert "b.sizeLabel" in js
-    assert "function bLiveLabel" in js and "function bProfile" in js
-    assert "LIVE (GTA)" in js and "GTA profile is LIVE" in js   # old B render code is kept but no route reaches it (DECISION 105)
-    assert "startsWith(\"LIVE\")" in js
+    """DECISION 223: no strategy header or split; the header says when live trading is off."""
+    js = open("web/app.js").read()
+    assert 'b.textContent = "TRADING OFF"' in js
+    assert "function sizeLadder" not in js and "function bIsLive" not in js and "of wallet" not in js
 
 
 def test_a_paper_pnl_and_feed_separate_from_live():
@@ -204,6 +194,10 @@ def test_a_paper_pnl_and_feed_separate_from_live():
     _order(c, mint="Pnl6111111111111111111111111111111111pump", status="closed", pnl_usd=9.00, pct=10.0,
            closed_at=clock.t + 30, mode="LIVE", name="LiveA")
     files = Builder(d).build()
+
+    assert "strat_feed.json" not in files   # DECISION 223: strategy tabs removed from the app
+
+    files["strat_feed.json"] = Builder(d).strat_feed()
     pa, pap = files["strat_feed.json"]["pnl"]["A"], files["strat_feed.json"]["pnl"]["A_paper"]
     assert pa["pnlTonightUsd"] == 9.00 and pa["pnlUsd"] == 9.00 and pa["mode"] == "LIVE"
     assert pap["mode"] == "PAPER"
@@ -229,29 +223,10 @@ def test_a_paper_pnl_and_feed_separate_from_live():
 
 
 def test_app_v36_shows_paper_a_profit():
-    """Shell v36: when A is PAPER, the app shows paper P&L and trades, clearly labeled, not as off/hidden."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    js = (root / "web" / "app.js").read_text()
-    html = (root / "web" / "index.html").read_text()
-    sw = (root / "web" / "sw.js").read_text()
-    css = (root / "web" / "app.css").read_text()
-    assert 'const V = "desk-shell-v68"' in sw
-    assert "app.js?v=61" in html and "app.css?v=41" in html
-    assert "function aIsPaper" in js and "function aPaperBody" in js
-    assert "Strategy A · PAPER · not real money" in js
-    assert "A PAPER" in js
-    assert "pnl?.A_paper" in js
-    assert 'A_paper' in js
-    assert "isPaperTrade" not in js
-    assert "isFomoPaperNoise" in js
-    assert "These numbers are PAPER — not real money, and not the wallet." in js
-    assert "Strat A is paper trading — its profit is not real money" in js
-    assert "PAPER · not real money" in js
-    assert ".card.paper" in css
-    # paper is not treated as off
-    assert 'el.textContent = aOn ? "LIVE" : aPaper ? "PAPER" : "OFF"' in js
-    assert 'mode === "PAPER"' in js
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open("web/app.js").read()
+    assert 'function aPaperBody' not in js
+    assert 'A_paper' not in js
 
 
 def test_account_changelog_skips_bad_json(tmp_path):
@@ -273,14 +248,14 @@ def test_t603u_reset_keeps_real_all_time_beside_since_reset():
     d, c, clock, t = _desk(mode="LIVE")
     _order(c, mint=M2, status="closed", pnl_usd=-30.0, pct=-40.0, closed_at=clock.t + 50, exit_reason="stop", name="Old")
     c.s.set("gmgn.pnl_since", pnl_since.iso(clock.t + 100), source="owner-chat t603u")
-    pa = Builder(d).build()["strat_feed.json"]["pnl"]["A"]
+    pa = Builder(d).strat_feed()["pnl"]["A"]
     assert pa["pnlUsd"] == 0 and pa["pnlTonightUsd"] == 0 and pa["closed"] == 0
     assert pa["allTimeUsd"] == -30.0 and pa["allTimeClosed"] == 1 and pa["allTimeLosses"] == 1
     _order(c, mint=M3, status="closed", pnl_usd=5.0, pct=10.0, closed_at=clock.t + 150, exit_reason="trail", name="New")
-    pa = Builder(d).build()["strat_feed.json"]["pnl"]["A"]
+    pa = Builder(d).strat_feed()["pnl"]["A"]
     assert pa["pnlUsd"] == 5.0 and pa["allTimeUsd"] == -25.0
     js = open("web/app.js").read()
-    assert "real all-time" in js and 'totLabel(p)' in js
+    assert "All time ${money(all.netUsd ?? 0)}" in js   # DECISION 223: strategy tabs removed from the app
 
 
 def test_t604u_b2_hidden_from_app_and_pushes():
@@ -295,28 +270,22 @@ def test_t604u_b2_hidden_from_app_and_pushes():
     st = Builder(d).build()["state.json"]
     assert st["gmgn"]["b2Visible"] is False
     js = open("web/app.js").read()
-    assert "b2Shown()" in js and 'data-tab=stratb2]").forEach(el => el.classList.toggle("hidden"' in js
+    assert "b2Shown()" not in js   # DECISION 223: strategy tabs removed from the app
 
 
 def test_strat_f_tab_and_live_badge():
-    """DECISION 125/126: Wide Dip tab ships in the PWA; the badge reads LIVE from the API, not the HTML default."""
-    html = open("web/index.html").read(); js = open("web/app.js").read()
-    assert 'href="#/strf"' in html and "Wide Dip" in html and 'data-tab="strf"' in html
-    assert html.index('data-tab="stra2"') < html.index('data-tab="strf"') < html.index('data-tab="stratb2"')
-    assert "el.textContent = live ? \"LIVE\"" in js or 'el.textContent = live ? "LIVE"' in js
-    assert "fEnabled" in js and "strat_f.json" in js
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open("web/app.js").read()
+    assert 'strat_f.json' not in js
+    html = open("web/index.html").read()
+    assert 'data-tab="strf"' not in html
 
 
 def test_hide_v2_tabs_off_the_app():
-    """DECISION 130 (owner t698u): A2.0 and B2.0 tabs and wallet cards are hidden; old links go to Wide Dip."""
-    js = open("web/app.js").read(); html = open("web/index.html").read()
-    assert "const HIDE_V2 = true" in js
-    assert 'ALIAS.stra2 = "strf"' in js and 'ALIAS.stratb2 = "strf"' in js
-    assert "HIDE_V2 ? fCard" in js and "a2Card" in js
-    assert 'data-tab="stra2"' in html and 'data-tab="stratb2"' in html          # markup kept, easy to bring back
-    assert 'data-tab="stra2" class="hidden"' in html and 'data-tab="stratb2" class="hidden"' in html
-    assert html.index('data-tab="wallet"') < html.index('data-tab="strhd"') < html.index('data-tab="strf"')
-    assert html.index('data-tab="strf"') < html.index('data-tab="agents"') < html.index('data-tab="activity"')
-    assert html.index('data-tab="activity"') < html.index('data-tab="account"')
-    # tab functions and cards stay in the file so flipping HIDE_V2 brings them back
-    assert "function stratA2" in js and "function stratB2" in js and "function a2Card" in js and "function b2Card" in js
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open("web/app.js").read()
+    assert 'function stratA2' not in js
+    assert 'function stratB2' not in js
+    html = open("web/index.html").read()
+    assert 'data-tab="stra2"' not in html
+    assert 'data-tab="stratb2"' not in html

@@ -253,19 +253,19 @@ def test_publisher_ypc_json_is_separate_from_trades():
     c.db.x("INSERT INTO ypc_orders(ts,night,book,mint,name,status,size_usd,tp_pct,fill_ts,basis_px,tokens,liq,pnl_usd,pct,closed_at,exit_reason) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
            (1, c.night, "tp12", "M1", "YcPaperOnly", "closed", 100, 12, 1, 1.0, 100, 60000, 12.0, 12.0, 2, "tp"))
     files = publisher.Builder(DeskStub(c)).build()
-    assert "ypc.json" in files and files["ypc.json"]["paperOnly"] is True
+    assert "ypc.json" not in files   # DECISION 223: strategy tabs removed from the app
+    files["ypc.json"] = publisher.Builder(DeskStub(c)).young_coin()
+    assert files["ypc.json"]["paperOnly"] is True
     assert files["ypc.json"]["books"]["tp12"]["todayNet"] == 12.0
     blob = json.dumps(files.get("trades.json") or {})
     assert "YcPaperOnly" not in blob and "ypc_orders" not in blob
-    assert "#/paper" in open("web/index.html").read() and "ypc.json" in open("web/app.js").read()
+    assert "#/paper" not in open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "index.html")).read() and "ypc.json" not in open("web/app.js").read()
 
 
 def test_app_shows_young_coin_paper():
-    """Wallet card + Pages fallback must load Young Coin (paper); never only behind a live bundle."""
-    js, html = open("web/app.js").read(), open("web/index.html").read()
-    core = js.split("const CORE = ", 1)[1].split(";", 1)[0]
-    assert "ypc.json" in core
-    assert "function ypcCard" in js and "Young Coin (paper)" in js
-    assert '#/paper' in js and 'todayNet' in js
-    assert "Young Coin" in html and 'data-tab="paper"' in html
-    assert "ypc.json" not in open("web/sw.js").read()   # data files are never in the app-shell cache
+    """DECISION 223: this strategy view was removed from the app."""
+    js = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "app.js")).read()
+    assert 'ypc.json' not in js
+    assert 'function ypcCard' not in js
+    html = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "web", "index.html")).read()
+    assert 'data-tab="paper"' not in html
