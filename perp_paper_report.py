@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report for desk-perp-paper (D219): Round 2 50/50 Blend perp PAPER books."""
+"""Report for desk-perp-paper (D219): Round 2 50/50 Blend perp PAPER books + D222 short-only books."""
 import os
 import sys
 import time
@@ -68,14 +68,8 @@ def m(x):
     return "$%.2f" % x
 
 
-def main():
-    con = C.connect(DB)
-    syms = sorted({r[0] for r in con.execute("SELECT DISTINCT sym FROM positions WHERE status='open'")})
-    quotes = {s: quote(s) for s in syms}
-    st = C.meta_get(con, "started_ms")
-    print(f"desk-perp-paper (D219) PAPER ONLY | started {ct(st)} | now {ct(time.time() * 1000)}")
-    stats = {n: book_stats(con, n, quotes) for n in C.BOOKS}
-    for n in ("donchian_1x", "panic_pump_2x", "donchian_2x"):
+def print_books(stats, names):
+    for n in names:
         s = stats[n]
         wr = 100.0 * s["wins"] / s["n"] if s["n"] else 0.0
         tag = " (shadow)" if n == "donchian_2x" else ""
@@ -87,26 +81,50 @@ def main():
         for r, u in s["opens"]:
             print(f"    open {r['sym']} {'LONG' if r['side'] == 1 else 'SHORT'} entry {r['entry_px']:.6g} "
                   f"margin {m(r['margin'])} since {ct(r['entry_ts'])} uPnL {u:+.2f}")
-    a, b = stats["donchian_1x"], stats["panic_pump_2x"]
+
+
+def print_blend(con, stats, label, members, show_open=False):
+    a, b = stats[members[0]], stats[members[1]]
     eq = a["eq"] + b["eq"]
     ts_all = sorted({x[0] for x in con.execute("SELECT ts FROM equity")})
     series = []
     for t in ts_all:
         v = 0.0
-        for n in C.BLEND_BOOKS:
+        for n in members:
             row = con.execute("SELECT equity FROM equity WHERE book=? AND ts<=? ORDER BY ts DESC LIMIT 1", (n, t)).fetchone()
             v += row[0] if row else C.BOOKS[n][3]
         series.append(v)
     mdd = max_dd(series + [eq], 1000.0)
     n = a["n"] + b["n"]
     wr = 100.0 * (a["wins"] + b["wins"]) / n if n else 0.0
-    print(f"\n[blend_50_50] donchian_1x + panic_pump_2x")
+    print(f"\n[{label}] {members[0]} + {members[1]}")
     print(f"  equity {m(eq)} (start {m(1000)}, {(eq / 1000 - 1) * 100:+.2f}%) | net P&L {eq - 1000:+.2f} | "
           f"realized {a['realized'] + b['realized']:+.2f} | unrealized {a['unreal'] + b['unreal']:+.2f}")
     print(f"  closed {n} | win rate {wr:.1f}% | fees {m(a['fees'] + b['fees'])} | net funding paid "
           f"{a['funding'] + b['funding']:+.2f} | max DD {mdd * 100:+.2f}% | liquidations {a['liqs'] + b['liqs']}")
-    sig = con.execute("SELECT COUNT(*) FROM positions WHERE book='phantom'").fetchone()[0]
+    if show_open:
+        for s in (a, b):
+            for r, u in s["opens"]:
+                print(f"    open [{s['name']}] {r['sym']} {'LONG' if r['side'] == 1 else 'SHORT'} entry {r['entry_px']:.6g} "
+                      f"margin {m(r['margin'])} since {ct(r['entry_ts'])} uPnL {u:+.2f}")
+
+
+def main():
+    con = C.connect(DB)
+    syms = sorted({r[0] for r in con.execute("SELECT DISTINCT sym FROM positions WHERE status='open'")})
+    quotes = {s: quote(s) for s in syms}
+    st = C.meta_get(con, "started_ms")
+    print(f"desk-perp-paper (D219) PAPER ONLY | started {ct(st)} | now {ct(time.time() * 1000)}")
+    stats = {n: book_stats(con, n, quotes) for n in C.BOOKS}
+    print_books(stats, ("donchian_1x", "panic_pump_2x", "donchian_2x"))
+    print_blend(con, stats, "blend_50_50", C.BLEND_BOOKS)
+    print(f"\n==== SHORT-ONLY books (D222) | started {ct(C.meta_get(con, 'short_started_ms'))} ====")
+    print_books(stats, ("short_donchian_1x", "short_panic_pump_2x"))
+    print_blend(con, stats, "short_blend_50_50", C.SHORT_BLEND_BOOKS, show_open=True)
+    sig = con.execute("SELECT COUNT(*) FROM positions WHERE book='phantom' AND sleeve IN ('donchian','panic_pump')").fetchone()[0]
     print(f"\nsignals tracked (phantom paths): {sig}")
+    sig_s = con.execute("SELECT COUNT(*) FROM positions WHERE book='phantom' AND sleeve IN ('donchian_short','panic_pump_short')").fetchone()[0]
+    print(f"short-only signals tracked (phantom paths): {sig_s}")
     for r in con.execute("SELECT ts, msg FROM events ORDER BY ts DESC LIMIT 8"):
         print(f"  {ct(r[0])} {r[1]}")
 

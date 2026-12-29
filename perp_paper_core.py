@@ -27,6 +27,10 @@ Portfolio (simulate_perp_portfolio): trades ordered by (entry_ts, -strength, sym
   net = gross - funding_cost - 0.0020 (RT); pnl = margin * max(-1, net*leverage).
   Liquidation: leverage > 1 and worst adverse <= -(1/lev - 0.025) -> lose whole margin.
   Funding: settlements with entry_ts < fundingTime <= exit_ts; long pays positive rate.
+
+D222 short-only books: same rules with longs disabled (backtest allow_long=False). They run on their own
+  sleeves (donchian_short, panic_pump_short) with separate busy/phantom state, so the two-way books are
+  unaffected and a skipped long never blocks a later short.
 """
 from __future__ import annotations
 
@@ -63,8 +67,24 @@ BOOKS = {
     "donchian_1x": ("donchian", 1.0, 6, 500.0),
     "panic_pump_2x": ("panic_pump", 2.0, 4, 500.0),
     "donchian_2x": ("donchian", 2.0, 6, 1000.0),   # shadow
+    # D222 short-only books
+    "short_donchian_1x": ("donchian_short", 1.0, 6, 1000.0),
+    "short_panic_pump_2x": ("panic_pump_short", 2.0, 4, 1000.0),
+    "short_blend_donchian_1x": ("donchian_short", 1.0, 6, 500.0),
+    "short_blend_panic_pump_2x": ("panic_pump_short", 2.0, 4, 500.0),
 }
 BLEND_BOOKS = ("donchian_1x", "panic_pump_2x")
+SHORT_BLEND_BOOKS = ("short_blend_donchian_1x", "short_blend_panic_pump_2x")
+SHORT_SLEEVES = {"donchian_short": "donchian", "panic_pump_short": "panic_pump"}
+
+
+def base_sleeve(sleeve: str) -> str:
+    """Rule set a sleeve follows ('donchian' or 'panic_pump')."""
+    return SHORT_SLEEVES.get(sleeve, sleeve)
+
+
+def side_allowed(sleeve: str, side: int) -> bool:
+    return side == -1 if sleeve in SHORT_SLEEVES else side in (1, -1)
 
 
 def daily_offset_ms(sym: str) -> int:
@@ -139,6 +159,14 @@ def panic_pump_entry(b4, i=None):
     if pu >= PP_PUMP - 1e-12 and c < o:
         return -1, pu
     return None
+
+
+def sleeve_entry(sleeve, bars):
+    """Entry signal for a sleeve; short-only sleeves ignore long signals."""
+    sig = donchian_entry(bars) if base_sleeve(sleeve) == "donchian" else panic_pump_entry(bars)
+    if sig and not side_allowed(sleeve, sig[0]):
+        return None
+    return sig
 
 
 def side_ret(side, px, entry) -> float:

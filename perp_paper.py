@@ -6,6 +6,8 @@ no GMGN, no Helius, no notifications. Writes only /opt/desk/data/perp_paper.db.
 
 Books: donchian_1x ($500, 6 slots, 1x) + panic_pump_2x ($500, 4 slots, 2x isolated) = blend_50_50 ($1,000);
 shadow donchian_2x ($1,000, 6 slots, 2x isolated).
+D222 short-only books: short_donchian_1x ($1,000), short_panic_pump_2x ($1,000), and
+short_blend_50_50 ($1,000 = short_blend_donchian_1x $500 + short_blend_panic_pump_2x $500).
 
 Timing (matches the backtest's "enter/exit at next 1H open"):
   * close-based entries/exits decided on a finalized bar are executed at the first poll at/after the
@@ -147,6 +149,9 @@ class Engine:
         if C.meta_get(con, "started_ms") is None:
             C.meta_set(con, "started_ms", now_ms())
             con.commit()
+        if C.meta_get(con, "short_started_ms") is None:
+            C.meta_set(con, "short_started_ms", now_ms())
+        con.commit()
 
     # ---- helpers
     def sleeve_rows(self, sleeve, statuses=("open", "pending_exit")):
@@ -205,13 +210,18 @@ class Engine:
         self.con.commit()
 
     # ---- bar boundaries that have finalized for a token
-    def new_boundaries(self, sleeve, sym, h1):
-        if sleeve == "donchian":
-            span, off = C.D_MS, C.daily_offset_ms(sym)
-            bars = C.resample(h1, 24, off)
+    def new_boundaries(self, sleeve, sym, h1, cache=None):
+        base = C.base_sleeve(sleeve)
+        if base == "donchian":
+            span, off, hours = C.D_MS, C.daily_offset_ms(sym), 24
         else:
-            span, off = 4 * C.H_MS, 0
-            bars = C.resample(h1, 4, off)
+            span, off, hours = 4 * C.H_MS, 0, 4
+        if cache is None:
+            bars = C.resample(h1, hours, off)
+        else:
+            if (base, sym) not in cache:
+                cache[(base, sym)] = C.resample(h1, hours, off)
+            bars = cache[(base, sym)]
         key = f"lastbar:{sleeve}:{sym}"
         last = C.meta_get(self.con, key)
         if not bars:
@@ -228,14 +238,21 @@ class Engine:
 
     # ---- process finalized bars
     def process_bars(self):
-        started = C.meta_get(self.con, "started_ms")
-        for sleeve, syms in (("donchian", C.PERP_42), ("panic_pump", C.R1_12)):
+        started0 = C.meta_get(self.con, "started_ms")
+        started_short = C.meta_get(self.con, "short_started_ms", started0)
+        cache, h1s = {}, {}
+        for sleeve, syms in (("donchian", C.PERP_42), ("panic_pump", C.R1_12),
+                             ("donchian_short", C.PERP_42), ("panic_pump_short", C.R1_12)):
+            base = C.base_sleeve(sleeve)
+            started = started_short if sleeve in C.SHORT_SLEEVES else started0
             entries = []   # (boundary, -strength, sym, side, strength, signal_bar_ts)
             exits = []
             updates = []
             for sym in syms:
-                h1 = load_bars(self.con, sym)
-                new, bars, key, span = self.new_boundaries(sleeve, sym, h1)
+                if sym not in h1s:
+                    h1s[sym] = load_bars(self.con, sym)
+                h1 = h1s[sym]
+                new, bars, key, span = self.new_boundaries(sleeve, sym, h1, cache)
                 if not new:
                     continue
                 idx = {b[0]: k for k, b in enumerate(bars)}
@@ -254,7 +271,7 @@ class Engine:
                         if boundary <= row["boundary_ts"]:
                             continue
                         reason = None
-                        if sleeve == "donchian":
+                        if base == "donchian":
                             if C.donchian_exit(sub, row["side"]):
                                 reason = "channel"
                         else:
@@ -265,11 +282,11 @@ class Engine:
                     # 2) entries
                     if boundary >= self.busy_until(sleeve, sym) and not any(
                             r["sym"] == sym for r in self.sleeve_rows(sleeve)):
-                        sig = C.donchian_entry(sub) if sleeve == "donchian" else C.panic_pump_entry(sub)
+                        sig = C.sleeve_entry(sleeve, sub)
                         if sig:
                             side, strength = sig
                             entries.append((boundary, -strength, sym, side, strength, bar[0], sleeve))
-                            if sleeve == "donchian":
+                            if base == "donchian":
                                 pass  # busy while the (real or phantom) position is open; set on exit
                             else:
                                 self.set_busy(sleeve, sym, 10**15)  # busy until exit
@@ -289,6 +306,8 @@ class Engine:
             self.con.commit()
 
     def open_signal(self, sleeve, sym, side, strength, signal_bar_ts, boundary):
+        if sleeve in C.SHORT_SLEEVES and not C.side_allowed(sleeve, side):
+            return
         t = ticker(sym)
         ts = now_ms()
         books = [b for b in self.books.values() if b.sleeve == sleeve]
@@ -374,17 +393,18 @@ class Engine:
     def after_sleeve_exit(self, row, exit_hour_ts):
         if row["book"] != "phantom":
             return
-        if row["sleeve"] == "panic_pump":
-            self.set_busy("panic_pump", row["sym"], exit_hour_ts + C.H_MS)
+        sl = row["sleeve"]
+        if C.base_sleeve(sl) == "panic_pump":
+            self.set_busy(sl, row["sym"], exit_hour_ts + C.H_MS)
         else:
             # backtest i = exit_bar + 1: after a channel exit (at the next day's open) the daily bar
             # that opens at the exit is not evaluated; after a backstop the bar containing it is not.
             if row["exit_reason"] == "channel":
-                self.set_busy("donchian", row["sym"], exit_hour_ts + C.D_MS + 1)
+                self.set_busy(sl, row["sym"], exit_hour_ts + C.D_MS + 1)
             else:
                 off = C.daily_offset_ms(row["sym"])
                 day_end = exit_hour_ts - ((exit_hour_ts - off) % C.D_MS) + C.D_MS
-                self.set_busy("donchian", row["sym"], day_end)
+                self.set_busy(sl, row["sym"], day_end)
 
     # ---- intrabar backstop / liquidation on finalized 1H bars + live marks
     def check_intrabar(self):
@@ -404,7 +424,7 @@ class Engine:
             if sym not in cache:
                 cache[sym] = load_bars(self.con, sym)
             h1 = cache[sym]
-            sleeve = row["sleeve"]
+            sleeve = C.base_sleeve(row["sleeve"])
             bs = C.DON_BACKSTOP if sleeve == "donchian" else C.PP_BACKSTOP
             lev = row["leverage"]
             hit = None
@@ -510,14 +530,20 @@ class Engine:
     def snapshot(self):
         ts = now_ms()
         hour = ts - ts % C.H_MS
-        if self.con.execute("SELECT 1 FROM equity WHERE ts=?", (hour,)).fetchone():
+        have = {r[0] for r in self.con.execute("SELECT book FROM equity WHERE ts=?", (hour,))}
+        if all(n in have for n in self.books):
             return
+        quotes = {}
         for name, bk in self.books.items():
+            if name in have:
+                continue
             unreal = 0.0
             locked = 0.0
             for r in bk.open_rows():
                 locked += r["margin"]
-                t = ticker(r["sym"])
+                if r["sym"] not in quotes:
+                    quotes[r["sym"]] = ticker(r["sym"])
+                t = quotes[r["sym"]]
                 if t:
                     unreal += C.unrealized(r, t[0], t[1])
             self.con.execute("INSERT OR REPLACE INTO equity(ts, book, equity, cash, unreal) VALUES(?,?,?,?,?)",
@@ -528,7 +554,7 @@ class Engine:
 def main():
     con = C.connect(DB_PATH)
     eng = Engine(con)
-    log.info("desk-perp-paper starting (PAPER ONLY, OKX public data) db=%s", DB_PATH)
+    log.info("desk-perp-paper starting (PAPER ONLY, OKX public data) db=%s books=%s", DB_PATH, ",".join(eng.books))
     eng.warmup()
     last_refresh = 0.0
     while True:

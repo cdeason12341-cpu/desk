@@ -2786,3 +2786,12 @@ Owner: paper bot with no safety checks that buys brand-new coins as soon as poss
 - Warmup: 42/42 tokens, Donchian daily bars ready 42/42, Panic+Pump 4H bars ready 12/12. RAM ~13 MB (peak ~26 MB). DB /opt/desk/data/perp_paper.db (WAL), log logs/perp_paper.log.
 - Tests: tests/test_perp_paper.py 20 passed; pytest tests: 10 failed (baseline 10), 1305 passed.
 - Not touched: desk.service (running since Dec 15 21:51:23 CT, not restarted), desk-pullback-paper, live settings, modes, caps, every cpy.* key, frozen bags.
+
+## D222 (Dec 29 2026, owner approval t1160u): short-only perp books added to desk-perp-paper, PAPER ONLY
+
+- Owner approval, chat t1160u, Tue Dec 29 2026: "Yeah do the test" (offer: set up a short-only test on paper). Numbering: D220 is used by trench_paper and d221 by the Dec 24 backups in /root.
+- Backtest on the unchanged Round 2 engine and data (/workspace/desk-backtests/short-only on the box), $1,000 start, full year / out-of-sample: short-only Donchian 1x $1,649 / $1,214; short-only Panic+Pump 2x $1,193 / $1,025; short-only 50/50 blend $1,421 / $1,119; hold short 50% SOL + 50% BTC 1x $1,510 / $1,245. Two-way blend $2,441 / $1,638; long-only blend $1,479 / $1,353. 0 liquidations. The Round 2 funding data only covers Sep 15 - Dec 20 2026.
+- New books inside desk-perp-paper: short_donchian_1x ($1,000, 6 slots, 1x), short_panic_pump_2x ($1,000, 4 slots, 2x isolated), short_blend_50_50 ($1,000 = short_blend_donchian_1x $500 + short_blend_panic_pump_2x $500). Same rules, fees, funding and liquidation checks as D219 with longs disabled. Separate sleeves (donchian_short, panic_pump_short) with their own busy and phantom state; existing books unchanged. No historical trades replayed.
+- desk-perp-paper restarted Dec 29 2:22 PM CT; warmup 42/42. DB /opt/desk/data/perp_paper.db, report perp_paper_report.py. Backup /root/backup_d222_20261229_140959. No notifications, no app tab, no orders, no GMGN, no Helius.
+- Tests: tests/test_perp_paper_short.py 13 passed; pytest tests: 10 failed (baseline 10), 1345 passed.
+- Not touched: desk.service, live settings, modes, caps, every cpy.* key, wallets, frozen bags.
